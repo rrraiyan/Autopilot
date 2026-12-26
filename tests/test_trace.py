@@ -189,10 +189,18 @@ def test_an_explainer_nobody_asked_for_runs_without_claude(monkeypatch):
             seen.update(ref=os.environ.get("AUTOPILOT_LOG_REF"), off=os.environ.get("AUTOPILOT_NO_CLAUDE"), token=os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))
             raise Stop
 
-    for asked_by, off, token in (("", None, "tok"), ("invite:rai", "1", None), (None, "1", None)):
+    cases = (
+        ("", "", None, "tok"),  # the owner's run, the owner's topic
+        ("invite:rai", "", "1", None),  # the owner's run never uses its Claude on someone else's topic
+        (None, "", "1", None),
+        ("invite:rai", "rai", None, "tok"),  # a teammate's run on their own topic uses their own Claude
+        ("", "rai", "1", None),  # and never on the owner's topic
+        ("invite:sam", "rai", "1", None),
+    )
+    for asked_by, person, off, token in cases:
         monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "tok")
         with pytest.raises(Stop):
-            make.make(Api(asked_by), {}, None)
+            make.make(Api(asked_by), {"DASHBOARD_PERSON": person} if person else {}, None)
         assert seen == {"ref": "t:4", "off": off, "token": token}
 
 

@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
-from autopilot import calllog, trace
+from autopilot import calllog, trace, usage
 
 URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/black-forest-labs/flux-1-schnell"
 STYLE = ", digital illustration, painterly, no text"
@@ -41,6 +41,7 @@ def generate(prompt: str, cache_dir: Path, client: httpx.Client, account_id: str
         return None
     started, since = calllog.timed()
     try:
+        usage.count("simple_pictures")
         r = client.post(
             URL.format(account=account_id), json={"prompt": (prompt + (f", {style}" if style else STYLE))[:2000]},
             headers={"Authorization": f"Bearer {token}"},
