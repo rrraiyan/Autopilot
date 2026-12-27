@@ -57,6 +57,8 @@ The dashboard's web address, password and invite links are **not written here**,
 | Team | `/team` | Make or switch off invite links (owner only) |
 | Settings | `/settings` | Explainer settings |
 
+To keep the menu short, some pages are tabs: viewer replies are in Results; episodes, explainers and explainer topics in Library; YouTube channels and Team in Settings.
+
 Other places:
 
 | What | Where |
@@ -176,9 +178,13 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 ## Run it on GitHub
 
 1. In your GitHub repository open Settings, then Secrets and variables, then Actions.
-2. Choose "New repository secret" and add `GEMINI_API_KEY`. The names must match exactly. The "Make video" workflow also reads, when set: `PIXABAY_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN`, `OPENVERSE_CLIENT_ID`, `OPENVERSE_CLIENT_SECRET`. There is no Pexels secret: Pexels no longer issues API keys, so Pexels is off and its empty variable in the log is normal.
+2. Every workflow runs on one person's AI keys, so each person's free allowance stays their own. Each person adds four secrets ending in their name, for example `GEMINI_API_KEY_RAIYAN`: `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` (only Gemini is required; without the others those steps fall back as usual). There are no shared copies of these four.
+   - **Who a run belongs to:** the dashboard sends the name of whoever pressed the button. "Make video" has a "Whose keys" box. Scheduled runs use the repository variable `DEFAULT_PERSON` (Settings, Secrets and variables, Actions, Variables), or `raiyan` when it is not set. Whoever signs in with the dashboard's password counts as `owner`, whose keys are named by the variable `OWNER_KEYS` (`PRANGON` when not set).
+   - **Adding a person or a second account:** add their four secrets under a new name, for example `GEMINI_API_KEY_RAIYAN2`, and give them a dashboard invite of that name. For shows, add one line for them under `include` in `shows-engine.yml`.
+   - **Missing keys:** a run stops at its first step and names the secret it could not find.
+   The other secrets are shared by the team and need no name: `PIXABAY_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `OPENVERSE_CLIENT_ID`, `OPENVERSE_CLIENT_SECRET`, the `S3_*` storage settings and the YouTube ones. There is no Pexels secret: Pexels no longer issues API keys, so Pexels is off and its empty variable in the log is normal.
    The "Modal run" workflow needs `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` (its pipeline keys live in the Modal secret `autopilot-keys`, see `cloud/README.md`). The engine workflows need more; see `docs/setup-guide.md`.
-3. Open the Actions tab, choose "Make video", press "Run workflow", type the topic (and optional source URLs separated by spaces), pick the profile (default `history`) and run it. A run is allowed up to 5 hours (GitHub runners have 4 cores, so it is slower than a PC).
+3. Open the Actions tab, choose "Make video", press "Run workflow", type the topic (and optional source URLs separated by spaces), pick the profile (default `history`), type whose keys to use (empty uses `DEFAULT_PERSON`) and run it. A run is allowed up to 5 hours (GitHub runners have 4 cores, so it is slower than a PC).
 4. When it finishes, open the run and download the `video-package` artifact (a zip of the output, kept for 3 days).
 
 ## When a run fails

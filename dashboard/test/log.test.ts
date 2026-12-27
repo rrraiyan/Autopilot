@@ -1,26 +1,29 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index";
-import { sessionCookie, sha256hex } from "../src/password";
+import { sessionCookie } from "../src/password";
 
+const KEY = "teammate rai";
 const L = "http://localhost", owner: any = { ...env, DEV_NO_AUTH: "1", GITHUB_TOKEN: "" };
 const team: any = { ...env, GITHUB_TOKEN: "", DASHBOARD_PASSWORD: "correct horse", SESSION_SECRET: "s".repeat(40) };
 const get = (p: string, e = owner, cookie = "") => worker.fetch(new Request(`${L}${p}`, { headers: { Cookie: cookie } }), e);
 const text = async (p: string, e = owner, cookie = "") => (await get(p, e, cookie)).text();
 const post = (p: string, form: Record<string, string>, e = owner, cookie = "") => worker.fetch(new Request(`${L}${p}`, { method: "POST", headers: { Origin: L, Cookie: cookie }, body: new URLSearchParams(form) }), e);
-const engine = (p: string, body?: unknown, key = "engine-secret-token") =>
-  worker.fetch(new Request(`${L}${p}`, { method: body === undefined ? "GET" : "POST", headers: { Authorization: `Bearer ${key}` }, body: body === undefined ? undefined : JSON.stringify(body) }), env as any);
+// a teammate's run uses the shared engine token and names its person (X-Person); KEY stands for teammate rai's run
+const engine = (p: string, body?: unknown, key = "engine-secret-token") => {
+  const person = key === KEY ? "rai" : "", token = key === KEY ? "engine-secret-token" : key;
+  return worker.fetch(new Request(`${L}${p}`, { method: body === undefined ? "GET" : "POST", headers: { Authorization: `Bearer ${token}`, ...(person ? { "X-Person": person } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }), env as any);
+};
 const to = (r: Response) => decodeURIComponent(r.headers.get("location") ?? "");
 let n = 0;
 const line = (o: Record<string, unknown> = {}) => ({ uid: `entry-${String(++n).padStart(6, "0")}`, at: new Date(Date.now() - 60_000 + n).toISOString(), kind: "ai", task: "Write the script", provider: "claude", model: "opus", seconds: 75, ok: true, asked: "Write <b>it</b>", answered: '{"title":"Phone"}', ...o });
-const KEY = `te_${"k".repeat(32)}`;
 const rai = async () => (await sessionCookie(team, new URL(L), `i${(await env.DB.prepare("SELECT id FROM invites").first<any>()).id}`)).split(";")[0];
 const choices = async (key?: string) => ((await (await engine("/api/ais", undefined, key)).json()) as any).choices;
 
 beforeEach(async () => {
   for (const t of ["ai_log", "ai_choices", "episodes", "topics", "videos", "invites", "activity"]) await env.DB.prepare(`DELETE FROM ${t}`).run();
   for (const [id, by] of [["ep1", ""], ["ep2", "invite:rai"]]) await env.DB.prepare("INSERT INTO episodes (id, series, title, stage, status, run_by, created_at, updated_at) VALUES (?, 's1', 'The phone', 'script', 'running', ?, '2026-12-26T10:00:00Z', '2026-12-26T10:00:00Z')").bind(id, by).run();
-  await env.DB.prepare("INSERT INTO invites (name, key_hash, engine_hash, created_at) VALUES ('rai', 'x', ?, '')").bind(await sha256hex(KEY)).run();
+  await env.DB.prepare("INSERT INTO invites (name, key_hash, created_at) VALUES ('rai', 'x', '')").run();
 });
 
 describe("the log", () => {
