@@ -59,8 +59,12 @@ class Maker:
         self.aws: list[tuple[list[str], dict]] = []
         self.notes_seen = ""
         self.fail_upload = "<none>"  # never matches; set to a file name to make its upload fail
+        self.kit = False  # True: the run also saves an Improve shots kit
+        self.tar_code = 0
 
     def __call__(self, cmd, **kw):
+        if cmd[0] == "tar":
+            return SimpleNamespace(returncode=self.tar_code)
         if cmd[0] == "aws":
             self.aws.append((cmd, kw.get("env")))
             return SimpleNamespace(returncode=1 if self.fail_upload in cmd[3] else 0)
@@ -74,6 +78,9 @@ class Maker:
             (package / "metadata.json").write_text(json.dumps(
                 {"title": "T", "llm_calls": calls, "outputs": [{"file": "video.mp4", "role": "long"}]}))
             (package / "script.json").write_text(json.dumps({"title": "T"}))
+            if self.kit:
+                (package / "improve" / "thumbs").mkdir(parents=True, exist_ok=True)
+                (package / "improve" / "plan.json").write_text(json.dumps({"rows": [{"i": 0}]}))
         return SimpleNamespace(returncode=code)
 
 
@@ -287,7 +294,9 @@ def test_the_count_is_sent_under_the_persons_name():
     client = httpx.Client(transport=httpx.MockTransport(lambda r: seen.append(r) or httpx.Response(200, json={})))
     Api("https://d.example", "t", client, person="raiyan").used(42, [])
     Api("https://d.example", "t", client).used(42, [])
-    assert seen[0].url.path == "/api/engine" and json.loads(seen[0].content) == {"run": 42, "usage": []}
+    body = json.loads(seen[0].content)
+    assert seen[0].url.path == "/api/engine" and body["run"] == 42 and body["usage"] == []
+    assert isinstance(body["keys"], list) and all(isinstance(k, str) for k in body["keys"])  # service names only, never a key
     assert seen[0].headers["X-Person"] == "raiyan" and "X-Person" not in seen[1].headers
 
 
@@ -305,3 +314,42 @@ def test_an_explainer_says_every_minute_that_it_is_alive(monkeypatch):
     make(api, S3, 1, run)
     assert set(api.used_calls) == {42}
     assert not [x for x in threading.enumerate() if x.name == "signal"]  # it ends with the video
+
+
+def test_a_run_without_a_kit_uploads_exactly_what_it_did_before():
+    maker = Maker()
+    api = FakeApi(state([topic(1)]))
+    make(api, S3, None, run=maker)
+    fields = api.updates[0][1]
+    assert [f["key"] for f in fields["files"]] == ["videos/42/video.mp4", "videos/42/metadata.json", "videos/42/script.json"]
+    assert "improve" not in fields["metadata"] and fields["status"] == "awaiting_approval"
+
+
+def test_a_kit_is_uploaded_beside_the_video_and_its_offer_goes_into_the_metadata():
+    maker = Maker()
+    maker.kit = True
+    api = FakeApi(state([topic(1)]))
+    make(api, S3, None, run=maker)
+    fields = api.updates[0][1]
+    assert [f["key"] for f in fields["files"]][-2:] == ["videos/42/improve.tar", "videos/42/improve/thumbs"]
+    assert fields["metadata"]["improve"] == {"rows": [{"i": 0}]} and fields["status"] == "awaiting_approval"
+
+
+def test_a_kit_that_fails_to_upload_drops_only_the_offer_and_the_video_is_fine():
+    maker = Maker()
+    maker.kit, maker.fail_upload = True, "improve.tar"
+    api = FakeApi(state([topic(1)]))
+    make(api, S3, None, run=maker)
+    fields = api.updates[0][1]
+    assert fields["status"] == "awaiting_approval" and not fields.get("issues")
+    assert "improve" not in fields["metadata"]
+    assert [f["key"] for f in fields["files"]][:3] == ["videos/42/video.mp4", "videos/42/metadata.json", "videos/42/script.json"]
+
+
+def test_a_kit_that_cannot_be_packed_is_left_out_and_the_video_is_fine():
+    maker = Maker()
+    maker.kit, maker.tar_code = True, 2
+    api = FakeApi(state([topic(1)]))
+    make(api, S3, None, run=maker)
+    fields = api.updates[0][1]
+    assert "improve" not in fields["metadata"] and len(fields["files"]) == 3 and fields["status"] == "awaiting_approval"

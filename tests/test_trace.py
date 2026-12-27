@@ -140,11 +140,37 @@ def test_only_ais_offered_for_a_step_are_taken_from_the_dashboard(monkeypatch):
 
 
 def test_the_dashboard_offers_the_same_ais():
+    """The dashboard builds its dropdowns from the same ais.json, and has a step for every step here."""
     page = (Path(__file__).parents[1] / "dashboard/src/ais.ts").read_text(encoding="utf-8")
-    for job, j in choices.JOBS.items():
-        assert f'"{job}"' in page
-        for ai in {*j["options"], *j["order"]}:
-            assert f'"{ai}": "' in page, ai
+    assert 'from "../../src/autopilot/ais.json"' in page
+    for job in choices.JOBS:
+        assert f'id: "{job}"' in page or f'story("{job}"' in page, job
+    for j in choices.JOBS.values():
+        assert set(j["order"]) <= set(j["options"]), j  # today's AIs are offered too
+
+
+def test_any_model_on_an_open_service_can_be_chosen_but_not_the_wrong_kind():
+    assert choices.allowed("explainer.write", "openrouter:some-lab/new-model")
+    assert choices.allowed("explainer.write", "anthropic:claude-opus-5-6")
+    assert not choices.allowed("explainer.write", "elevenlabs:eleven_v4")  # a voice can't write
+    assert choices.allowed("explainer.voice", "elevenlabs:eleven_v4")
+    assert not choices.allowed("show.voice", "elevenlabs:eleven_v4")  # a show's cast speaks in Gemini voices
+    assert choices.allowed("explainer.video", "higgsfield:kling-video/v4.5-preview/image-to-video")
+    assert choices.allowed("explainer.video", "fal:some/new/video-model")
+    assert not choices.allowed("explainer.video", "nobody:x") and not choices.allowed("no.such.step", "claude:opus")
+
+
+def test_a_paid_text_ai_is_reached_with_its_own_key(monkeypatch):
+    from autopilot.providers import AnthropicLLM, OpenAIStyleLLM
+    env = {"ANTHROPIC_API_KEY": "a", "OPENAI_API_KEY": "o", "CUSTOM_AI_API_KEY": "c", "CUSTOM_AI_BASE_URL": "https://x.example/v1/"}
+    a = choices.text_ai("anthropic:claude-sonnet-5-6", "Writing", env)
+    assert isinstance(a, AnthropicLLM) and a.model == "claude-sonnet-5-6" and trace.name_of(a) == "anthropic:claude-sonnet-5-6"
+    o = choices.text_ai("openai:gpt-6.2-sol", "Writing", env)
+    assert isinstance(o, OpenAIStyleLLM) and o.provider.base_url == "https://api.openai.com/v1" and o.provider.extra == {"temperature": None}
+    c = choices.text_ai("custom:my-model", "Writing", env)
+    assert c.provider.base_url == "https://x.example/v1" and c.model == "my-model"
+    with pytest.raises(choices.NotConnected, match="DEEPSEEK_API_KEY"):
+        choices.text_ai("deepseek:deepseek-chat", "Writing", env)
 
 
 def test_the_voices_switch_when_the_allowance_is_used_up(sent):
@@ -214,3 +240,11 @@ def test_an_explainers_chosen_writer_leads_and_the_usual_ones_take_over(monkeypa
     lead = cli._lead("explainer.write", "writer", usual, {})
     assert lead.complete("x") == "{}" and lead.complete("x") == "{}" and lead.primary.calls == 1
     assert sent[0]["note"] == "its allowance is used up"
+
+
+def test_a_cost_that_cannot_be_worked_out_still_logs_the_good_answer(sent, monkeypatch):
+    from autopilot import catalog
+    monkeypatch.setattr(catalog, "cost", lambda model, used: 1 / 0)
+    trace.ai("writer", "openai", "gpt", 0.0, 1.0, True, asked="q", answered="a", used={"tokens": "lots"})
+    entry = [e for e in sent if e.get("kind") == "ai"][-1]
+    assert entry["ok"] is True and entry["usd"] is None

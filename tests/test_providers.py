@@ -180,3 +180,24 @@ def test_a_model_check_that_hit_a_network_error_is_asked_again(monkeypatch):
 
     m = M()
     assert pv.check_models([m], lambda _: None) == [True] and m.n == 2
+
+
+def test_claude_through_its_own_api_answers_json_and_reports_its_tokens(monkeypatch):
+    import json as _json
+
+    import httpx
+
+    from autopilot import trace
+    from autopilot.providers import AnthropicLLM
+    seen, logged = [], []
+    monkeypatch.setattr(trace, "_add", lambda kind, **f: logged.append(f))
+
+    def handler(r):
+        seen.append(r)
+        return httpx.Response(200, json={"content": [{"type": "text", "text": '```json\n{"ok": true}\n```'}], "usage": {"input_tokens": 1000, "output_tokens": 50}})
+    llm = AnthropicLLM("claude-opus-5-6", "key", client=httpx.Client(transport=httpx.MockTransport(handler)), role="writer")
+    assert _json.loads(llm.complete("Say ok")) == {"ok": True}
+    body = _json.loads(seen[0].content)
+    assert seen[0].url.path == "/v1/messages" and seen[0].headers["x-api-key"] == "key" and body["model"] == "claude-opus-5-6"
+    done = [f for f in logged if f.get("ok")][-1]
+    assert done["used"] == {"in": 1000, "out": 50} and abs(done["usd"] - (1000 * 4 + 50 * 20) / 1e6) < 1e-9

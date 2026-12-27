@@ -154,10 +154,19 @@ def begin(role: str, provider: str, model: str, started: float) -> str:
 
 
 def ai(role: str, provider: str, model: str, started: float, seconds: float, ok: bool, asked: str = "", answered: str = "", error: str = "",
-       uid: str = "") -> None:
-    """One question to one AI, and what became of it."""
+       uid: str = "", used: dict | None = None) -> None:
+    """One question to one AI, and what became of it. `used` is what the service reported using (tokens, characters, seconds,
+    images, or its own charge in "usd"); the entry then carries the cost in US dollars, and whether it is an estimate."""
+    money = {}
+    if ok and used is not None:
+        try:  # a cost that can't be worked out never turns a good answer into an error: it is logged as not known
+            from autopilot import catalog
+            c = catalog.cost(f"{provider}:{model}", used)
+            money = {"used": {k: v for k, v in used.items() if k not in ("usd", "est_usd")}, "usd": c["usd"], "estimated": c["estimated"]}
+        except Exception:
+            money = {"usd": None}
     _add("ai", uid=uid, at=started, task=_doing.get() or ROLES.get(role, role), provider=provider, model=model, seconds=round(seconds, 1), ok=ok,
-         asked=asked, answered=answered, error=error)
+         asked=asked, answered=answered, error=error, **money)
 
 
 def switch(role: str, was: str, now: str, why: str, error: str = "") -> None:

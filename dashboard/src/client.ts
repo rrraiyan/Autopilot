@@ -57,6 +57,27 @@ export const APP_JS = `(() => {
     } catch { note.textContent = "That did not send. Check your connection and try again."; }
     done();
   });
+  const improve = document.querySelector("form[data-improve]");
+  if (improve) {  // Improve shots: the running total and the quick picks; the server still repeats the total before anything starts
+    const total = improve.querySelector("[data-total]");
+    const sum = () => {
+      let usd = 0, moves = 0, changes = 0;
+      improve.querySelectorAll("input[data-usd]").forEach((b) => { if (b.checked) { usd += Number(b.dataset.usd); moves++; } });
+      improve.querySelectorAll("textarea[data-usd]").forEach((t) => { if (t.value.trim()) { usd += Number(t.dataset.usd); changes++; } });
+      const what = [moves ? moves + (moves === 1 ? " moving shot" : " moving shots") : "", changes ? changes + (changes === 1 ? " change" : " changes") : ""].filter(Boolean).join(" and ");
+      if (total) total.textContent = what ? what + ", about $" + (Math.ceil(usd * 100 - 1e-9) / 100).toFixed(2) : "Tick shots or describe a change to see the total.";
+    };
+    improve.addEventListener("input", (e) => {
+      const box = e.target.closest && e.target.closest("details");
+      if (box && e.target.tagName === "TEXTAREA" && e.target.value.trim()) { box.open = true; box.querySelector("summary").textContent = "Change added"; }
+      sum();
+    });
+    improve.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => {
+      improve.querySelectorAll("input[data-can]").forEach((c) => { c.checked = b.dataset.pick === "all" || (b.dataset.pick === "key" && c.dataset.key !== undefined); });
+      sum();
+    }));
+    sum();
+  }
   addEventListener("pageshow", (e) => { if (e.persisted) location.reload(); });
 })();`;
 

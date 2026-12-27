@@ -1,5 +1,6 @@
 import argparse
 import json
+import hashlib
 import os
 import sys
 import time
@@ -60,10 +61,23 @@ def make_voice(profile: Profile, env=None) -> VoiceSlot:
     """The profile's voice order: its Gemini models (when there is a key), then Kokoro, which is only built if it is needed."""
     env = os.environ if env is None else env
     key = env.get("GEMINI_API_KEY")
-    first = choices.picked("explainer.voice").partition(":")[2]
+    ai = choices.picked("explainer.voice")
+    provider, _, first = ai.partition(":")
+    lead = []
+    if provider == "elevenlabs":
+        from autopilot import media
+        if env.get("ELEVENLABS_API_KEY"):
+            lead = [media.ElevenLabsVoice(env["ELEVENLABS_API_KEY"], first, env.get("ELEVENLABS_VOICE_ID") or getattr(profile, "elevenlabs_voice", "") or media.ELEVEN_VOICE)]
+        else:
+            trace.switch("Speak the lines", ai, f"gemini:{profile.engines[0] if profile.engines else 'voice'}", "it isn't connected", "no key for elevenlabs")
+        first = ""
+    elif provider == "local":
+        first = ""
     engines = [e for e in dict.fromkeys([first, *profile.engines]) if e and e != "kokoro"]
-    gemini = [GeminiVoice(key, e, profile.gemini_voice, profile.style_tags) for e in engines] if key else []
-    kokoro = (lambda: KokoroVoice(profile.kokoro_voice, profile.speed)) if "kokoro" in profile.engines else None
+    gemini = lead + ([GeminiVoice(key, e, profile.gemini_voice, profile.style_tags) for e in engines] if key else [])
+    kokoro = (lambda: KokoroVoice(profile.kokoro_voice, profile.speed)) if "kokoro" in profile.engines or provider == "local" else None
+    if provider == "local":  # Kokoro chosen on the dashboard: the free voice on this computer reads the whole video
+        gemini = []
     return VoiceSlot(gemini, kokoro)
 
 
@@ -122,16 +136,25 @@ def ai_finder(env, cache_dir: Path, client: httpx.Client, limit: int | None = No
     """
     limit = MAX_AI_IMAGES if limit is None else limit
     account, token = env.get("CLOUDFLARE_ACCOUNT_ID"), env.get("CLOUDFLARE_AI_TOKEN")
-    if not (account and token):
+    chosen = picked_painter(env, cache_dir, client, style)
+    if not (account and token) and chosen is None:
         print("No Cloudflare keys set: no AI illustrations.")
         calllog.degrade("ai_pictures", "no Cloudflare keys set: no AI illustrations")
         return None
+
+    def paint(query: str):
+        """The picked AI first (a paid one, when someone chose it), then the free Cloudflare one."""
+        if chosen is not None:
+            got = chosen(query)
+            if got is not None:
+                return got
+        return aiimage.generate(query, cache_dir, client, account, token, style) if account and token else None
     made = []
     failures = []  # a run of failures in a row means Cloudflare is down: rest, then try again
     state = {"down_since": None, "capped": False, "outage": False}
 
     def find(query, words=frozenset(), used=frozenset()):
-        fresh = not aiimage.path_for(query, cache_dir, style).exists()
+        fresh = not aiimage.path_for(query, cache_dir, style).exists() and not (chosen is not None and chosen.cached(query))
         if fresh and len(made) >= limit:
             if not state["capped"]:
                 state["capped"] = True
@@ -141,7 +164,7 @@ def ai_finder(env, cache_dir: Path, client: httpx.Client, limit: int | None = No
             if clock() - state["down_since"] < pause:
                 return None
             failures.clear()  # the pause is over: try again
-        path = aiimage.generate(query, cache_dir, client, account, token, style)
+        path = paint(query)
         if path is None and aiimage.USED_UP.is_set():
             return None  # out for the day (said once by aiimage), not an outage to wait out
         if path is None:
@@ -161,10 +184,105 @@ def ai_finder(env, cache_dir: Path, client: httpx.Client, limit: int | None = No
     return find
 
 
+def picked_painter(env, cache_dir: Path, client: httpx.Client, style: str | None = None):
+    """The AI chosen on the dashboard for drawing missing pictures, as paint(prompt) -> Path or None; None when the usual free
+    one draws (nothing chosen, Cloudflare chosen, or no key for the choice). A failed picture returns None, so Cloudflare draws it."""
+    from autopilot import catalog, media
+    ai = choices.picked("explainer.draw")
+    provider, _, model = ai.partition(":")
+    if not ai or provider == "cloudflare":
+        return None
+    key = env.get(catalog.key_name(provider))
+    if not key:
+        trace.switch("Draw a picture", ai, "cloudflare:flux-1-schnell", "it isn't connected", f"no key for {provider}")
+        return None
+    entry = catalog.model(ai) or {}
+    jobs = media.Jobs(cache_dir / "jobs", client)
+
+    def where(prompt: str) -> Path:
+        return aiimage.path_for(f"{prompt}\n{ai}", cache_dir, style)
+
+    def paint(prompt: str) -> Path | None:
+        path = where(prompt)
+        if path.exists():
+            return path
+        text = (prompt + (f", {style}" if style else aiimage.STYLE))[:2000]
+        try:
+            if provider == "openai":
+                data = media.openai_picture(text, key, model, client)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(_as_jpeg(data))
+            else:
+                fields = entry.get("fields") or {"prompt": "prompt"}
+                got = jobs.run(provider, key, model, {fields.get("prompt", "prompt"): text}, "image", cache_dir / "ai", role="Draw a picture")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(_as_jpeg(got.read_bytes()))
+            return path
+        except Exception as e:
+            print(f"Drawing with {ai} failed ({type(e).__name__}: {str(e)[:160]}); the free AI draws it instead")
+            trace.switch("Draw a picture", ai, "cloudflare:flux-1-schnell", trace.why(e), str(e))
+            return None
+
+    paint.cached = lambda prompt: where(prompt).exists()
+    return paint
+
+
+def _price_improvements(out_dir: Path) -> None:
+    """Prices the Improve shots offer saved beside the package, when a paid video or picture AI's key is there. Free and
+    unasked: only prices are asked for, nothing is made. Never stops the run."""
+    from autopilot import improve, rebuild
+    folder = out_dir / rebuild.FOLDER
+    if not (folder / "plan.json").exists():
+        return
+    try:
+        with httpx.Client(timeout=60) as client:
+            improve.price_offer(folder, os.environ, client)
+    except Exception as e:
+        print(f"Improve shots prices not checked ({type(e).__name__}: {str(e)[:160]})")
+
+
+def _as_jpeg(data: bytes) -> bytes:
+    """Any picture as a JPEG, as the rest of the pipeline expects."""
+    import io
+    from PIL import Image
+    out = io.BytesIO()
+    Image.open(io.BytesIO(data)).convert("RGB").save(out, "JPEG", quality=92)
+    return out.getvalue()
+
+
+def _picked_music(mood: str, slug: str, cache_dir: Path, env=None) -> Path | None:
+    """A track made by the AI chosen on the dashboard for music; None when nothing is chosen or it fails (the free ladder then runs)."""
+    from autopilot import catalog, media
+    env = os.environ if env is None else env
+    ai = choices.picked("explainer.music")
+    provider, _, model = ai.partition(":")
+    if not ai:
+        return None
+    key = env.get(catalog.key_name(provider))
+    if not key:
+        trace.switch("Make the music", ai, "a free track", "it isn't connected", f"no key for {provider}")
+        return None
+    path = cache_dir / "music-ai" / f"{slug}-{hashlib.sha1(f'{ai}|{mood}'.encode()).hexdigest()[:10]}.mp3"
+    if path.exists():
+        return path
+    prompt = f"Instrumental background music, no vocals, for a narrated video. Mood: {mood or 'calm, cinematic'}. Steady, loops well."
+    try:
+        if provider == "elevenlabs":
+            return media.eleven_music(prompt, 180, path, key, model)
+        raise media.MediaError(f"{provider} can't make music here yet")
+    except Exception as e:
+        print(f"Music from {ai} failed ({type(e).__name__}: {str(e)[:160]}); looking for a free track instead")
+        trace.switch("Make the music", ai, "a free track", trace.why(e), str(e))
+        return None
+
+
 def _music(profile: str | None, slug: str, mood: str = "", cache_dir: Path = Path("cache")) -> Path | None:
     """The track for this video: the owner's music/<profile>/ folder, their Drive folder, then free-licence music from the web
     (autopilot.music). None when none is found (the video then has no music)."""
     folder = Path(os.environ["AUTOPILOT_MUSIC"]) if os.environ.get("AUTOPILOT_MUSIC") else MUSIC
+    made = _picked_music(mood, slug, cache_dir)
+    if made is not None:
+        return made
     try:
         track = music.find_track(profile, mood, slug, cache_dir, local_root=folder)
     except Exception as e:  # music is never worth failing a run over
@@ -197,6 +315,11 @@ def _make_judge(key: str, cheap_names: list[str], env=os.environ, retry_wait: fl
     models += [GeminiDecision(key, decision)] if decision else []
     models += [m for m in (openrouter_vision(env), openrouter_vision(env, model=OPENROUTER_VISION_BACKUP)) if m is not None]
     first = choices.picked("explainer.pictures")
+    if first and first not in {trace.name_of(m) for m in models}:  # a paid one (or a typed model), reached with its own key
+        try:
+            models.insert(0, choices.text_ai(first, "judge", env, timeout=120))
+        except choices.NotConnected as e:
+            trace.switch("judge", first, trace.name_of(models[0]) if models else "the usual judge", "it isn't connected", str(e))
     models.sort(key=lambda m: trace.name_of(m) != first)  # the one chosen on the dashboard leads; the rest keep their order
     alive = []
     for attempt in (1, 2):
@@ -340,6 +463,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _finish(out_dir: Path, issues: list, kit: Kit, started: float) -> int:
     """The end of a run: what was made, what went wrong or weaker than planned, and the run log saved in the package."""
+    _price_improvements(out_dir)
     print(f"Package: {out_dir}")
     print(f"AI calls: {kit.llm.calls + (kit.writer.calls if kit.writer is not kit.llm else 0)}")
     print(calllog.LOG.table())

@@ -16,6 +16,9 @@ on:
       from_package:
         description: Re-render a saved package folder in the repo (optional, no research or AI script calls)
         required: false
+      person:
+        description: Whose Modal account to use (the end of their MODAL_TOKEN_ID_<NAME> secret, for example raiyan); empty uses the DEFAULT_PERSON variable, else the shared MODAL_TOKEN_ID
+        required: false
 
 permissions:
   contents: read
@@ -25,12 +28,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
+      - name: Whose keys
+        id: who
+        env:
+          PERSON: ${{ inputs.person || vars.DEFAULT_PERSON }}
+          OWNER_KEYS: ${{ vars.OWNER_KEYS }}
+        run: |
+          name="${PERSON:-raiyan}"
+          if [ "$name" = owner ]; then name="${OWNER_KEYS:-PRANGON}"; fi
+          keys=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9\n' '_')
+          echo "keys=$keys" >> "$GITHUB_OUTPUT"
+          echo "Using the keys that end in _$keys"
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - name: Start the run on Modal
         env:
-          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
-          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          # the person's own Modal token pair when they have one, else the team's shared pair (never one of each)
+          MODAL_TOKEN_ID: ${{ secrets[format('MODAL_TOKEN_ID_{0}', steps.who.outputs.keys)] != '' && secrets[format('MODAL_TOKEN_SECRET_{0}', steps.who.outputs.keys)] != '' && secrets[format('MODAL_TOKEN_ID_{0}', steps.who.outputs.keys)] || secrets.MODAL_TOKEN_ID }}  # both halves of the person's own pair, else the team's pair
+          MODAL_TOKEN_SECRET: ${{ secrets[format('MODAL_TOKEN_ID_{0}', steps.who.outputs.keys)] != '' && secrets[format('MODAL_TOKEN_SECRET_{0}', steps.who.outputs.keys)] != '' && secrets[format('MODAL_TOKEN_SECRET_{0}', steps.who.outputs.keys)] || secrets.MODAL_TOKEN_SECRET }}
           PROFILE: ${{ inputs.profile }}
           TOPIC: ${{ inputs.topic }}
           FROM_PACKAGE: ${{ inputs.from_package }}

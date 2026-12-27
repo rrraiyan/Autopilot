@@ -104,6 +104,14 @@ Merging code does not change the live dashboard. It is deployed separately, from
 
 More detail: `docs/2026-12-23-handover-for-raiyan.md`, and `docs/2026-12-23-engine-comparison.md` for how this compares with similar projects.
 
+## Paid AIs and Improve shots
+
+Everything runs on free AIs unless someone picks a paid one on the dashboard's AIs page; the free one takes over if it fails,
+and every call is logged with its cost. After a free explainer is made, its page offers **Improve shots**: tick shots to turn
+into short moving clips, or describe a change to a picture, see the price, confirm, and only those shots change. The original
+video is kept for undo. See [docs/improve-shots.md](docs/improve-shots.md), which also explains why shows keep their drawn
+animation for now.
+
 ## Set up on your computer
 
 1. Install [uv](https://docs.astral.sh/uv/) (a Python tool manager).
@@ -178,12 +186,14 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 ## Run it on GitHub
 
 1. In your GitHub repository open Settings, then Secrets and variables, then Actions.
-2. Every workflow runs on one person's AI keys, so each person's free allowance stays their own. Each person adds four secrets ending in their name, for example `GEMINI_API_KEY_RAIYAN`: `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` (only Gemini is required; without the others those steps fall back as usual). There are no shared copies of these four.
-   - **Who a run belongs to:** the dashboard sends the name of whoever pressed the button. "Make video" has a "Whose keys" box. Scheduled runs use the repository variable `DEFAULT_PERSON` (Settings, Secrets and variables, Actions, Variables), or `raiyan` when it is not set. Whoever signs in with the dashboard's password counts as `owner`, whose keys are named by the variable `OWNER_KEYS` (`PRANGON` when not set).
-   - **Adding a person or a second account:** add their four secrets under a new name, for example `GEMINI_API_KEY_RAIYAN2`, and give them a dashboard invite of that name. For shows, add one line for them under `include` in `shows-engine.yml`.
+2. Every workflow runs on one person's own keys, so each person's free allowances and paid bills stay their own. A person's key is the secret named after the service's key with their name on the end, for example `GEMINI_API_KEY_RAIYAN` or `GROQ_API_KEY_PRANGON`. [docs/keys.md](docs/keys.md) lists every key.
+   - **Own keys only:** `GEMINI_API_KEY` (required), `CLOUDFLARE_ACCOUNT_ID` with `CLOUDFLARE_AI_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` and every paid AI key. These have no shared copy, so one person's allowance or bill is never spent on someone else's work.
+   - **Own key, else the team's:** `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `PIXABAY_API_KEY`, `OPENVERSE_CLIENT_ID` with `OPENVERSE_CLIENT_SECRET`, `YOUTUBE_API_KEY`, `WIKIMEDIA_CONTACT`, and `MODAL_TOKEN_ID` with `MODAL_TOKEN_SECRET`. A run uses the person's own when it exists and the unnamed shared secret otherwise. A pair is taken together, never one of each. The logs of "Make video" and "Engine make video" list which of these are the person's own.
+   - **Shared by the team:** the dashboard (`DASHBOARD_URL`, `ENGINE_TOKEN`), the file store (`S3_*`) and the YouTube channel's sign-in (`YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`, `YOUTUBE_CHANNELS`). These belong to the project, not to a person.
+   - **Who a run belongs to:** the dashboard sends the name of whoever pressed the button. "Make video" and "Modal run" have a "Whose keys" box. Scheduled runs use the repository variable `DEFAULT_PERSON` (Settings, Secrets and variables, Actions, Variables), or `raiyan` when it is not set. Whoever signs in with the dashboard's password counts as `owner`, whose keys are named by the variable `OWNER_KEYS` (`PRANGON` when not set).
+   - **Adding a person or a second account:** add their secrets under a new name, for example `GEMINI_API_KEY_RAIYAN2`, and give them a dashboard invite of that name. For shows, add them to the repository variable `SHOWS_PEOPLE` (see `shows-engine.yml`). No code changes.
    - **Missing keys:** a run stops at its first step and names the secret it could not find.
-   The other secrets are shared by the team and need no name: `PIXABAY_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `OPENVERSE_CLIENT_ID`, `OPENVERSE_CLIENT_SECRET`, the `S3_*` storage settings and the YouTube ones. There is no Pexels secret: Pexels no longer issues API keys, so Pexels is off and its empty variable in the log is normal.
-   The "Modal run" workflow needs `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` (its pipeline keys live in the Modal secret `autopilot-keys`, see `cloud/README.md`). The engine workflows need more; see `docs/setup-guide.md`.
+   There is no Pexels secret: Pexels no longer issues API keys, so Pexels is off and its empty variable in the log is normal. The "Modal run" pipeline keys live in the Modal secret `autopilot-keys` (see `cloud/README.md`). The engine workflows need more; see `docs/setup-guide.md`.
 3. Open the Actions tab, choose "Make video", press "Run workflow", type the topic (and optional source URLs separated by spaces), pick the profile (default `history`), type whose keys to use (empty uses `DEFAULT_PERSON`) and run it. A run is allowed up to 5 hours (GitHub runners have 4 cores, so it is slower than a PC).
 4. When it finishes, open the run and download the `video-package` artifact (a zip of the output, kept for 3 days).
 

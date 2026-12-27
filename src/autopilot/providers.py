@@ -127,6 +127,8 @@ class OpenAIStyleLLM:
         p = self.provider
         body = {"model": p.model, "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"}, "temperature": 0.6, **p.extra}
+        if p.name == "openrouter":
+            body.setdefault("usage", {"include": True})  # its answer then says what the call was charged
         body = {k: v for k, v in body.items() if v is not None}  # a None in `extra` takes a field out
         headers = {"Authorization": f"Bearer {self._key}"} if self._key else {}
         timeout = httpx.Timeout(preflight, connect=CONNECT) if preflight else self._timeout
@@ -146,6 +148,69 @@ class OpenAIStyleLLM:
             send=lambda: self._client.post(f"{p.base_url}/chat/completions", json=body, headers=headers, **extra),
             parse=parse, waits=() if preflight else self._waits, sleep=self._sleep, on_call=None if preflight else self._count,
             asked=prompt if isinstance(prompt, str) else "\n".join(c.get("text", "[a picture]") for c in prompt),
+        )
+
+
+class AnthropicLLM:
+    """One Claude model through Anthropic's own API (a paid key), answering in JSON, with the same waits and timeouts as the others.
+    Claude on a person's own plan goes through claude_cli instead."""
+
+    VERSION = "2023-06-01"
+    provider = "anthropic"
+
+    def __init__(self, model: str, api_key: str, client: httpx.Client | None = None, sleep=time.sleep,
+                 waits: tuple[int, ...] = WAITS, role: str = "", timeout: float | None = None,
+                 base_url: str = "https://api.anthropic.com/v1", max_tokens: int = 32000):
+        self.model, self._key, self._base, self._max = model, api_key, base_url.rstrip("/"), max_tokens
+        self.role = role or model
+        self._client = client or httpx.Client(timeout=timeout or 600)
+        self._timeout = httpx.Timeout(timeout, connect=CONNECT) if timeout else None
+        self._sleep, self._waits = sleep, waits
+        self.calls = 0
+
+    def _count(self) -> None:
+        self.calls += 1
+
+    def complete(self, prompt: str) -> str:
+        return self._ask([{"type": "text", "text": prompt}])
+
+    def complete_images(self, prompt: str, jpegs: list[bytes]) -> str:
+        import base64
+        return self._ask([{"type": "text", "text": prompt}, *({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                          "data": base64.b64encode(j).decode("ascii")}} for j in jpegs)])
+
+    def ping(self, timeout: float = PREFLIGHT_TIMEOUT, jpeg: bytes | None = None) -> None:
+        prompt = 'Reply with the JSON {"ok": true}.'
+        if jpeg:
+            import base64
+            content = [{"type": "text", "text": prompt}, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                       "data": base64.b64encode(jpeg).decode("ascii")}}]
+        else:
+            content = [{"type": "text", "text": prompt}]
+        self._ask(content, preflight=timeout)
+
+    def _ask(self, content: list[dict], preflight: float | None = None) -> str:
+        body = {"model": self.model, "max_tokens": 64 if preflight else self._max,
+                "system": "Answer with JSON only: no words before or after it, no code fences.",
+                "messages": [{"role": "user", "content": content}]}
+        headers = {"x-api-key": self._key, "anthropic-version": self.VERSION, "content-type": "application/json"}
+        timeout = httpx.Timeout(preflight, connect=CONNECT) if preflight else self._timeout
+        extra = {"timeout": timeout} if timeout else {}
+
+        def parse(r):
+            try:
+                text = "".join(b.get("text", "") for b in r.json()["content"] if b.get("type") == "text")
+            except (KeyError, TypeError, ValueError):
+                raise ValueError("Claude returned no text") from None
+            text = _json_text(text)
+            json.loads(text)
+            return text
+
+        return ask_model(
+            name="Claude API", provider="anthropic", model=self.model, role="preflight" if preflight else self.role,
+            send=lambda: self._client.post(f"{self._base}/messages", json=body, headers=headers, **extra),
+            parse=parse, waits=() if preflight else self._waits, sleep=self._sleep, on_call=None if preflight else self._count,
+            asked="\n".join(c.get("text", "[a picture]") for c in content),
         )
 
 

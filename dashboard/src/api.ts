@@ -1,5 +1,6 @@
 import { noteStatement } from "./activity";
 import { requireEngine } from "./auth";
+import { engineImprovement, engineImprovementReport } from "./improve";
 import { whereTopic } from "./pages";
 import { Env, getSettings, now, setSetting } from "./db";
 
@@ -36,6 +37,8 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     await sweepStuck(env);
     return state(env);
   }
+  let im: RegExpExecArray | null;
+  if (request.method === "GET" && (im = /^\/api\/improve\/(\d+)$/.exec(path))) return engineImprovement(env, Number(im[1]));
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   let body: any;
   try {
@@ -54,6 +57,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
   if ((m = /^\/api\/comments\/([^/]+)$/.exec(path))) return setComment(env, decodeURIComponent(m[1]), body);
   if (path === "/api/settings") return settings(env, body);
   if ((m = /^\/api\/runs\/([^/]+)$/.exec(path))) return setRun(env, decodeURIComponent(m[1]), body);
+  if ((m = /^\/api\/improve\/(\d+)$/.exec(path))) return engineImprovementReport(env, Number(m[1]), body);
   return json({ error: "not found" }, 404);
 }
 

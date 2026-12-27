@@ -67,6 +67,7 @@ Access asks for your email and sends a one-time code. The free plan covers up to
    | `DASHBOARD_URL` | both workflows | Part 2, step 4 |
    | `ENGINE_TOKEN` | both | Part 2, step 5 |
    | `GEMINI_API_KEY_<NAME>` | both | Google AI Studio, one per person (for example `GEMINI_API_KEY_RAIYAN`); see the README's "Run it on GitHub" for the other per-person keys and the `DEFAULT_PERSON` variable the scheduled runs use |
+   | Paid AI keys, each `_<NAME>` (all optional) | make | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `ELEVENLABS_API_KEY`, `HIGGSFIELD_API_KEY` (moving shots), `FAL_KEY`, `CUSTOM_AI_BASE_URL` with `CUSTOM_AI_API_KEY`; a step uses one only when its person picks that AI on the AIs page. See [improve-shots.md](improve-shots.md) |
    | `PIXABAY_API_KEY` | make | stock clips (optional). There is no Pexels key: Pexels no longer issues them, so Pexels is off. |
    | `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | make | Part 1 |
    | `YOUTUBE_API_KEY` | daily | Part 5 |

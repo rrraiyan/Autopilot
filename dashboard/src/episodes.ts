@@ -3,7 +3,8 @@
 // decisions when the owner approves or rejects), so nothing of the explainer side changes.
 import { Activity, activityOf, answer, commentText, did, EPISODE_STEPS, isQuestion, lasted, noteStatement, panel, reached, roadCard, talk, Where } from "./activity";
 import { Env, now } from "./db";
-import { logPanel } from "./log";
+import { saveKeys } from "./ais";
+import { dollars, logPanel } from "./log";
 import { ON_YOUTUBE, schedule, slotNote, unschedule, when } from "./posts";
 import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
 import { shortsHtml } from "./shorts";
@@ -110,6 +111,7 @@ export async function handleEngineStatus(request: Request, env: Env): Promise<Re
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   let body: any = {};
   try { body = await request.json(); } catch { /* empty is fine */ }
+  if (Array.isArray(body?.keys)) await saveKeys(env, me.runner, body.keys);
   if (Array.isArray(body?.usage) && body.usage.length) {
     const source = body.run ? `run:${String(body.run).slice(0, 20)}` : "shows", t = now();
     await env.DB.batch([
@@ -152,6 +154,17 @@ export function engineWords(pc: EngineState): { dot: string; text: string } {
   if (pc.state === "idle") return { dot: "", text: "The cloud is ready. It starts when there is work." };
   if (pc.state === "soon") return { dot: "wait", text: pc.button ? "Your request is in. The cloud should start soon." : "Your request is saved. The cloud checks for new work by itself every few hours." };
   return { dot: "off", text: `Work has waited over ${pc.button ? "30 minutes" : "12 hours"} and the cloud hasn't started. Your requests are saved.` };
+}
+
+/** What each person's paid AIs cost: today (Dhaka time) and this month, from the cost log. Empty until something was charged. */
+export async function spendHtml(env: Env): Promise<string> {
+  const dhaka = new Date(Date.now() + 6 * 3600_000), day = new Date(Date.UTC(dhaka.getUTCFullYear(), dhaka.getUTCMonth(), dhaka.getUTCDate()) - 6 * 3600_000).toISOString();
+  const month = new Date(Date.UTC(dhaka.getUTCFullYear(), dhaka.getUTCMonth(), 1) - 6 * 3600_000).toISOString();
+  const rows = (await env.DB.prepare("SELECT person, SUM(CASE WHEN at >= ?1 THEN usd ELSE 0 END) AS today, SUM(usd) AS month, SUM(usd IS NULL AND ok = 1) AS unknown FROM ai_log WHERE kind = 'ai' AND at >= ?2 GROUP BY person")
+    .bind(day, month).all<{ person: string; today: number | null; month: number | null; unknown: number }>()).results.filter((r) => (r.month ?? 0) > 0 || r.unknown > 0);
+  if (!rows.length) return "";
+  return `<h2>Spent on paid AIs</h2><p class="muted">From the cost of every step in the log. Each person's AIs run on their own keys, so this is what their accounts were charged; see each video's log for the details.</p><div class="grid">${rows.map((r) =>
+    `<div class="card"><h3>${esc(runnerName(r.person) || "Owner")}</h3><div class="facts"><div><small>Today</small><br><b>${dollars(r.today ?? 0)}</b></div><div><small>This month</small><br><b>${dollars(r.month ?? 0)}</b></div></div>${r.unknown ? `<p class="muted"><small>${count(r.unknown, "request")} this month had a cost the service didn't say.</small></p>` : ""}</div>`).join("")}</div>`;
 }
 
 /** What is left today of each person's free services: their shows and explainers added up, as counted by the engine. */

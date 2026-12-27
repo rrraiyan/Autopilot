@@ -500,7 +500,8 @@ class VoiceSlot:
                     raise  # nothing could listen to the recording: another voice would not help
                 except Exception as e:  # quota, server error, timeout, bad audio: the whole script goes to the next engine
                     if n + 1 < len(engines):
-                        trace.switch("Speak the lines", f"gemini:{v.engine}", f"gemini:{engines[n + 1].engine}", trace.why(e), f"{type(e).__name__}: {e}")
+                        trace.switch("Speak the lines", f"{getattr(v, 'provider', 'gemini')}:{v.engine}",
+                                     f"{getattr(engines[n + 1], 'provider', 'gemini')}:{engines[n + 1].engine}", trace.why(e), f"{type(e).__name__}: {e}")
                     print(f"Voice {v.engine} gave up ({type(e).__name__}: {e}); voicing the whole video again with the next engine")
             fell = True
         if self._kokoro is None:

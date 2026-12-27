@@ -355,10 +355,12 @@ def parallax_clip(image: "Path | np.ndarray", seconds: float, size: tuple[int, i
 
 def still_segment(image: Path, seconds: float, size: tuple[int, int], out_path: Path, previous: str | None,
                   index: int = 0, description: str = "",
-                  crop: tuple[float, float, float, float] | None = None) -> tuple[Path, str]:
-    """The renderer's one call: a moving clip for a still plus the move used (pass it back as `previous`)."""
-    emphasis = seconds >= 1.0 and random.Random(f"{image.name}{index}").random() < 0.15
-    move = choose_move(previous, f"{image.name}{index}", emphasis, seconds)
+                  crop: tuple[float, float, float, float] | None = None, move: str | None = None) -> tuple[Path, str]:
+    """The renderer's one call: a moving clip for a still plus the move used (pass it back as `previous`). `move` replays a
+    move chosen before (a rebuild keeps every unchanged shot exactly as it was)."""
+    if move not in MOVES and move != PUNCH:
+        emphasis = seconds >= 1.0 and random.Random(f"{image.name}{index}").random() < 0.15
+        move = choose_move(previous, f"{image.name}{index}", emphasis, seconds)
     layered = is_character(description)
     return parallax_clip(image, seconds, size, move, out_path, layered=layered, crop=crop), move
 

@@ -46,6 +46,21 @@ jobs:
             echo "::error::GEMINI_API_KEY_${{ steps.who.outputs.keys }} is not set. Add this person's secrets (GEMINI_API_KEY, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_AI_TOKEN and CLAUDE_CODE_OAUTH_TOKEN, each ending in _NAME) under Settings, Secrets and variables, Actions."
             exit 1
           fi
+      - name: Which keys are this person's own
+        # Each free service uses the person's own key when they have one (the secret ending in their name), else the
+        # team's shared one. Only names and own/shared/none are printed, never a value.
+        env:
+          OPENROUTER_API_KEY: ${{ secrets[format('OPENROUTER_API_KEY_{0}', steps.who.outputs.keys)] != '' && 'own' || secrets.OPENROUTER_API_KEY != '' && 'shared' || 'none' }}
+          GROQ_API_KEY: ${{ secrets[format('GROQ_API_KEY_{0}', steps.who.outputs.keys)] != '' && 'own' || secrets.GROQ_API_KEY != '' && 'shared' || 'none' }}
+          OPENVERSE_CLIENT_ID: ${{ secrets[format('OPENVERSE_CLIENT_ID_{0}', steps.who.outputs.keys)] != '' && secrets[format('OPENVERSE_CLIENT_SECRET_{0}', steps.who.outputs.keys)] != '' && 'own' || secrets.OPENVERSE_CLIENT_ID != '' && 'shared' || 'none' }}
+          PIXABAY_API_KEY: ${{ secrets[format('PIXABAY_API_KEY_{0}', steps.who.outputs.keys)] != '' && 'own' || secrets.PIXABAY_API_KEY != '' && 'shared' || 'none' }}
+          PEXELS_API_KEY: ${{ secrets[format('PEXELS_API_KEY_{0}', steps.who.outputs.keys)] != '' && 'own' || secrets.PEXELS_API_KEY != '' && 'shared' || 'none' }}
+          YOUTUBE_API_KEY: ${{ secrets[format('YOUTUBE_API_KEY_{0}', steps.who.outputs.keys)] != '' && 'own' || secrets.YOUTUBE_API_KEY != '' && 'shared' || 'none' }}
+          OPENVERSE_PAIR: ${{ secrets[format('OPENVERSE_CLIENT_ID_{0}', steps.who.outputs.keys)] != '' && secrets[format('OPENVERSE_CLIENT_SECRET_{0}', steps.who.outputs.keys)] == '' }}
+          KEYS: OPENROUTER_API_KEY GROQ_API_KEY OPENVERSE_CLIENT_ID PIXABAY_API_KEY PEXELS_API_KEY YOUTUBE_API_KEY
+        run: |
+          for k in $KEYS; do echo "$k: ${!k}"; done
+          if [ "$OPENVERSE_PAIR" = true ]; then echo "::warning::OPENVERSE_CLIENT_ID has this person's own value but OPENVERSE_CLIENT_SECRET does not, so the team's pair is used. Add both, or neither."; fi
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
@@ -69,16 +84,26 @@ jobs:
           URLS: ${{ inputs.urls }}
           PROFILE: ${{ inputs.profile }}
           GEMINI_API_KEY: ${{ secrets[format('GEMINI_API_KEY_{0}', steps.who.outputs.keys)] }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          OPENVERSE_CLIENT_ID: ${{ secrets.OPENVERSE_CLIENT_ID }}
-          OPENVERSE_CLIENT_SECRET: ${{ secrets.OPENVERSE_CLIENT_SECRET }}
+          OPENROUTER_API_KEY: ${{ secrets[format('OPENROUTER_API_KEY_{0}', steps.who.outputs.keys)] || secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets[format('GROQ_API_KEY_{0}', steps.who.outputs.keys)] || secrets.GROQ_API_KEY }}
+          OPENVERSE_CLIENT_ID: ${{ secrets[format('OPENVERSE_CLIENT_ID_{0}', steps.who.outputs.keys)] != '' && secrets[format('OPENVERSE_CLIENT_SECRET_{0}', steps.who.outputs.keys)] != '' && secrets[format('OPENVERSE_CLIENT_ID_{0}', steps.who.outputs.keys)] || secrets.OPENVERSE_CLIENT_ID }}  # both halves of the person's own pair, else the team's pair
+          OPENVERSE_CLIENT_SECRET: ${{ secrets[format('OPENVERSE_CLIENT_ID_{0}', steps.who.outputs.keys)] != '' && secrets[format('OPENVERSE_CLIENT_SECRET_{0}', steps.who.outputs.keys)] != '' && secrets[format('OPENVERSE_CLIENT_SECRET_{0}', steps.who.outputs.keys)] || secrets.OPENVERSE_CLIENT_SECRET }}
           # Pexels no longer issues API keys: Pexels is off and this stays empty unless an old key exists. Not a missing step.
-          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
-          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets[format('PEXELS_API_KEY_{0}', steps.who.outputs.keys)] || secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets[format('PIXABAY_API_KEY_{0}', steps.who.outputs.keys)] || secrets.PIXABAY_API_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets[format('CLOUDFLARE_ACCOUNT_ID_{0}', steps.who.outputs.keys)] }}
           CLOUDFLARE_AI_TOKEN: ${{ secrets[format('CLOUDFLARE_AI_TOKEN_{0}', steps.who.outputs.keys)] }}
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          # paid AIs a person can pick on the dashboard's AIs page, each on that person's own key (src/autopilot/ais.json)
+          ANTHROPIC_API_KEY: ${{ secrets[format('ANTHROPIC_API_KEY_{0}', steps.who.outputs.keys)] }}
+          OPENAI_API_KEY: ${{ secrets[format('OPENAI_API_KEY_{0}', steps.who.outputs.keys)] }}
+          DEEPSEEK_API_KEY: ${{ secrets[format('DEEPSEEK_API_KEY_{0}', steps.who.outputs.keys)] }}
+          MISTRAL_API_KEY: ${{ secrets[format('MISTRAL_API_KEY_{0}', steps.who.outputs.keys)] }}
+          CUSTOM_AI_BASE_URL: ${{ secrets[format('CUSTOM_AI_BASE_URL_{0}', steps.who.outputs.keys)] }}
+          CUSTOM_AI_API_KEY: ${{ secrets[format('CUSTOM_AI_API_KEY_{0}', steps.who.outputs.keys)] }}
+          ELEVENLABS_API_KEY: ${{ secrets[format('ELEVENLABS_API_KEY_{0}', steps.who.outputs.keys)] }}
+          HIGGSFIELD_API_KEY: ${{ secrets[format('HIGGSFIELD_API_KEY_{0}', steps.who.outputs.keys)] }}
+          FAL_KEY: ${{ secrets[format('FAL_KEY_{0}', steps.who.outputs.keys)] }}
+          YOUTUBE_API_KEY: ${{ secrets[format('YOUTUBE_API_KEY_{0}', steps.who.outputs.keys)] || secrets.YOUTUBE_API_KEY }}
           # optional: the team's shared music and example library in R2 (autopilot.library)
           S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
@@ -105,4 +130,5 @@ jobs:
           path: |
             out/
             !out/**/work/**
+            !out/**/improve/**
           retention-days: 3
