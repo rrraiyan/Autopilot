@@ -1,0 +1,61 @@
+# Improve shots and paid AIs
+
+Every step of the work runs on free AIs by default. A person can choose a paid AI for any step on the dashboard's **AIs** page,
+and the free one takes over again when the paid one fails. Each person's work runs on their own keys, and every AI call is
+logged with what it cost.
+
+## Improve shots (explainers)
+
+The free video is always made first, exactly as before. Then, on the finished video's page, **Improve shots** lists every
+shot with its picture, its time and the line said over it:
+
+- **Make it move**: the picture becomes a short AI video clip. The key moments are ticked by the quick pick: the opening, the
+  ending, each part's first shot and the weakest pictures.
+- **Describe a change**: for example "replace the tree with a red car". The AI writes the editor's instruction, a picture AI
+  makes the change, and a judge checks that the change is there and nothing else moved.
+
+Each tick shows its price from the service's own quote or price list, and the total is repeated on a confirm page before
+anything is paid. The cloud then makes only those shots and renders the long video again from the same narration, captions and
+music. The original stays stored, so **Use the original video** undoes it.
+
+How each shot is made (src/autopilot/videoshots.py, src/autopilot/improve.py):
+
+1. The first frame is the picture as the video shows it, cropped and framed to 16:9.
+2. A director looks at the frame, the line, the shot's role and the shots either side, and writes one motion and one camera move
+   that the picture's depth allows. It can keep a picture still when it would animate badly, which costs nothing.
+3. The clip is made and checked: too short or a black frame is refused.
+4. A judge compares frames across the clip with the first frame on fixed checks (identity kept, nothing added, no warping,
+   visible motion, matches the line). A failed clip gets one retry with the judge's corrected prompt; then the picture stays.
+5. Picture changes are refused when they would alter a real person's face or put false words or logos into a real photo.
+
+Every paid job is kept by what decides its result (the frame, the length, the prompt, the try), so a rerun or a crash never
+pays twice. Prices quoted before a job are logged as estimates.
+
+What a free run saves for this (src/autopilot/rebuild.py): `improve/` beside the package, with the narration, the word timing,
+the shots and their files, the on-screen text and a small picture per shot. The engine uploads it as `improve.tar` and
+`improve/thumbs/`. Nothing about the free video itself changes.
+
+Keys: a video AI (Higgsfield, `HIGGSFIELD_API_KEY_<NAME>`) for moving shots, and a picture AI (OpenAI `OPENAI_API_KEY_<NAME>`
+or fal.ai `FAL_KEY_<NAME>`) for changes. The file store (S3_*) and the dashboard's GitHub connection are needed to rebuild in
+the cloud. Locally: `python -m autopilot.improve --kit out/<video>/improve --asks asks.json --out out/improved`.
+
+Not yet checked against the paid services themselves: the code is tested against stand-ins of their APIs. Before relying on
+it, make one video, improve two or three shots, and watch the result.
+
+## Shows: on hold, and why
+
+Shows are drawn by code: the characters (src/autopilot/sitcom/rig.py) are the same in every frame, and their mouths follow
+the recorded voices. That consistency is what makes a series watchable, and today's video AIs can't keep it:
+
+- They redraw a character a little differently in every clip, so mixing AI clips with the drawn ones shows two styles side by
+  side, which viewers notice at once.
+- They can't move lips in time with recorded Bangla voices well enough.
+
+So shows keep their current animation. When paid credits are available, the plan is two settings, never a mix:
+
+1. **Drawn by code** (today's look).
+2. **Fully made by a paid studio model**, with Claude writing every shot's prompt from the script and the cast's reference
+   pictures, and judging every shot for consistency before the episode is put together.
+
+That second setting needs a paid test on one scene first, compared side by side with today's animation. Nothing in the shows
+pipeline was changed for this.

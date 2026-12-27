@@ -7,12 +7,13 @@ import httpx
 
 from autopilot.engine.api import Api, run_job
 from autopilot.engine.comments import auth, run_comments
+from autopilot.engine.improve import improve_video
 from autopilot.engine.learn import learn
 from autopilot.engine.make import make
 from autopilot.engine.trends import scan
 from autopilot.llm import DEFAULT_CHEAP, GeminiLLM, TryEach, _names
 
-JOBS = ("trends", "comments", "make", "learn", "auth")
+JOBS = ("trends", "comments", "make", "improve", "learn", "auth")
 NEEDS_AI = ("trends", "comments", "learn")
 
 
@@ -42,10 +43,17 @@ def main(argv: list[str] | None = None) -> int:
         parser = argparse.ArgumentParser(prog="autopilot.engine make")
         parser.add_argument("--topic-id", type=int)
         topic_id = parser.parse_args(args[1:]).topic_id
+    video_id = None
+    if job == "improve":
+        parser = argparse.ArgumentParser(prog="autopilot.engine improve")
+        parser.add_argument("--video", type=int, required=True)
+        video_id = parser.parse_args(args[1:]).video
     if missing("DASHBOARD_URL", "ENGINE_TOKEN", *(["GEMINI_API_KEY"] if job in NEEDS_AI else [])):
         return 2
     with httpx.Client(timeout=60, follow_redirects=True) as client:
         api = Api(env["DASHBOARD_URL"], env["ENGINE_TOKEN"], client, env.get("DASHBOARD_PERSON", ""))
+        if job == "improve":  # the moving shots and picture changes asked for on the Improve shots page
+            return run_job(job, api, lambda: improve_video(api, env, video_id))
         if job == "make":  # the video maker is a separate process and reads GEMINI_API_KEY itself
             return run_job(job, api, lambda: make(api, env, topic_id))
         # one busy model must not cost the day's trends and comments: the next one answers instead

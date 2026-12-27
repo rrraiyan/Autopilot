@@ -44,10 +44,10 @@ def ask_model(*, name: str, provider: str, model: str, role: str, send: Callable
         started, since = calllog.timed()
         uid = trace.begin(role, provider, model, started)
 
-        def rec(outcome, detail="", retry_in=None, answered="", body=""):
+        def rec(outcome, detail="", retry_in=None, answered="", body="", used=None):
             calllog.LOG.record(role, provider, model, started, since(), outcome, attempt, detail, retry_in)
             trace.ai(role, provider, model, started, since(), outcome == "ok", asked, answered,
-                     "" if outcome == "ok" else f"{detail or outcome}\n{body[:2000]}".strip(), uid=uid)
+                     "" if outcome == "ok" else f"{detail or outcome}\n{body[:2000]}".strip(), uid=uid, used=used)
 
         try:
             r = send()
@@ -78,8 +78,17 @@ def ask_model(*, name: str, provider: str, model: str, role: str, send: Callable
         except ValueError:
             rec("bad reply", body=_body(r))
             raise
-        rec("ok", answered=text)
+        rec("ok", answered=text, used=_used(r))
         return text
+
+
+def _used(r) -> dict:
+    """The tokens a reply says it used (and the charge, where the service reports it), for the cost in the log."""
+    try:
+        from autopilot.catalog import tokens_of
+        return tokens_of(r.json())
+    except Exception:
+        return {}
 
 
 def tiny_jpeg() -> bytes:

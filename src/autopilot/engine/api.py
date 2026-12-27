@@ -1,3 +1,4 @@
+import os
 from collections.abc import Callable
 
 import httpx
@@ -44,7 +45,18 @@ class Api:
 
     def used(self, video_id: int, usage: list[dict]) -> None:
         """What this video has used so far of its maker's free allowance."""
-        self._call("POST", "/api/engine", {"run": video_id, "usage": usage})
+        from autopilot import catalog
+        self._call("POST", "/api/engine", {"run": video_id, "usage": usage, "keys": catalog.keys_present(os.environ)})
+
+    def improvement(self, video_id: int) -> dict:
+        """What was asked on the Improve shots page: {"topic_id", "profile", "round", "asks": {"shots": [...]}, "files": [...]}"""
+        return self._call("GET", f"/api/improve/{video_id}")
+
+    def report_improvement(self, video_id: int, status: str, result: dict, round: int | None = None) -> None:
+        body = {"status": status, "result": result}
+        if round is not None:  # the page ignores a report for a round other than its current one
+            body["round"] = round
+        self._call("POST", f"/api/improve/{video_id}", body)
 
     def add_comments(self, comments: list[dict]) -> int:
         return self._call("POST", "/api/comments", {"comments": comments})["added"]

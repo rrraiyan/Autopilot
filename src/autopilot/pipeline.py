@@ -213,6 +213,59 @@ def _write_reels(script: Script, playbook: str, writer: LLM, count: int | None, 
     return reels
 
 
+def render_long(work: Path, narration: Path, spoken: list, bounds: list[tuple[float, float]], shots: list[Shot],
+                overlays: list[Overlay], text_overlays: bool) -> Path:
+    """The long video, one section at a time, then joined: work/video.mp4 (with its camera moves beside it)."""
+    parts, jobs = [], []
+    for n, (a, b) in enumerate(bounds):
+        part = work / f"section_{n}.mp4"
+        jobs.append(((narration, a, b, _tile(_window(shots, a, b)), _shown(_window(overlays, a, b), text_overlays), captions.karaoke_ass(spoken, a, b), part), {}))
+        parts.append(part)
+    calllog.step(f"Long video: rendering {len(parts)} sections ({len(_tile(shots))} shots)")
+    render_jobs(jobs)
+    concat(parts, work / "video.mp4", audio=narration)
+    moves = [m for part in parts if moves_file(part).exists() for m in json.loads(moves_file(part).read_text(encoding="utf-8"))]
+    if len(moves) == len(_tile(shots)):  # the sections' camera moves, in order, for the whole video's pan check
+        moves_file(work / "video.mp4").write_text(json.dumps(moves), encoding="utf-8")
+    return work / "video.mp4"
+
+
+def save_improve_kit(out_dir: Path, save) -> bool:
+    """What the Improve shots page needs to rebuild this video later with some shots changed. It never stops the video: a
+    failure is printed, and a half-written kit is removed, so nothing offers improvements from it."""
+    from autopilot import rebuild
+    folder = out_dir / rebuild.FOLDER
+    try:
+        save(folder)
+        return True
+    except Exception as e:
+        print(f"Improve shots kit not saved ({type(e).__name__}: {str(e)[:160]})")
+        shutil.rmtree(folder, ignore_errors=True)
+        return False
+
+
+def long_moves(work: Path, shots: list[Shot], bounds: list[tuple[float, float]]) -> list[str | None]:
+    """The camera move render_long used for each of `shots` (None for a clip, a card or a shot it did not render), read from
+    the sections' moves files, so a rebuild can replay them."""
+    out: list[str | None] = [None] * len(shots)
+    for n, (a, b) in enumerate(bounds):
+        try:
+            moves = json.loads(moves_file(work / f"section_{n}.mp4").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        inside = [i for i, s in enumerate(shots) if min(s.end, b) - max(s.start, a) >= 1 / tl.FPS]  # as _window keeps them
+        if not inside:
+            continue
+        edges = [tl.snap(shots[i].start - a if shots[i].start > a else 0.0) for i in inside] + [tl.snap(min(shots[inside[-1]].end, b) - a)]
+        kept = [i for k, i in enumerate(inside) if edges[k + 1] > edges[k]]  # as _tile keeps them
+        if len(kept) != len(moves):
+            continue
+        for i, m in zip(kept, moves):
+            if out[i] is None:
+                out[i] = m
+    return out
+
+
 def render_jobs(jobs: list[tuple[tuple, dict]]) -> None:
     """Run render_window(*args, **kwargs) for every job. Serial here; AUTOPILOT_RENDERER="module:function" swaps in
     another runner (the cloud one fans the jobs out to containers). The jobs are independent of each other."""
@@ -1387,19 +1440,11 @@ def render_package(
 
         calllog.step(f"Long video: the picture judge looks at {len(footage.log)} pictures")
         shots = _judge_shots(footage, shots, judge, script.topic)  # every picture is chosen: the judge sends back the ones that do not fit
-
         # 3. The long video, one section at a time, then joined
-        parts, jobs = [], []
-        for n, (a, b) in enumerate(bounds):
-            part = work / f"section_{n}.mp4"
-            jobs.append(((narration, a, b, _tile(_window(shots, a, b)), _shown(_window(overlays, a, b), text_overlays), captions.karaoke_ass(spoken, a, b), part), {}))
-            parts.append(part)
-        calllog.step(f"Long video: rendering {len(parts)} sections ({len(_tile(shots))} shots)")
-        render_jobs(jobs)
-        concat(parts, work / "video.mp4", audio=narration)
-        moves = [m for part in parts if moves_file(part).exists() for m in json.loads(moves_file(part).read_text(encoding="utf-8"))]
-        if len(moves) == len(_tile(shots)):  # the sections' camera moves, in order, for the whole video's pan check
-            moves_file(work / "video.mp4").write_text(json.dumps(moves), encoding="utf-8")
+        render_long(work, narration, spoken, bounds, shots, overlays, text_overlays)
+        from autopilot import rebuild
+        save_improve_kit(out_dir, lambda folder: rebuild.save_kit(
+            folder, narration, spoken, bounds, shots, overlays, text_overlays, footage.log, script.topic, long_moves(work, shots, bounds)))
         _move_out(work, "video.mp4", out_dir)
         outputs = [{"file": "video.mp4", "role": "long"}]
         shot_log = {"video.mp4": shots_json(_tile(shots))}

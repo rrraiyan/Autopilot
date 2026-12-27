@@ -2,7 +2,7 @@
 # what is waiting, and this does it. The dashboard starts it; the schedule picks up parked runs and anything missed.
 # This repository is public, so its logs are too: the engine prints no titles, scripts or error texts (see sitcom/cloud.py).
 # Everyone works in this one project. Each person has their own job below, on their own keys: the secrets that end in their
-# name. A person's keys are never used for someone else's work. A new person: one more line under `include`.
+# name. A person's keys are never used for someone else's work. A new person: add them to the SHOWS_PEOPLE variable.
 name: Shows engine
 
 on:
@@ -20,9 +20,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { person: PRANGON, invite: "" }  # signs in with the dashboard's password
-          - { person: RAIYAN, invite: raiyan }  # signs in with the invite link of this name
+        # SHOWS_PEOPLE (a repository variable) lists everyone, for example
+        # [{"person":"PRANGON","invite":""},{"person":"RAIYAN","invite":"raiyan"}]: person is the end of their secrets'
+        # names, invite their invite link's name ("" for whoever signs in with the dashboard's password).
+        # Unset, it is the two people below.
+        include: ${{ fromJSON(vars.SHOWS_PEOPLE || '[{"person":"PRANGON","invite":""},{"person":"RAIYAN","invite":"raiyan"}]') }}
     concurrency:
       group: shows-engine-${{ matrix.person }}
       cancel-in-progress: false
@@ -55,10 +57,20 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets[format('CLAUDE_CODE_OAUTH_TOKEN_{0}', matrix.person)] }}
           GEMINI_API_KEY: ${{ secrets[format('GEMINI_API_KEY_{0}', matrix.person)] }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets[format('GROQ_API_KEY_{0}', matrix.person)] || secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets[format('OPENROUTER_API_KEY_{0}', matrix.person)] || secrets.OPENROUTER_API_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets[format('CLOUDFLARE_ACCOUNT_ID_{0}', matrix.person)] }}
           CLOUDFLARE_AI_TOKEN: ${{ secrets[format('CLOUDFLARE_AI_TOKEN_{0}', matrix.person)] }}
+          # paid AIs a person can pick on the dashboard's AIs page, each on that person's own key (src/autopilot/ais.json)
+          ANTHROPIC_API_KEY: ${{ secrets[format('ANTHROPIC_API_KEY_{0}', matrix.person)] }}
+          OPENAI_API_KEY: ${{ secrets[format('OPENAI_API_KEY_{0}', matrix.person)] }}
+          DEEPSEEK_API_KEY: ${{ secrets[format('DEEPSEEK_API_KEY_{0}', matrix.person)] }}
+          MISTRAL_API_KEY: ${{ secrets[format('MISTRAL_API_KEY_{0}', matrix.person)] }}
+          CUSTOM_AI_BASE_URL: ${{ secrets[format('CUSTOM_AI_BASE_URL_{0}', matrix.person)] }}
+          CUSTOM_AI_API_KEY: ${{ secrets[format('CUSTOM_AI_API_KEY_{0}', matrix.person)] }}
+          ELEVENLABS_API_KEY: ${{ secrets[format('ELEVENLABS_API_KEY_{0}', matrix.person)] }}
+          HIGGSFIELD_API_KEY: ${{ secrets[format('HIGGSFIELD_API_KEY_{0}', matrix.person)] }}
+          FAL_KEY: ${{ secrets[format('FAL_KEY_{0}', matrix.person)] }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}

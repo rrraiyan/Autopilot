@@ -1,6 +1,7 @@
 import { activityOf, Activity, answer, commentText, did, EXPLAINER_STEPS, isQuestion, noteStatement, panel, reached, talk, Where } from "./activity";
 import { decide, Env, getSettings, now, setSetting } from "./db";
 import { dispatch } from "./github";
+import { deleteImproveKeys, improveCard, improvementOf, improvePage, improveSubmit, improveUse } from "./improve";
 import { logPanel } from "./log";
 import { deleteKeys, signedUrl } from "./store";
 import { when } from "./posts";
@@ -146,6 +147,7 @@ export async function handlePages(request: Request, env: Env, who = ""): Promise
   if (request.method === "GET") {
     if (path === "/videos") return videoList(env, msg);
     if ((m = /^\/videos\/(\d+)$/.exec(path))) return videoPage(env, Number(m[1]), msg);
+    if ((m = /^\/videos\/(\d+)\/improve$/.exec(path))) return improvePage(env, Number(m[1]), msg);
     if (path === "/topics") return topicsPage(env, msg);
     if ((m = /^\/topics\/(\d+)$/.exec(path))) return topicPage(env, Number(m[1]), msg);
     if (path === "/comments") return commentsPage(env, msg);
@@ -157,6 +159,8 @@ export async function handlePages(request: Request, env: Env, who = ""): Promise
   const f = await form(request);
   if (!f) return new Response("Bad form", { status: 400 });
   if ((m = /^\/videos\/(\d+)\/(approve|reject|edit|publish)$/.exec(path))) return videoAction(env, Number(m[1]), m[2], f, who);
+  if ((m = /^\/videos\/(\d+)\/improve$/.exec(path))) return improveSubmit(env, Number(m[1]), f, who);
+  if ((m = /^\/videos\/(\d+)\/improve\/(undo|use)$/.exec(path))) return improveUse(env, Number(m[1]), m[2] === "undo" ? "original" : "improved", who);
   if (path === "/topics/add") return topicAdd(env, f, who);
   if ((m = /^\/topics\/(\d+)\/(approve|reject|next|now)$/.exec(path))) {
     if (m[2] !== "reject") await env.DB.prepare("UPDATE topics SET asked_by = ? WHERE id = ?").bind(runnerOf(who), Number(m[1])).run();
@@ -228,9 +232,9 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
   const tags = Array.isArray(meta.tags) ? meta.tags.join(", ") : "";
   let players = "";
   for (const f of files) {
-    if (!watchable(f)) continue;
+    if (!watchable(f) || ["original", "older"].includes(f.role)) continue;  // the version not in use is kept for undo, not shown
     const link = await signedUrl(env, f.key);
-    if (link) players += `<figure style="margin:0 0 16px"><video controls playsinline preload="metadata" src="${esc(link)}"></video>${files.length > 1 ? `<figcaption><small>${esc(String(f.role).replace(/^./, (c) => c.toUpperCase()))}</small></figcaption>` : ""}</figure>`;
+    if (link) players += `<figure style="margin:0 0 16px"><video controls playsinline preload="metadata" src="${esc(link)}"></video>${files.filter(watchable).length > 1 ? `<figcaption><small>${esc(({ long: "The video", reel: "Reel", short: "Short" } as Record<string, string>)[String(f.role)] ?? String(f.role).replace(/^./, (c) => c.toUpperCase()))}</small></figcaption>` : ""}</figure>`;
   }
   const open = v.status !== "published" && v.status !== "rejected", making = v.status === "making";
   const rows = await activityOf(env, `t:${v.topic_id}`), started = String((v as any).created_at);
@@ -244,8 +248,10 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
   if (v.issues !== "[]") body += `<h2>What needs a look</h2><ul>${issueList(v.issues)}</ul>`;
   const notes = [...(Array.isArray(meta.qa) ? meta.qa : []).filter((q: any) => q?.check !== "qa:info"), ...(Array.isArray(meta.degraded) ? meta.degraded : [])];
   if (notes.length) body += `<h2>Quality notes</h2><ul>${notes.map((q: any) => `<li>${esc(q?.detail)}</li>`).join("")}</ul>`;
-  if (v.status === "awaiting_approval") body += `<div class="decide"><div class="row">${button(`/videos/${id}/approve`, "Approve", "go")}<a class="btn" href="#reject">Reject</a></div></div>`;
-  if (v.status === "needs_attention" && files.some(watchable)) body += `<div class="decide"><div class="row">${button(`/videos/${id}/approve`, "Approve anyway", "go")}<a class="btn" href="#reject">Reject</a></div></div>`;
+  if (!making) body += await improveCard(env, v);
+  const improving = ["asked", "running"].includes(improvementOf(v)?.status ?? "");  // approve the new version once it is here
+  if (v.status === "awaiting_approval" && !improving) body += `<div class="decide"><div class="row">${button(`/videos/${id}/approve`, "Approve", "go")}<a class="btn" href="#reject">Reject</a></div></div>`;
+  if (v.status === "needs_attention" && files.some(watchable) && !improving) body += `<div class="decide"><div class="row">${button(`/videos/${id}/approve`, "Approve anyway", "go")}<a class="btn" href="#reject">Reject</a></div></div>`;
   if (v.status === "approved") {
     body += `<h2>Put it on YouTube</h2><p class="muted">Copy these into YouTube Studio, upload the files by hand, then paste the link below.</p>
 <label>Title<textarea readonly rows="2">${esc(meta.title ?? "")}</textarea></label>
@@ -278,12 +284,13 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
     body += "</details>";
   }
   if (!making) body += `<p><small>Took ${esc(Math.round(Number(v.minutes) || 0))} minutes and ${esc(v.ai_calls)} AI requests.</small></p>`;
-  return page(videoTitle(v), "/videos", body, { msg, poll: making ? 10 : undefined, heading: false, back: ["/videos", "Explainers"] });
+  return page(videoTitle(v), "/videos", body, { msg, poll: making || ["asked", "running"].includes(improvementOf(v)?.status ?? "") ? 10 : undefined, heading: false, back: ["/videos", "Explainers"] });
 }
 
 async function deleteVideoFiles(env: Env, v: VideoRow): Promise<number> {
   const files = jsonOr<FileEntry[]>(v.files, []);
   const failed = await deleteKeys(env, files.map((f) => f.key));
+  await deleteImproveKeys(env, v);  // the small pictures of the Improve shots page; a missed one is harmless and private
   await env.DB.prepare("UPDATE videos SET files = ? WHERE id = ?")
     .bind(JSON.stringify(files.map((f) => (failed.includes(f.key) ? f : { ...f, key: "" }))), v.id)
     .run();
@@ -299,7 +306,11 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
   if (action === "approve") {
     const anyway = v.status === "needs_attention" && jsonOr<FileEntry[]>(v.files, []).some(watchable);
     if (v.status !== "awaiting_approval" && !anyway) return redirect(back, "This video is not waiting for approval.");
-    await env.DB.prepare("UPDATE videos SET status = 'approved', updated_at = ? WHERE id = ?").bind(stamp, id).run();
+    const improving = improvementOf(v);
+    if (improving && ["asked", "running"].includes(improving.status)) return redirect(back, "Some shots are still being improved. Approve once the new version is here and you have watched it.");
+    // guarded in the same statement: an improvement started a moment ago wins, so its result is never thrown away
+    const ok = await env.DB.prepare("UPDATE videos SET status = 'approved', updated_at = ? WHERE id = ? AND (improve = '' OR json_extract(improve, '$.status') NOT IN ('asked', 'running'))").bind(stamp, id).run();
+    if (!ok.meta.changes) return redirect(back, "Some shots are still being improved. Approve once the new version is here and you have watched it.");
     if (anyway) await env.DB.prepare("UPDATE topics SET status = 'made' WHERE id = ? AND status = 'failed'").bind(v.topic_id).run();
     await decide(env, "video", ref, "approve", "", "", anyway ? "approved with issues" : "");
     await tell(anyway ? "Approved the video, with its known problems." : "Approved the video.");
@@ -309,6 +320,8 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
     const note = field(f, "note").trim();
     if (!note) return redirect(back, "Please say why you are rejecting it.");
     if (v.status === "published" || v.status === "rejected") return redirect(back, "This video is already closed.");
+    const improving = improvementOf(v);  // its files are in use by the job: reject once it has finished
+    if (improving && ["asked", "running"].includes(improving.status)) return redirect(back, "Some shots are still being improved. Reject once that has finished, so no file is left behind.");
     await env.DB.prepare("UPDATE videos SET status = 'rejected', note = ?, updated_at = ? WHERE id = ?").bind(note, stamp, id).run();
     await decide(env, "video", ref, "reject", "", "", note);
     await tell(`Rejected the video. ${note}`);

@@ -120,23 +120,45 @@ class UploadFailed(RuntimeError):
         self.files = files  # every file; key is empty for those that did not upload
 
 
-def upload(package: Path, outputs: list[dict], video_id: int, env: Mapping[str, str], run=subprocess.run) -> list[dict]:
-    files = [*outputs, {"file": "metadata.json", "role": "metadata"}, {"file": "script.json", "role": "script"}]
-    if not all(env.get(k) for k in S3_KEYS):
-        return [{**f, "key": ""} for f in files]
-    # credentials go only through the subprocess environment, never on the command line
-    sub_env = {k: env[k] for k in ("PATH", "HOME", "SYSTEMROOT") if k in env} | {
+def _sub_env(env: Mapping[str, str]) -> dict:
+    """The environment for the aws command: credentials go only through it, never on the command line."""
+    return {k: env[k] for k in ("PATH", "HOME", "SYSTEMROOT") if k in env} | {
         "AWS_ACCESS_KEY_ID": env["S3_ACCESS_KEY_ID"],
         "AWS_SECRET_ACCESS_KEY": env["S3_SECRET_ACCESS_KEY"],
         "AWS_DEFAULT_REGION": env["S3_REGION"],
         "AWS_REQUEST_CHECKSUM_CALCULATION": "when_required",
         "AWS_RESPONSE_CHECKSUM_VALIDATION": "when_required",
     }
+
+
+def improve_files(package: Path, run=subprocess.run) -> tuple[list[dict], dict | None]:
+    """What the Improve shots page needs from this package, to upload beside it: the kit packed into one file and the folder of
+    small pictures; and the offer (plan.json), which goes into the video's metadata. ([], None) when the run saved no kit."""
+    folder = package / "improve"
+    plan = _read(folder / "plan.json")
+    if plan is None:
+        return [], None
+    code = run(["tar", "-cf", str(package / "improve.tar"), "-C", str(package), "--exclude", "improve/thumbs", "--exclude", "improve/.cache", "improve"],
+               check=False).returncode
+    if code != 0:
+        print(f"Improve shots kit not packed (tar exit {code}): the page will not offer improvements")
+        return [], None
+    files = [{"file": "improve.tar", "role": "kit"}]
+    if (folder / "thumbs").is_dir():
+        files.append({"file": "improve/thumbs", "role": "thumbs", "folder": True})
+    return files, plan
+
+
+def upload(package: Path, outputs: list[dict], video_id: int, env: Mapping[str, str], run=subprocess.run, extra: list[dict] = ()) -> list[dict]:
+    files = [*outputs, {"file": "metadata.json", "role": "metadata"}, {"file": "script.json", "role": "script"}, *extra]
+    if not all(env.get(k) for k in S3_KEYS):
+        return [{**f, "key": ""} for f in files]
+    sub_env = _sub_env(env)
     done = []
     for f in files:
         key = f"videos/{video_id}/{f['file']}"
         cmd = ["aws", "s3", "cp", str(package / f["file"]), f"s3://{env['S3_BUCKET']}/{key}",
-               "--endpoint-url", env["S3_ENDPOINT"]]
+               "--endpoint-url", env["S3_ENDPOINT"], *(["--recursive", "--only-show-errors"] if f.get("folder") else [])]
         code = run(cmd, env=sub_env, check=False).returncode
         if code != 0:
             rest = [{**g, "key": ""} for g in files[len(done):]]
@@ -180,11 +202,18 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
                 count_used()
             metadata = _read(package / "metadata.json") if package else None
             script = _read(package / "script.json") if package else None
+            extra, offer = improve_files(package, run) if metadata else ([], None)
+            if offer is not None:
+                metadata = {**metadata, "improve": offer}
             try:
-                files = upload(package, metadata.get("outputs", []), video, env, run) if metadata else []
+                files = upload(package, metadata.get("outputs", []), video, env, run, extra) if metadata else []
             except UploadFailed as e:
                 files = e.files
-                issues = [*issues, {"check": "media", "detail": f"upload failed: {e.file}"}]
+                if e.file in {f["file"] for f in extra}:  # only the Improve shots kit is missing: the video itself is fine
+                    metadata = {k: v for k, v in metadata.items() if k != "improve"}
+                    print(f"Improve shots kit not uploaded ({e.file}): the page will not offer improvements")
+                else:
+                    issues = [*issues, {"check": "media", "detail": f"upload failed: {e.file}"}]
             status = "needs_attention" if issues else "awaiting_approval"
             minutes = (now() - started) / 60
             api.update_video(

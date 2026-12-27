@@ -122,6 +122,7 @@ class Shot:
     description: str = ""  # what the picture shows; names a character -> layered 2.5D motion, "map" -> plain zoom
     crop: tuple[float, float, float, float] | None = None  # (x, y, width, height) as fractions of the picture; None: all of it
     kind: str = ""  # "photo", "video", "data" or "map"; "" when not known
+    replay_move: str = ""  # the camera move to replay for a still (a rebuild keeps what the first render chose); "" lets the renderer choose
 
 
 @dataclass
@@ -193,7 +194,7 @@ def _moving_still(shot: Shot, i: int, size: tuple[int, int], length: float, out:
         from autopilot import motion
         if not motion.enabled() or shot.kind == "map" or "map" in shot.description.lower().split():
             return None
-        return motion.still_segment(shot.clip, length, size, out, previous, i, shot.description, shot.crop)
+        return motion.still_segment(shot.clip, length, size, out, previous, i, shot.description, shot.crop, shot.replay_move or None)
     except Exception:
         log.warning("depth motion failed for %s, using the plain zoom", shot.clip, exc_info=True)
         return None

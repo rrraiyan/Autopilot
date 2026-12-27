@@ -2,7 +2,7 @@
 // an explainer in one step) and Library (everything made). Explainer data and actions are Raiyan's, reused as they are.
 import { Activity, did, roadCard } from "./activity";
 import { Env, decide, getSettings, now } from "./db";
-import { ART, artOf, budgetHtml, engineNote, EpisodeRow, engineWords, pcStatus, runCard, STATUS_WORDS } from "./episodes";
+import { ART, artOf, budgetHtml, spendHtml, engineNote, EpisodeRow, engineWords, pcStatus, runCard, STATUS_WORDS } from "./episodes";
 import { dispatch, startShowsEngine } from "./github";
 import { attention, JOBS, VIDEO_WORDS, whereTopic } from "./pages";
 import { comingPosts, when } from "./posts";
@@ -160,7 +160,7 @@ async function home(env: Env, msg: string): Promise<Response> {
     <h2 id="making">Being made</h2>${making2 ? grid(making2) : `<p class="muted">Nothing is being made right now.</p>`}`)}
     ${ideas.results.length ? `<h2>Ideas ready to make</h2>${ideaCards((ideas.results as any[]).slice(0, 3))}` : ""}
     <h2>Going out next</h2>${posts ? `<div class="list">${posts}</div>` : `<p class="muted">Nothing is scheduled. Approve a video and it takes the next free posting time.</p>`}
-    ${await budgetHtml(env)}`, { msg, heading: false, poll: cards.length ? 10 : 60 });
+    ${await spendHtml(env)}${await budgetHtml(env)}`, { msg, heading: false, poll: cards.length ? 10 : 60 });
 }
 
 // ---------- Activity ----------

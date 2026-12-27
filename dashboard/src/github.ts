@@ -32,6 +32,21 @@ export async function dispatch(env: Env, ref: string, topicId: number, who: stri
   }
 }
 
+/** Starts the cloud job that makes the shots asked for on a video's Improve shots page, on the asker's own keys. */
+export async function dispatchImprove(env: Env, ref: string, videoId: number, who: string): Promise<DispatchResult> {
+  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return { ok: false, message: "GitHub is not connected to the dashboard, so the cloud can't be started from here." };
+  try {
+    const res = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/engine-make.yml/dispatches`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "youtube-autopilot-dashboard", "content-type": "application/json" },
+      body: JSON.stringify({ ref, inputs: { improve_video: String(videoId), person: by(who).toLowerCase() } }),
+    });
+    return res.ok ? { ok: true, message: "Started." } : { ok: false, message: `GitHub refused the request (status ${res.status}).` };
+  } catch {
+    return { ok: false, message: "Could not reach GitHub." };
+  }
+}
+
 /** Starts the cloud engine for shows, which does whatever is waiting here. Null when GitHub is not connected. Never throws. */
 export async function startShowsEngine(env: Env): Promise<DispatchResult | null> {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return null;

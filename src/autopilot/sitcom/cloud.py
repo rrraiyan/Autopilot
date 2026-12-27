@@ -182,7 +182,8 @@ class Engine:
         from autopilot import usage
         last = time.monotonic()
         while True:
-            self.dash._call("/api/engine", {"detail": "cloud", "usage": usage.today()})
+            from autopilot import catalog
+            self.dash._call("/api/engine", {"detail": "cloud", "usage": usage.today(), "keys": catalog.keys_present(os.environ)})
             if time.monotonic() - last > SAVE_EVERY:
                 last = time.monotonic()
                 try:

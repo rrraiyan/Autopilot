@@ -12,9 +12,9 @@ const KINDS = ["ai", "switch", "note", "work", "step"];
 const REF = /^[est]:[A-Za-z0-9._-]{1,80}$/;
 const LONG = 62_000, SHOWN = 600;
 export const KEEP_DAYS = 90; // the long texts (question, answer, error) are cleared after this; the line itself stays
-const LINE = "id, ref, at, kind, step, task, provider, model, was, seconds, ok, note, kept";
+const LINE = "id, ref, at, kind, step, task, provider, model, was, seconds, ok, note, kept, usd, estimated";
 
-export interface LogRow { id: number; ref: string; at: string; kind: string; step: string; task: string; provider: string; model: string; was: string; seconds: number | null; ok: number | null; note: string; kept: number; error?: string; asked?: string; answered?: string }
+export interface LogRow { id: number; ref: string; at: string; kind: string; step: string; task: string; provider: string; model: string; was: string; seconds: number | null; ok: number | null; note: string; kept: number; usd?: number | null; estimated?: number | null; error?: string; asked?: string; answered?: string }
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 
@@ -29,21 +29,30 @@ export async function handleLogApi(request: Request, env: Env): Promise<Response
   if (typeof ref !== "string" || !REF.test(ref) || !Array.isArray(list) || !list.length || list.length > 50) return json({ error: "bad log" }, 400);
   if (me.runner) {
     const id = ref.slice(2), theirs = ref[0] === "e" ? env.DB.prepare("SELECT 1 FROM episodes WHERE id = ?1 AND run_by = ?2") : ref[0] === "s" ? env.DB.prepare("SELECT 1 FROM shows WHERE slug = ?1 AND (run_by = ?2 OR ideas_by = ?2)") : null;
-    if (!theirs || !(await theirs.bind(id, me.runner).first())) return json({ error: "someone else's work" }, 403);
+    const theirs2 = theirs ?? (ref[0] === "t" ? env.DB.prepare(
+      // an explainer is theirs when they asked for it, or when they are improving its video's shots right now
+      "SELECT 1 FROM topics WHERE id = ?1 AND asked_by = ?2 UNION SELECT 1 FROM videos WHERE topic_id = ?1 AND json_extract(improve, '$.by') = ?2 COLLATE NOCASE AND json_extract(improve, '$.status') IN ('asked', 'running')") : null);
+    if (!theirs2 || !(await theirs2.bind(id, me.runner).first())) return json({ error: "someone else's work" }, 403);
   }
   const s = (v: unknown, n: number): string => (typeof v === "string" ? v.slice(0, n) : ""), sql = [];
   for (const e of list) {
     if (!e || typeof e !== "object" || !KINDS.includes(e.kind) || !/^[\w-]{8,64}$/.test(String(e.uid ?? "")) || Number.isNaN(Date.parse(e.at))) return json({ error: "bad entry" }, 400);
-    sql.push(env.DB.prepare(`INSERT INTO ai_log (uid, ref, at, kind, step, task, provider, model, was, seconds, ok, note, error, asked, answered) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(uid) DO UPDATE SET seconds = excluded.seconds, ok = excluded.ok, error = excluded.error, asked = excluded.asked, answered = excluded.answered WHERE excluded.ok IS NOT NULL AND ai_log.ref = excluded.ref`)
+    const usd = typeof e.usd === "number" && Number.isFinite(e.usd) && e.usd >= 0 && e.usd < 10_000 ? e.usd : null;
+    const used = e.used && typeof e.used === "object" ? JSON.stringify(Object.fromEntries(Object.entries(e.used).filter(([k, v]) => /^\w{1,20}$/.test(k) && typeof v === "number" && Number.isFinite(v)).slice(0, 8))) : "";
+    sql.push(env.DB.prepare(`INSERT INTO ai_log (uid, ref, at, kind, step, task, provider, model, was, seconds, ok, note, error, asked, answered, usd, estimated, used, person) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(uid) DO UPDATE SET seconds = excluded.seconds, ok = excluded.ok, error = excluded.error, asked = excluded.asked, answered = excluded.answered, usd = excluded.usd, estimated = excluded.estimated, used = excluded.used WHERE excluded.ok IS NOT NULL AND ai_log.ref = excluded.ref`)
       .bind(e.uid, ref, new Date(Date.parse(e.at)).toISOString(), e.kind, s(e.step, 200), s(e.task, 200), s(e.provider, 40), s(e.model, 100), s(e.was, 140),
-        typeof e.seconds === "number" && Number.isFinite(e.seconds) ? e.seconds : null, typeof e.ok === "boolean" ? Number(e.ok) : null, s(e.note, 2000), s(e.error, 8000), s(e.asked, LONG), s(e.answered, LONG)));
+        typeof e.seconds === "number" && Number.isFinite(e.seconds) ? e.seconds : null, typeof e.ok === "boolean" ? Number(e.ok) : null, s(e.note, 2000), s(e.error, 8000), s(e.asked, LONG), s(e.answered, LONG),
+        usd, typeof e.estimated === "boolean" ? Number(e.estimated) : null, used, me.runner));
   }
   sql.push(env.DB.prepare("UPDATE ai_log SET asked = '', answered = '', error = '', kept = 0 WHERE kept = 1 AND at < ?").bind(new Date(Date.now() - KEEP_DAYS * 86_400_000).toISOString()));
   await env.DB.batch(sql);
   return json({ ok: true });
 }
 
+/** Dollars as people read them: cents to four places when tiny, so a call that cost a fraction of a cent still shows. */
+export const dollars = (usd: number): string => usd === 0 ? "free" : usd < 0.1 ? `$${usd.toFixed(4).replace(/0+$/, "")}` : `$${usd.toFixed(2)}`;
+const priced = (r: LogRow): string => r.kind !== "ai" || r.ok !== 1 ? "" : r.usd === null || r.usd === undefined ? ", cost not known" : `, ${dollars(r.usd)}${r.estimated && r.usd > 0 ? " (estimate)" : ""}`;
 const took = (s: number | null): string => s === null ? "" : s < 1 ? "under a second" : s < 90 ? `${Math.round(s)} s` : lasted(s * 1000);
 const of = (r: LogRow): string => aiName(`${r.provider}:${r.model}`);
 const clock = (at: string): string => new Date(Date.parse(at) + 6 * 3600_000).toISOString().slice(11, 16);
@@ -54,7 +63,7 @@ function words(r: LogRow): { title: string; line: string; state: string; mark: s
   if (r.kind === "switch") return { title: `${of(r)} took over`, line: `${aiName(r.was)} was doing "${r.task}", but ${r.note || "it failed"}.`, state: "Switched", mark: "switch" };
   if (r.kind === "note") return { title: plain(r.note), line: r.task, state: "", mark: r.ok === 0 ? "bad" : "" };
   const state = r.ok === 1 ? "Worked" : r.ok === 0 ? "Failed" : lost(r) ? "Never finished" : "Working now";
-  return { title: r.task || "A step", line: `${r.kind === "work" ? "Ordinary code, no AI" : of(r)}${r.seconds === null ? "" : `, ${took(r.seconds)}`}`, state, mark: r.ok === 1 ? "ok" : r.ok === 0 || lost(r) ? "bad" : "now" };
+  return { title: r.task || "A step", line: `${r.kind === "work" ? "Ordinary code, no AI" : of(r)}${r.seconds === null ? "" : `, ${took(r.seconds)}`}${priced(r)}`, state, mark: r.ok === 1 ? "ok" : r.ok === 0 || lost(r) ? "bad" : "now" };
 }
 
 function row(r: LogRow): string {
@@ -69,10 +78,13 @@ const fetchLog = async (env: Env, ref: string, n: number): Promise<LogRow[]> =>
 
 /** Who did how much, in one line for each AI. */
 async function tally(env: Env, ref: string): Promise<string> {
-  const list = (await env.DB.prepare("SELECT kind, provider, model, COUNT(*) AS n, SUM(ok = 0) AS bad, SUM(seconds) AS secs FROM ai_log WHERE ref = ? AND kind IN ('ai','switch') GROUP BY kind, provider, model ORDER BY n DESC").bind(ref).all<any>()).results;
+  const list = (await env.DB.prepare("SELECT kind, provider, model, COUNT(*) AS n, SUM(ok = 0) AS bad, SUM(seconds) AS secs, SUM(usd) AS usd, SUM(ok = 1 AND usd IS NULL) AS unknown, MAX(estimated) AS est FROM ai_log WHERE ref = ? AND kind IN ('ai','switch') GROUP BY kind, provider, model ORDER BY n DESC").bind(ref).all<any>()).results;
   const ais = list.filter((r) => r.kind === "ai"), switches = list.filter((r) => r.kind === "switch").reduce((n, r) => n + r.n, 0);
   if (!ais.length) return "";
-  return `<ul class="tally">${ais.map((r) => `<li><b>${esc(aiName(`${r.provider}:${r.model}`))}</b> ${count(r.n, "request")}, ${took(r.secs ?? 0)}${r.bad ? `, <span class="bad">${r.bad} failed</span>` : ""}</li>`).join("")}</ul>${switches ? `<p>Another AI had to take over ${switches === 1 ? "once" : `${switches} times`}.</p>` : ""}`;
+  const total = ais.reduce((n, r) => n + (r.usd ?? 0), 0), unknown = ais.reduce((n, r) => n + (r.unknown ?? 0), 0), est = ais.some((r) => r.est && r.usd);
+  const money = (r: any) => r.usd ? `, ${dollars(r.usd)}` : r.unknown ? ", cost not known" : "";
+  const head = `<p class="cost"><b>${total ? `${dollars(total)} so far` : "Nothing spent so far"}</b>${est ? " (some of it estimated from the price list)" : ""}${unknown ? `. ${count(unknown, "request")} with a cost the service didn't say` : ""}.</p>`;
+  return `${head}<ul class="tally">${ais.map((r) => `<li><b>${esc(aiName(`${r.provider}:${r.model}`))}</b> ${count(r.n, "request")}, ${took(r.secs ?? 0)}${money(r)}${r.bad ? `, <span class="bad">${r.bad} failed</span>` : ""}</li>`).join("")}</ul>${switches ? `<p>Another AI had to take over ${switches === 1 ? "once" : `${switches} times`}.</p>` : ""}`;
 }
 
 /** The log on a video's own page: who did how much, the latest steps, and the way to all of them. */

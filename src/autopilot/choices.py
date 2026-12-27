@@ -1,15 +1,17 @@
 """Which AI does which step. The dashboard's "AIs" page holds the choices of the person whose engine this is; a step without
 a choice runs on the first AI of its list here, which is how things were set up before there was a choice.
 
-When an AI fails or its allowance is used up, the next one of the list takes over and the log says so. Claude is always the
-Claude signed in on this engine, so work never runs on another person's Claude. No paid AI is in the lists.
+When an AI fails or its allowance is used up, the next one of the list takes over and the log says so. Claude on a plan is
+always the Claude signed in on this engine, so work never runs on another person's Claude.
 
-The same names are in dashboard/src/ais.ts, which adds the words people see.
+Every step's dropdown offers every AI in ais.json that can do that kind of work (catalog.py), paid ones included; a service
+marked any_model also takes a model id typed on the dashboard. Nothing paid is used unless someone picks it: the usual
+lists ("order") are free.
 """
 import os
 import time
 
-from autopilot import trace
+from autopilot import catalog, trace
 
 OPUS, SONNET, HAIKU = "claude:opus", "claude:sonnet", "claude:haiku"
 HELIUM, HYDROGEN, G38, G36 = "gemini:gemini-helium", "gemini:gemini-4-hydrogen", "gemini:gemini-3.8-flash", "gemini:gemini-3.6-flash"
@@ -17,23 +19,47 @@ LITE = "gemini:gemini-3.5-flash-lite"
 GLM, NEMOTRON = "openrouter:z-ai/glm-5.3:free", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"
 TTS, TTS_LITE = "gemini:gemini-3.8-flash-tts", "gemini:gemini-3.8-flash-lite-tts"
 
-TEXT = (OPUS, SONNET, HAIKU, HELIUM, HYDROGEN, G38, G36, GLM, NEMOTRON)
-STORY = {"options": TEXT, "order": (OPUS, SONNET, G38, G36, GLM)}  # order: today's AI first, then who takes over
+
+def _options(kind: str, only: tuple[str, ...] = ()) -> tuple[str, ...]:
+    return tuple(m["id"] for m in catalog.of_kind(kind) if not only or catalog.provider_of(m["id"]) in only)
+
+
+TEXT = _options("text")
+STORY = {"kind": "text", "options": TEXT, "order": (OPUS, SONNET, G38, G36, GLM)}  # order: today's AI first, then who takes over
 JOBS = {
     "show.write": STORY, "show.judge": STORY, "show.check": STORY, "show.direct": STORY, "show.shorts": STORY,
     "show.ideas": STORY, "show.create": STORY,
-    "show.voice": {"options": (TTS, TTS_LITE), "order": (TTS, TTS_LITE)},
-    "show.listen": {"options": (G36, HELIUM, HYDROGEN, LITE), "order": (G36, HELIUM, HYDROGEN, LITE)},
+    # a show's cast speaks in Gemini's named voices, so only Gemini's voice models can speak for them (for now)
+    "show.voice": {"kind": "voice", "options": _options("voice", ("gemini",)), "order": (TTS, TTS_LITE), "providers": ("gemini",)},
+    "show.listen": {"kind": "listen", "options": _options("listen"), "order": (G36, HELIUM, HYDROGEN, LITE), "providers": ("gemini",)},
     # the explainers' own lists of stand-ins are in __main__.py and providers.py; a choice goes in front of them
-    "explainer.write": {"options": TEXT, "order": ()},
-    "explainer.check": {"options": (*TEXT, LITE), "order": ()},
-    "explainer.pictures": {"options": (LITE, "gemini:gemini-decision-2", "openrouter:nvidia/nemotron-3.5-super-vl:free",
-                                       "openrouter:google/gemma-4-31b-it:free"), "order": ()},
-    "explainer.voice": {"options": (TTS, TTS_LITE), "order": ()},
+    "explainer.write": {"kind": "text", "options": TEXT, "order": ()},
+    "explainer.check": {"kind": "text", "options": TEXT, "order": ()},
+    "explainer.pictures": {"kind": "vision", "options": _options("vision"), "order": ()},
+    "explainer.voice": {"kind": "voice", "options": _options("voice"), "order": ()},
+    "explainer.draw": {"kind": "image", "options": _options("image"), "order": ()},
+    "explainer.timing": {"kind": "timing", "options": _options("timing"), "order": ()},
+    "explainer.music": {"kind": "music", "options": _options("music"), "order": ()},
+    "explainer.video": {"kind": "video", "options": _options("video"), "order": ()},
+    "explainer.edit": {"kind": "edit", "options": _options("edit"), "order": ()},
 }
 NAMES = {"show.write": "Write the script", "show.judge": "Judge the script", "show.check": "Check the story", "show.direct": "Direct the lines",
          "show.shorts": "Pick the Shorts", "show.ideas": "Suggest episode ideas", "show.create": "Create the show",
          "show.voice": "Speak the lines", "show.listen": "Listen to the recordings"}
+
+
+def allowed(job: str, ai: str) -> bool:
+    """A choice the step can take: one of its options, or a model id typed for a service of the right kind that takes any model."""
+    j = JOBS.get(job)
+    if not j or not isinstance(ai, str) or ":" not in ai:
+        return False
+    if ai in j["options"]:
+        return True
+    m = catalog.model(ai)
+    return bool(m and m.get("typed") and j["kind"] in m["kinds"]
+                and (not j.get("providers") or catalog.provider_of(ai) in j["providers"]))
+
+
 NO_CLAUDE = "AUTOPILOT_NO_CLAUDE"  # set for work that its owner did not start: it must not run on their Claude
 AGAIN = 20.0  # seconds before a failed AI is asked once more
 
@@ -52,7 +78,7 @@ def picks() -> dict[str, str]:
     if os.environ.get(trace.OFF) == "0":
         return {}
     got = (dashboard()._call("/api/ais") or {}).get("choices")
-    return {j: a for j, a in got.items() if a in JOBS.get(j, {}).get("options", ())} if isinstance(got, dict) else {}
+    return {j: a for j, a in got.items() if allowed(j, a)} if isinstance(got, dict) else {}
 
 
 def picked(job: str) -> str:
@@ -82,13 +108,23 @@ def text_ai(ai: str, role: str, env=None, timeout: float = 360):
     if provider == "gemini" and env.get("GEMINI_API_KEY"):
         from autopilot.llm import GeminiLLM
         return GeminiLLM(env["GEMINI_API_KEY"], model, role=role, timeout=timeout, waits=())
-    if provider == "openrouter" and env.get("OPENROUTER_API_KEY"):
-        from autopilot.providers import OPENROUTER_URL, OpenAIStyleLLM, Provider
-        # the free Nemotron does not take "answer in JSON" as a setting; the prompt asks for it anyway
-        extra = {"response_format": None} if "nemotron" in model else {}
-        return OpenAIStyleLLM(Provider("openrouter", OPENROUTER_URL, model, "OPENROUTER_API_KEY", extra), env["OPENROUTER_API_KEY"],
-                              role=role, timeout=timeout, waits=())
-    raise NotConnected(f"not connected: no key for {provider}")
+    p = catalog.providers().get(provider, {})
+    key = env.get(p.get("key", "")) if p.get("key") else ""
+    if provider == "anthropic" and key:
+        from autopilot.providers import AnthropicLLM
+        return AnthropicLLM(model, key, role=role, timeout=timeout, waits=(), base_url=p["base_url"])
+    if provider in ("openrouter", "openai", "deepseek", "mistral", "groq", "custom") and key:
+        from autopilot.providers import OpenAIStyleLLM, Provider
+        base = env.get(p["base_url_key"], "") if p.get("base_url_key") else p.get("base_url", "")
+        if not base:
+            raise NotConnected(f"not connected: no address for {provider} ({p.get('base_url_key')})")
+        extra = {}
+        if provider == "openrouter" and "nemotron" in model:
+            extra = {"response_format": None}  # the free Nemotron does not take "answer in JSON" as a setting; the prompt asks for it anyway
+        if provider == "openai":
+            extra = {"temperature": None}  # OpenAI's thinking models take only their own temperature
+        return OpenAIStyleLLM(Provider(provider, base.rstrip("/"), model, p["key"], extra), key, role=role, timeout=timeout, waits=())
+    raise NotConnected(f"not connected: no key for {provider}" + (f" ({p['key']})" if p.get("key") else ""))
 
 
 class Chain:

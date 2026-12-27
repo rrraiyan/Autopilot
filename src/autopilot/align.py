@@ -12,7 +12,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from autopilot import calllog, trace
+from autopilot import calllog, choices, trace
 
 MIN_RATIO = 0.85  # below this the voice skipped, repeated or added words: the recording is not trusted
 # this many words in a row that the script does not have are the voice's own invention. A whole script's ratio hides them: on 23 Dec a
@@ -83,9 +83,30 @@ def transcribe_groq(path: Path, key: str, client=None) -> list[Word]:
     return [Word(w["word"].strip(), float(w["start"]), float(w["end"])) for w in r.json().get("words") or [] if w["word"].strip()]
 
 
+def _picked_words(path: Path) -> list[Word]:
+    """The words from the service chosen on the dashboard for timing, when it isn't one of the usual ones; [] on any failure,
+    so the usual ones listen instead."""
+    ai = choices.picked("explainer.timing")
+    provider, _, model = ai.partition(":")
+    if provider != "elevenlabs" or not os.environ.get("ELEVENLABS_API_KEY"):
+        return []
+    from autopilot import media
+    try:
+        return [Word(w.text, w.start, w.end) for w in media.eleven_words(path, os.environ["ELEVENLABS_API_KEY"], model)]
+    except Exception as e:
+        print(f"Timing with {ai} failed ({type(e).__name__}); the usual listener takes over")
+        trace.switch("Hear when each word is spoken", ai, f"groq:{GROQ_MODEL}", trace.why(e), str(e))
+        return []
+
+
 def transcribe(path: Path) -> list[Word]:
     """Every word heard in the recording, with start and end seconds. Groq when GROQ_API_KEY is set, else (or on any error) faster-whisper."""
     key = os.environ.get("GROQ_API_KEY")
+    words = _picked_words(path)
+    if words:
+        return words
+    if choices.picked("explainer.timing") == "local:whisper":
+        key = ""  # the computer's own Whisper was chosen
     if key:
         for attempt in (1, 2):
             try:
