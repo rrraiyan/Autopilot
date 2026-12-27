@@ -153,7 +153,8 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
     trace.start(f"t:{topic['id']}")  # the maker, a process of its own, logs to this topic
     # the Claude sign-in here is this run's person's own: it writes only the explainers that person asked for
     person = env.get("DASHBOARD_PERSON", "")
-    if topic.get("asked_by") == (f"invite:{person}" if person else ""):
+    asked_by = topic.get("asked_by")
+    if isinstance(asked_by, str) and asked_by.casefold() == (f"invite:{person}" if person else "").casefold():  # any case, as on the dashboard
         os.environ.pop(choices.NO_CLAUDE, None)
     else:
         os.environ[choices.NO_CLAUDE] = "1"

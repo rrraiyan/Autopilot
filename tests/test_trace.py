@@ -196,6 +196,7 @@ def test_an_explainer_nobody_asked_for_runs_without_claude(monkeypatch):
         ("invite:rai", "rai", None, "tok"),  # a teammate's run on their own topic uses their own Claude
         ("", "rai", "1", None),  # and never on the owner's topic
         ("invite:sam", "rai", "1", None),
+        ("invite:Rai", "rai", None, "tok"),  # a name typed in another case is the same person
     )
     for asked_by, person, off, token in cases:
         monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "tok")

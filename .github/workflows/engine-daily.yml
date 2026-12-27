@@ -19,13 +19,39 @@ jobs:
     env:
       DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
       ENGINE_TOKEN: ${{ secrets.ENGINE_TOKEN }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
       YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
       YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
       YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
       WIKIMEDIA_CONTACT: ${{ secrets.WIKIMEDIA_CONTACT }}
     steps:
+      - name: Whose keys
+        id: who
+        env:
+          PERSON: ${{ vars.DEFAULT_PERSON }}
+          OWNER_KEYS: ${{ vars.OWNER_KEYS }}
+        # The person's name picks their secrets: GEMINI_API_KEY_<NAME> and so on. "owner" is whoever signs in with the
+        # dashboard's password, whose keys are named by the OWNER_KEYS variable (PRANGON when unset).
+        run: |
+          name="${PERSON:-raiyan}"
+          if [ "$name" = owner ]; then name="${OWNER_KEYS:-PRANGON}"; fi
+          keys=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9\n' '_')
+          echo "keys=$keys" >> "$GITHUB_OUTPUT"
+          echo "Using the keys that end in _$keys"
+      - name: Check this person's keys
+        env:
+          GEMINI: ${{ secrets[format('GEMINI_API_KEY_{0}', steps.who.outputs.keys)] != '' }}
+        run: |
+          if [ "$GEMINI" != true ]; then
+            echo "::error::GEMINI_API_KEY_${{ steps.who.outputs.keys }} is not set. Add this person's secrets (GEMINI_API_KEY, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_AI_TOKEN and CLAUDE_CODE_OAUTH_TOKEN, each ending in _NAME) under Settings, Secrets and variables, Actions."
+            exit 1
+          fi
+      - name: Share this person's Gemini key with the later steps
+        env:
+          KEY: ${{ secrets[format('GEMINI_API_KEY_{0}', steps.who.outputs.keys)] }}
+        run: |
+          echo "::add-mask::$KEY"
+          echo "GEMINI_API_KEY=$KEY" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:

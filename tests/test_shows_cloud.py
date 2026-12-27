@@ -264,7 +264,7 @@ def test_two_runs_at_once_never_put_back_each_others_old_files(world):
 def test_personal_keys_in_the_workflows_always_name_a_person():
     """A key without a name would let one person's work run on the other's account."""
     root = Path(__file__).parents[1] / ".github/workflows"
-    for name in ("shows-engine.yml", "engine-make.yml"):
+    for name in ("shows-engine.yml", "engine-make.yml", "make-video.yml", "engine-daily.yml"):
         text = (root / name).read_text(encoding="utf-8")
         for key in ("CLAUDE_CODE_OAUTH_TOKEN", "GEMINI_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_AI_TOKEN"):
             assert f"secrets.{key}" not in text, (name, key)

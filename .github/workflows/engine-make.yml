@@ -9,25 +9,42 @@ on:
         description: Topic number from the dashboard (optional; empty = pick the next approved topic)
         required: false
       person:
-        description: Whose keys to use (owner is whoever signs in with the dashboard's password)
-        type: choice
-        options: [raiyan, owner]
-        default: raiyan
+        description: Whose keys to use, by dashboard name ("owner" is whoever signs in with the password; empty uses the DEFAULT_PERSON variable, else raiyan)
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: engine-make-${{ inputs.person || 'raiyan' }}
+  group: engine-make-${{ inputs.person || vars.DEFAULT_PERSON || 'raiyan' }}
   cancel-in-progress: false
 
 jobs:
   make:
     runs-on: ubuntu-latest
     timeout-minutes: 300
-    env:
-      WHO: ${{ inputs.person == 'owner' && 'PRANGON' || 'RAIYAN' }}  # the Monday run uses Raiyan's
     steps:
+      - name: Whose keys
+        id: who
+        env:
+          PERSON: ${{ inputs.person || vars.DEFAULT_PERSON }}
+          OWNER_KEYS: ${{ vars.OWNER_KEYS }}
+        # The person's name picks their secrets: GEMINI_API_KEY_<NAME> and so on. "owner" is whoever signs in with the
+        # dashboard's password, whose keys are named by the OWNER_KEYS variable (PRANGON when unset).
+        run: |
+          name="${PERSON:-raiyan}"
+          if [ "$name" = owner ]; then name="${OWNER_KEYS:-PRANGON}"; fi
+          keys=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9\n' '_')
+          echo "keys=$keys" >> "$GITHUB_OUTPUT"
+          echo "Using the keys that end in _$keys"
+      - name: Check this person's keys
+        env:
+          GEMINI: ${{ secrets[format('GEMINI_API_KEY_{0}', steps.who.outputs.keys)] != '' }}
+        run: |
+          if [ "$GEMINI" != true ]; then
+            echo "::error::GEMINI_API_KEY_${{ steps.who.outputs.keys }} is not set. Add this person's secrets (GEMINI_API_KEY, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_AI_TOKEN and CLAUDE_CODE_OAUTH_TOKEN, each ending in _NAME) under Settings, Secrets and variables, Actions."
+            exit 1
+          fi
       - name: Check the upload tool
         run: aws --version
       - uses: actions/checkout@v4
@@ -52,12 +69,12 @@ jobs:
       - name: Make the video
         env:
           TOPIC_ID: ${{ inputs.topic_id }}
-          DASHBOARD_PERSON: ${{ inputs.person != 'owner' && 'raiyan' || '' }}  # whose free allowance this uses
+          DASHBOARD_PERSON: ${{ (inputs.person || vars.DEFAULT_PERSON || 'raiyan') != 'owner' && (inputs.person || vars.DEFAULT_PERSON || 'raiyan') || '' }}  # whose free allowance this uses
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
           ENGINE_TOKEN: ${{ secrets.ENGINE_TOKEN }}
-          GEMINI_API_KEY: ${{ secrets[format('GEMINI_API_KEY_{0}', env.WHO)] }}
-          # used only when a step is set to Claude, and only for explainers the owner asked for (engine/make.py)
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets[format('CLAUDE_CODE_OAUTH_TOKEN_{0}', env.WHO)] }}
+          GEMINI_API_KEY: ${{ secrets[format('GEMINI_API_KEY_{0}', steps.who.outputs.keys)] }}
+          # used only when a step is set to Claude, and only for explainers this run's person asked for (engine/make.py)
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets[format('CLAUDE_CODE_OAUTH_TOKEN_{0}', steps.who.outputs.keys)] }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           OPENVERSE_CLIENT_ID: ${{ secrets.OPENVERSE_CLIENT_ID }}
@@ -65,8 +82,8 @@ jobs:
           # Pexels no longer issues API keys: Pexels is off and this stays empty unless an old key exists. Not a missing step.
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets[format('CLOUDFLARE_ACCOUNT_ID_{0}', env.WHO)] }}
-          CLOUDFLARE_AI_TOKEN: ${{ secrets[format('CLOUDFLARE_AI_TOKEN_{0}', env.WHO)] }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets[format('CLOUDFLARE_ACCOUNT_ID_{0}', steps.who.outputs.keys)] }}
+          CLOUDFLARE_AI_TOKEN: ${{ secrets[format('CLOUDFLARE_AI_TOKEN_{0}', steps.who.outputs.keys)] }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
