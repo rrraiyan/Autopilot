@@ -1,15 +1,15 @@
 import { activityOf, Activity, answer, commentText, did, EXPLAINER_STEPS, isQuestion, noteStatement, panel, reached, talk, Where } from "./activity";
 import { decide, Env, getSettings, now, setSetting } from "./db";
-import { dispatch } from "./github";
+import { makeNow } from "./github";
 import { deleteImproveKeys, improveCard, improvementOf, improvePage, improveSubmit, improveUse } from "./improve";
 import { logPanel } from "./log";
 import { deleteKeys, signedUrl } from "./store";
 import { when } from "./posts";
 import { runnerOf } from "./runners";
 import { ASKED, Quiet, quietExplainer, signals } from "./signal";
-import { by, count, esc, form as button, live, notFound, page, redirect } from "./ui";
+import { DAY_NAMES, listed, lookFor, planOf, planWords, subjects } from "./subjects";
+import { by, cameFrom, count, esc, form as button, live, notFound, page, redirect } from "./ui";
 
-const PROFILES = ["geography", "history", "science"];
 
 export const VIDEO_WORDS: Record<string, string> = {
   making: "Being made", needs_attention: "Needs attention", awaiting_approval: "Ready for your approval",
@@ -106,7 +106,13 @@ export function whereTopic(status: string, progress = "", silent: Quiet | null =
 }
 
 const instant = (env: Env): boolean => Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO);
-const topicWait = (env: Env): string => instant(env) ? "The cloud was asked to start. That can take a few minutes. If nothing moves, tap Make now." : "Explainers can't start straight away until the GitHub key is added. Until then the first in line is made on Monday at 12:00, Dhaka time.";
+/** What an explainer in line is waiting for. */
+async function topicWait(env: Env, t: { make_now_by: string | null; asked?: string | null }): Promise<string> {
+  if (t.make_now_by !== null) return "The cloud looks for requests by itself every few hours and starts this one then.";
+  if (t.asked && instant(env)) return "The cloud was asked to start. That can take a few minutes. If nothing moves, tap Make now.";
+  const days = planWords(await getSettings(env), (await subjects(env)).name);
+  return days ? `One explainer is made ${days}, the first in line first. Tap Make now to have this one sooner.` : "Explainers are made only when you ask. Tap Make now to start this one.";
+}
 const topicStop = (a: Activity): number => Number(a.stage) || 0;
 
 /** An explainer before its video exists. Once it does, its own page takes over. */
@@ -116,14 +122,14 @@ async function topicPage(env: Env, id: number, msg: string): Promise<Response> {
   if (v && !["approved", "proposed"].includes(t.status)) return redirect(`/videos/${v.id}`, msg);
   const rows = await activityOf(env, `t:${id}`), open = ["approved", "proposed"].includes(t.status), silent = quietExplainer(t, await signals(env));
   return page(t.title, "/topics", `<p><span class="chip${silent ? " stopped" : ""}">${silent ? silent.chip : open ? "In line" : esc(String(t.status).replace(/^./, (c) => c.toUpperCase()))}</span> <small>Explainer</small></p>
-    ${live("where", t.status === "rejected" ? `<p class="muted">This topic was removed.</p>` : panel(whereTopic(t.status, "", silent), reached(rows, t.created_at, topicStop), open ? `<p>${topicWait(env)}</p>` : ""))}
+    ${live("where", t.status === "rejected" ? `<p class="muted">This topic was removed.</p>` : panel(whereTopic(t.status, "", silent), reached(rows, t.created_at, topicStop), open ? `<p>${esc(await topicWait(env, t))}</p>` : ""))}
     ${open ? `<div class="row">${button(`/topics/${id}/now`, "Make now", "main")}${button(`/topics/${id}/reject`, "Remove", "quiet")}</div>` : ""}
     ${talk(rows, `/topics/${id}/comment`, { hint: "Before it is started, your comments are added to the notes the writer reads." })}
-    ${t.detail ? `<h2>Your notes</h2><p class="pre">${esc(t.detail)}</p>` : ""}`, { msg, poll: open || t.status === "making" ? 10 : undefined, back: ["/topics", "Explainer topics"] });
+    ${t.detail ? `<h2>Your notes</h2><p class="pre">${esc(t.detail)}</p>` : ""}`, { msg, poll: open || t.status === "making" ? 10 : undefined, back: ["/topics", "Ideas"] });
 }
 
 async function topicComment(request: Request, env: Env, id: number, who: string): Promise<Response> {
-  const [t, v] = await Promise.all([env.DB.prepare("SELECT * FROM topics WHERE id = ?").bind(id).first<any>(), env.DB.prepare("SELECT id, status, metadata, updated_at FROM videos WHERE topic_id = ? ORDER BY id DESC LIMIT 1").bind(id).first<any>()]);
+  const [t, v] = await Promise.all([env.DB.prepare(`SELECT t.*, ${ASKED} AS asked FROM topics t WHERE id = ?`).bind(id).first<any>(), env.DB.prepare("SELECT id, status, metadata, updated_at FROM videos WHERE topic_id = ? ORDER BY id DESC LIMIT 1").bind(id).first<any>()]);
   if (!t) return redirect("/topics", "That topic is not here.");
   const open = ["approved", "proposed"].includes(t.status), back = v && !open ? `/videos/${v.id}` : `/topics/${id}`;
   const text = await commentText(request), author = by(who), at = now();
@@ -134,7 +140,7 @@ async function topicComment(request: Request, env: Env, id: number, who: string)
     kept = "Added to the notes the writer reads.";
   }
   const w = whereTopic(t.status, jsonOr<any>(v?.metadata ?? "", {}).progress, quietExplainer({ ...t, video: v?.id, updated_at: v?.updated_at }, await signals(env)));
-  const status = open ? `It's in line and hasn't been started. ${topicWait(env)}` : t.status === "making" ? `It's on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now} I can't say exactly when it will be ready.` : v ? `${statusWords(v.status)}.` : "This topic is closed.";
+  const status = open ? `It's in line and hasn't been started. ${await topicWait(env, t)}` : t.status === "making" ? `It's on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now} I can't say exactly when it will be ready.` : v ? `${statusWords(v.status)}.` : "This topic is closed.";
   await env.DB.batch([noteStatement(env, `t:${id}`, "comment", text, { author, at }), noteStatement(env, `t:${id}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(at) + 1).toISOString() })]);
   return redirect(back, "Comment added.", "#comments");
 }
@@ -164,7 +170,7 @@ export async function handlePages(request: Request, env: Env, who = ""): Promise
   if (path === "/topics/add") return topicAdd(env, f, who);
   if ((m = /^\/topics\/(\d+)\/(approve|reject|next|now)$/.exec(path))) {
     if (m[2] !== "reject") await env.DB.prepare("UPDATE topics SET asked_by = ? WHERE id = ?").bind(runnerOf(who), Number(m[1])).run();
-    return topicAction(env, Number(m[1]), m[2], f, who);
+    return topicAction(request, env, Number(m[1]), m[2], f, who);
   }
   if ((m = /^\/comments\/([^/]+)\/(approve|reject|edit)$/.exec(path))) {
     return commentAction(env, decodeURIComponent(m[1]), m[2], f, who);
@@ -181,12 +187,13 @@ export const JOBS: Record<string, string> = { trends: "Looking for new topics", 
 export async function attention(env: Env): Promise<{ review: string; problems: string; toReview: number }> {
   const db = env.DB;
   const settings = await getSettings(env);
-  const [attn, waiting, replies, runs, approved] = await db.batch([
+  const [attn, waiting, replies, runs, approved, empty] = await db.batch([
     db.prepare("SELECT * FROM videos WHERE status = 'needs_attention' ORDER BY id DESC"),
     db.prepare("SELECT * FROM videos WHERE status = 'awaiting_approval' ORDER BY id DESC"),
     db.prepare("SELECT * FROM comments WHERE reply_status IN ('drafted','posting','failed') ORDER BY published_at"),
     db.prepare("SELECT * FROM runs WHERE status = 'failed'"),
-    db.prepare("SELECT COUNT(*) AS n FROM topics WHERE profile = ? AND status = 'approved'").bind(settings.active_profile),
+    db.prepare("SELECT COUNT(*) AS n FROM topics WHERE status = 'approved'"),
+    db.prepare("SELECT last_end FROM runs WHERE job = 'make' AND detail LIKE 'No topic chosen%'"),
   ]);
   const card = (inner: string) => `<div class="card">${inner}</div>`;
   let review = "", problems = "";
@@ -207,8 +214,10 @@ export async function attention(env: Env): Promise<{ review: string; problems: s
   for (const r of runs.results as any[]) {
     problems += card(`<h3>${esc(JOBS[r.job] ?? r.job)} didn't work</h3><small>${r.last_end ? `${esc(when(r.last_end))}, Dhaka time. ` : ""}It is tried again at its next run.</small><p>${esc(r.detail)}</p>`);
   }
-  if (settings.topic_mode === "manual" && (approved.results[0] as { n: number }).n === 0) {
-    problems += card(`<h3>No topic chosen for the next explainer</h3><p class="muted">One is made every Monday from the topics you approve.</p><a class="btn" href="/topics">Pick one</a>`);
+  const nothing = empty.results[0] as { last_end: string } | undefined;
+  const days = planWords(settings, (await subjects(env)).name);
+  if (days && (approved.results[0] as { n: number }).n === 0 && (nothing || settings.topic_mode === "manual")) {
+    problems += card(`<h3>${nothing ? "The last explainer run made nothing" : "No topic chosen for the next explainer"}</h3><p class="muted">${nothing ? `It ran${nothing.last_end ? ` ${esc(when(nothing.last_end))}, Dhaka time,` : ""} and found no topic lined up.` : `One is made ${days} from the topics you approve.`}</p><a class="btn" href="/topics">Pick a topic</a>`);
   }
   return { review, problems, toReview: waiting.results.length };
 }
@@ -365,43 +374,44 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
 
 // ---------- Topics ----------
 
+const cap = (x: unknown): string => String(x).replace(/^./, (c) => c.toUpperCase());
+
+/** Ideas for everything that can be made: explainer topics of every subject, then each show's episodes. */
 async function topicsPage(env: Env, msg: string): Promise<Response> {
-  const settings = await getSettings(env);
-  const rows = (
-    await env.DB.prepare(
-      "SELECT * FROM topics WHERE profile = ? AND status IN ('proposed','approved') ORDER BY priority DESC, score DESC, id",
-    )
-      .bind(settings.active_profile)
-      .all<any>()
-  ).results;
-  const failedTopics = (
-    await env.DB.prepare("SELECT * FROM topics WHERE profile = ? AND status = 'failed' ORDER BY id DESC")
-      .bind(settings.active_profile)
-      .all<any>()
-  ).results;
-  const cap = (x: unknown) => esc(String(x).replace(/^./, (c) => c.toUpperCase()));
-  let body = `<p class="lead">What the ${esc(settings.active_profile)} channel explains next. The top approved topic is made every Monday, or straight away if you ask.</p>
-<form method="post" action="/topics/add" class="card"><label style="margin-top:0">Add your own<input type="text" name="title" required placeholder="A topic or a question"></label>
-<details><summary>Details or source links</summary><textarea name="detail" aria-label="Details or source links"></textarea></details><button class="main">Add topic</button></form>`;
-  for (const t of failedTopics) {
-    body += `<div class="card"><h3>${esc(t.title)}</h3><span class="chip failed">Didn't work</span><div class="row">${button(`/topics/${t.id}/approve`, "Try again")}</div></div>`;
-  }
-  const lined = rows.filter((t) => t.status === "approved"), fresh = rows.filter((t) => t.status !== "approved");
-  const card = (t: any) => `<div class="card"><h3><a href="/topics/${t.id}">${esc(t.title)}</a></h3><small>${({ manual: "Added by hand", trend: "Trending", comment: "Asked in a comment" } as Record<string, string>)[t.source] ?? cap(t.source)}</small>${t.detail ? `<p>${esc(t.detail)}</p>` : ""}
-<div class="row">${t.status === "approved" ? button(`/topics/${t.id}/now`, "Make now", "main") + button(`/topics/${t.id}/next`, "Make next") : button(`/topics/${t.id}/approve`, "Approve", "main") + button(`/topics/${t.id}/now`, "Make now")}${button(`/topics/${t.id}/reject`, "Remove", "quiet")}</div></div>`;
-  body += `<h2>Lined up</h2>${lined.length ? `<div class="grid">${lined.map(card).join("")}</div>` : `<p class="muted">None yet. Approve a suggestion or add your own.</p>`}
-<h2>Suggestions</h2>${fresh.length ? `<div class="grid">${fresh.map(card).join("")}</div>` : `<p class="muted">New suggestions arrive with the daily run.</p>`}`;
-  return page("Explainer topics", "/topics", body, { msg });
+  const settings = await getSettings(env), { options, name } = await subjects(env), days = planWords(settings, name);
+  const [topics, shows, ideas] = await env.DB.batch([
+    env.DB.prepare("SELECT * FROM topics WHERE status IN ('proposed','approved','failed') ORDER BY priority DESC, score DESC, id"),
+    env.DB.prepare("SELECT slug, name, ideas_wanted FROM shows WHERE kind = 'series' AND status = 'ready' ORDER BY updated_at DESC"),
+    env.DB.prepare("SELECT id, show, title, pitch FROM show_ideas WHERE status = 'new' ORDER BY id"),
+  ]);
+  const rows = topics.results as any[], of = (status: string) => rows.filter((t) => t.status === status);
+  const card = (t: any) => `<div class="card"><h3><a href="/topics/${t.id}">${esc(t.title)}</a></h3><small>${esc(name(t.profile))} · ${esc(({ manual: "Added by hand", trend: "Trending", comment: "Asked in a comment" } as Record<string, string>)[t.source] ?? cap(t.source))}</small>${t.status === "failed" ? `<br><span class="chip failed">Didn't work</span>` : ""}${t.detail ? `<p>${esc(t.detail)}</p>` : ""}
+<div class="row">${t.status === "failed" ? button(`/topics/${t.id}/approve`, "Try again") : (t.status === "approved" ? button(`/topics/${t.id}/now`, "Make now", "main") + button(`/topics/${t.id}/next`, "Make next") : button(`/topics/${t.id}/approve`, "Approve", "main") + button(`/topics/${t.id}/now`, "Make now")) + button(`/topics/${t.id}/reject`, "Remove", "quiet")}</div></div>`;
+  const grid = (list: any[], none: string) => (list.length ? `<div class="grid">${list.map(card).join("")}</div>` : `<p class="muted">${none}</p>`);
+  const show = (s: any) => {
+    const mine = (ideas.results as any[]).filter((i) => i.show === s.slug), base = `/projects/${esc(s.slug)}/ideas`;
+    return `<details class="card fold" data-k="${esc(s.slug)}" open><summary><b>${esc(s.name)}</b> <small>${mine.length ? count(mine.length, "idea") : "no ideas yet"}</small></summary>${mine.map((i) => `<div class="idea"><h3>${esc(i.title)}</h3><p>${esc(i.pitch)}</p><div class="row">${button(`${base}/${i.id}/start`, "Make this one", "main")}${button(`${base}/${i.id}/dismiss`, "Not this one", "quiet")}</div></div>`).join("")}
+      ${s.ideas_wanted ? `<p class="muted">New ideas are on their way. They come with the cloud's next run.</p>` : button(base, mine.length ? "Suggest different ideas" : "Suggest ideas")}</details>`;
+  };
+  return page("Ideas", "/topics", `<p class="lead">What to make next. Pick one and the cloud takes it from there. <a href="#explainers">Go to explainers</a></p>
+    <h2>Episodes for your shows</h2>${(shows.results as any[]).map(show).join("") || `<p class="muted">No show is ready yet. <a href="/projects/new">Create one</a>.</p>`}
+    <h2 id="explainers">Explainers</h2><p class="muted">${days ? `One is made ${esc(days)}, and whenever you ask.` : "They are made only when you ask."} <a href="/settings#explainers">Change the days</a></p>
+    <form method="post" action="/topics/add" class="card"><label style="margin-top:0">Add your own<input type="text" name="title" required placeholder="A topic or a question"></label>
+      <label>Subject${sel("subject", options, settings.active_profile)}</label><p><a href="/subjects">Add or change your own subjects</a></p>
+      <details><summary>Details or source links</summary><textarea name="detail" aria-label="Details or source links"></textarea></details><button class="main">Add topic</button></form>
+    <h3 class="part">Lined up</h3>${grid([...of("failed"), ...of("approved")], "None yet. Approve a suggestion or add your own.")}
+    <h3 class="part">Suggestions</h3><p class="muted">Looked for every day, for ${esc(listed(lookFor(settings).map(name)))}. <a href="/settings#explainers">Change the subject</a></p>${grid(of("proposed"), "None right now.")}`, { msg });
 }
 
 async function topicAdd(env: Env, f: FormData, who: string): Promise<Response> {
   const title = field(f, "title").trim();
   if (!title) return redirect("/topics", "A topic needs a title.");
-  const { active_profile } = await getSettings(env);
+  const subject = field(f, "subject") || (await getSettings(env)).active_profile;
+  if (!(await subjects(env)).options.some(([s]) => s === subject)) return redirect("/topics", "Pick a subject from the list.");
   const res = await env.DB.prepare(
     "INSERT OR IGNORE INTO topics (profile, title, source, detail, status, created_at) VALUES (?, ?, 'manual', ?, 'approved', ?)",
   )
-    .bind(active_profile, title, field(f, "detail"), now())
+    .bind(subject, title, field(f, "detail"), now())
     .run();
   if (!res.meta.changes) return redirect("/topics", "That topic already exists.");
   await env.DB.prepare("UPDATE topics SET asked_by = ? WHERE id = ?").bind(runnerOf(who), res.meta.last_row_id).run();
@@ -410,33 +420,44 @@ async function topicAdd(env: Env, f: FormData, who: string): Promise<Response> {
   return redirect("/topics", "Topic added.");
 }
 
-async function topicAction(env: Env, id: number, action: string, f: FormData, who: string): Promise<Response> {
+async function topicAction(request: Request, env: Env, id: number, action: string, f: FormData, who: string): Promise<Response> {
   const t = await env.DB.prepare("SELECT * FROM topics WHERE id = ?").bind(id).first<any>();
   if (!t) return notFound();
-  const ref = String(id);
+  const ref = String(id), list = cameFrom(request, "/topics", `/topics/${id}`);
   if (action === "reject") {
-    await env.DB.prepare("UPDATE topics SET status = 'rejected', note = ? WHERE id = ?").bind(field(f, "note"), id).run();
+    await env.DB.prepare("UPDATE topics SET status = 'rejected', make_now_by = NULL, note = ? WHERE id = ?").bind(field(f, "note"), id).run();
     await decide(env, "topic", ref, "reject", t.title, "", field(f, "note"));
     await did(env, `t:${id}`, who, `Rejected the topic. ${field(f, "note")}`.trim()).run();
-    return redirect("/topics", "Topic rejected.");
+    return redirect(list, "Topic rejected.");
   }
   if (action === "approve") {
     await env.DB.prepare("UPDATE topics SET status = 'approved' WHERE id = ?").bind(id).run();
     await decide(env, "topic", ref, "approve", t.title);
     await did(env, `t:${id}`, who, "Approved the topic.").run();
-    return redirect("/topics", "Topic approved.");
+    return redirect(list, "Topic approved.");
   }
-  await env.DB.prepare(
-    "UPDATE topics SET status = 'approved', priority = (SELECT COALESCE(MAX(priority), 0) + 1 FROM topics) WHERE id = ?",
-  )
-    .bind(id)
-    .run();
-  await decide(env, "topic", ref, "approve", t.title, "", action === "now" ? "make now" : "make next");
-  await did(env, `t:${id}`, who, action === "now" ? "Asked to make this one now." : "Moved to the front of the line.").run();
-  if (action === "next") return redirect("/topics", "This topic will be made next.");
-  const settings = await getSettings(env);
-  const result = await dispatch(env, settings.github_ref, id, who);
-  return redirect(`/topics/${id}`, result.message);
+  if (action === "now") return redirect(`/topics/${id}`, await startTopic(env, t, who));
+  await env.DB.prepare(FIRST).bind(id).run();
+  await decide(env, "topic", ref, "approve", t.title, "", "make next");
+  await did(env, `t:${id}`, who, "Moved to the front of the line.").run();
+  return redirect(list, "This topic will be made next.");
+}
+
+const FIRST = "UPDATE topics SET status = 'approved', priority = (SELECT COALESCE(MAX(priority), 0) + 1 FROM topics) WHERE id = ?";
+
+/** Puts a topic first and asks for it to be made at once, on the keys of whoever asked. `note` is for the writer. */
+export async function startTopic(env: Env, t: { id: number; title: string }, who: string, note = ""): Promise<string> {
+  await env.DB.batch([env.DB.prepare(FIRST).bind(t.id), env.DB.prepare("UPDATE topics SET asked_by = ?1, note = trim(note || char(10) || ?2, char(10)) WHERE id = ?3").bind(runnerOf(who), note, t.id)]);
+  await decide(env, "topic", String(t.id), "approve", t.title, "", "make now");
+  await did(env, `t:${t.id}`, who, "Asked to make this one now.").run();
+  return (await makeNow(env, (await getSettings(env)).github_ref, t.id, who)).message;
+}
+
+/** What the AI would make next: the first in line, else the best suggestion. `subject` keeps to one. */
+export async function nextTopic(env: Env, subject = ""): Promise<{ id: number; title: string } | null> {
+  const among = JSON.stringify(subject ? [subject] : lookFor(await getSettings(env)));
+  return (await env.DB.prepare("SELECT id, title FROM topics WHERE status = 'approved' AND make_now_by IS NULL AND ?1 IN ('', profile) ORDER BY priority DESC, id LIMIT 1").bind(subject).first<{ id: number; title: string }>())
+    ?? env.DB.prepare("SELECT id, title FROM topics WHERE status = 'proposed' AND source <> 'comment' AND profile IN (SELECT value FROM json_each(?)) ORDER BY score DESC, id LIMIT 1").bind(among).first();
 }
 
 // ---------- Comments ----------
@@ -489,7 +510,7 @@ async function commentAction(env: Env, id: string, action: string, f: FormData, 
 
 // ---------- Settings ----------
 
-const sel = (name: string, options: [string, string][], current: string): string =>
+export const sel = (name: string, options: [string, string][], current: string): string =>
   `<select name="${esc(name)}">${options.map(([o, l]) => `<option value="${esc(o)}"${o === current ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
 
 /** What the dashboard is connected to. Only whether each value is there is shown, never the value. */
@@ -510,14 +531,18 @@ async function connections(env: Env): Promise<string> {
 
 async function settingsPage(env: Env, msg: string): Promise<Response> {
   const s = await getSettings(env);
-  const p = s.active_profile;
+  const p = s.active_profile, { options, name } = await subjects(env), plan = planOf(s), mode = !s.explainer_days ? "auto" : Object.keys(plan).length ? "custom" : "off";
+  const day = (d: string, i: number) => `<label>${d}${sel(`day${i + 1}`, [["", "No explainer"], ["any", "Whatever is next in line"], ...options.map(([k, l]): [string, string] => [k, `Only ${l}`])], plan[i + 1] ?? "")}</label>`;
   const ask: [string, string][] = [["on", "Yes, ask me"], ["off", "No, go ahead"]];
   const body = `${await connections(env)}
 <p>Posting times, look and channel name are set on each <a href="/projects">show's page</a>.</p>
-<h2>Explainers</h2><form method="post" action="/settings">
-<label>Subject${sel("active_profile", PROFILES.map((x) => [x, x.replace(/^./, (c) => c.toUpperCase())]), p)}</label>
+<h2 id="explainers">Explainers</h2><form method="post" action="/settings">
+<label>Subject <small>which new topics are looked for; ones you already approved are still made</small>${sel("active_profile", options, p)}</label>
+<p><a href="/subjects">Add or change your own subjects</a></p>
+<label>Which days is one made? <small>it starts some time that day; GitHub is often hours late</small>${sel("days_mode", [["auto", "Monday, Wednesday and Friday"], ["custom", "Custom: I pick the days"], ["off", "Only when I ask"]], mode)}</label>
+<div class="ifdays days">${DAY_NAMES.map(day).join("")}</div>
 <input type="hidden" name="keywords_for" value="${esc(p)}">
-<label>Words to look for in trends <small>separated by commas; empty means everything</small><textarea name="keywords" rows="2">${esc(s[`keywords:${p}`])}</textarea></label>
+<label>Words to look for in trends, for ${esc(name(p))} <small>separated by commas; empty means everything</small><textarea name="keywords" rows="2">${esc(s[`keywords:${p}`])}</textarea></label>
 <label>Who picks the topics?${sel("topic_mode", [["manual", "I do"], ["auto", "Pick for me"]], s.topic_mode)}</label>
 <label>Ask me before a video is ready to upload?${sel("video_approval", ask, s.video_approval)}</label>
 <label>Ask me before a reply is posted?${sel("reply_approval", ask, s.reply_approval)}</label>
@@ -533,15 +558,21 @@ async function settingsSave(env: Env, f: FormData): Promise<Response> {
   const updates: [string, string][] = [];
   const has = (n: string) => f.has(n);
   const bad = (what: string) => redirect("/settings", `Not saved: ${what}.`);
+  const known = (await subjects(env)).options.map(([k]) => k);
   if (has("active_profile")) {
     const v = field(f, "active_profile");
-    if (!PROFILES.includes(v)) return bad("unknown profile");
+    if (!known.includes(v)) return bad("unknown profile");
     updates.push(["active_profile", v]);
   }
   if (has("keywords")) {
     const forProfile = field(f, "keywords_for");
-    if (!PROFILES.includes(forProfile)) return bad("unknown profile for keywords");
+    if (!known.includes(forProfile)) return bad("unknown profile for keywords");
     updates.push([`keywords:${forProfile}`, field(f, "keywords").trim()]);
+  }
+  if (has("days_mode")) {
+    const mode = field(f, "days_mode"), days = DAY_NAMES.map((_, i) => [String(i + 1), field(f, `day${i + 1}`)]).filter(([, v]) => v);
+    if (!["auto", "custom", "off"].includes(mode) || days.some(([, v]) => v !== "any" && !known.includes(v))) return bad("pick each day from the list");
+    updates.push(["explainer_days", mode === "auto" ? "" : JSON.stringify(mode === "off" ? {} : Object.fromEntries(days))]);
   }
   for (const [name, options] of [["topic_mode", ["manual", "auto"]], ["video_approval", ["on", "off"]], ["reply_approval", ["on", "off"]]] as const) {
     if (!has(name)) continue;

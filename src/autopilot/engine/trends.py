@@ -9,7 +9,7 @@ import httpx
 
 from autopilot.engine.api import Api
 from autopilot.llm import LLM
-from autopilot.profile import available, load_profile
+from autopilot.profile import available, install, load_profile
 
 GOOGLE_URL = "https://trends.google.com/trending/rss"
 WIKI_URL = "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/en.wikipedia/all-access/{day:%Y/%m/%d}"
@@ -107,10 +107,9 @@ def propose(trends: list[Trend], profile_text: str, notes: str, llm: LLM) -> lis
 def scan(api: Api, llm: LLM, client: httpx.Client, env: Mapping[str, str], today: date) -> str:
     contact = env.get("WIKIMEDIA_CONTACT")
     client.headers["User-Agent"] = f"youtube-autopilot/0.1 ({contact})" if contact else "youtube-autopilot/0.1"
-    settings = api.state()["settings"]
-    profile = settings["active_profile"]
-    keywords = settings.get(f"keywords:{profile}", "").split(",")
-    profile_text = load_profile(profile if profile in available() else None).brief()
+    state = api.state()
+    settings = state["settings"]
+    install(state.get("subjects") or [])
 
     trends, notes = [], []
     for source, fetch in (
@@ -124,9 +123,22 @@ def scan(api: Api, llm: LLM, client: httpx.Client, env: Mapping[str, str], today
     if len(notes) == 2:
         raise RuntimeError("; ".join(notes))
 
-    matched = match(trends, keywords)
+    matched, topics, wrong = 0, [], None
+    # the chosen subject and any that has a day of its own; one AI call each
+    for profile in state.get("look_for") or [settings["active_profile"]]:
+        fits = match(trends, settings.get(f"keywords:{profile}", "").split(","))
+        matched += len(fits)
+        if not fits:
+            continue
+        brief = load_profile(profile if profile in available() else None).brief()
+        try:
+            topics += [{**t, "profile": profile, "source": "trend"} for t in propose(fits, brief, settings.get("learned_notes", ""), llm)]
+        except ValueError as e:  # one unreadable answer must not cost the other subjects theirs
+            wrong = e
+            notes.append(f"{profile}: {e}")
     if not matched:
         return "; ".join([*notes, f"{len(trends)} trends read, none matched the keywords; AI calls: 0"])
-    topics = propose(matched, profile_text, settings.get("learned_notes", ""), llm)
-    added = api.add_topics([{**t, "profile": profile, "source": "trend"} for t in topics])
-    return "; ".join([*notes, f"{len(trends)} trends read, {len(matched)} matched, {added} topics added; AI calls: {llm.calls}"])
+    if wrong and not topics:
+        raise wrong
+    added = api.add_topics(topics)
+    return "; ".join([*notes, f"{len(trends)} trends read, {matched} matched, {added} topics added; AI calls: {llm.calls}"])

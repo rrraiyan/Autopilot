@@ -2,7 +2,8 @@ name: Engine make video
 
 on:
   schedule:
-    - cron: "0 6 * * 1"
+    - cron: "17 1 * * *"  # early morning in Dhaka, since GitHub starts it up to 10 hours late: the day's explainer, on the days chosen on the dashboard
+    - cron: "23 1-23/3 * * *"  # explainers asked for by hand that could not be started at once
   workflow_dispatch:
     inputs:
       topic_id:
@@ -18,20 +19,41 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  # an improvement waits only for the same video's, so it never cancels or delays a video being made
-  group: engine-make-${{ inputs.person || vars.DEFAULT_PERSON || 'raiyan' }}${{ inputs.improve_video && format('-improve-{0}', inputs.improve_video) || '' }}
-  cancel-in-progress: false
-
 jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      make: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.due.outputs.make }}
+      topic_id: ${{ inputs.topic_id || steps.due.outputs.topic_id }}
+      person: ${{ inputs.person || steps.due.outputs.person || vars.DEFAULT_PERSON || 'raiyan' }}
+      subject: ${{ steps.due.outputs.subject }}
+    steps:
+      - if: github.event_name == 'schedule'
+        uses: actions/checkout@v4
+      - if: github.event_name == 'schedule'
+        name: Is an explainer due?
+        id: due
+        env:
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          DASHBOARD_ENGINE_TOKEN: ${{ secrets.ENGINE_TOKEN }}
+          SLOT: ${{ github.event.schedule == '17 1 * * *' && 'day' || 'ask' }}
+        run: PYTHONPATH=src python3 -m autopilot.engine.due "$SLOT"
+
   make:
+    needs: look
+    if: needs.look.outputs.make == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    concurrency:
+      # an improvement waits only for the same video's, so it never cancels or delays a video being made
+      group: engine-make-${{ needs.look.outputs.person }}${{ inputs.improve_video && format('-improve-{0}', inputs.improve_video) || '' }}
+      cancel-in-progress: false
     steps:
       - name: Whose keys
         id: who
         env:
-          PERSON: ${{ inputs.person || vars.DEFAULT_PERSON }}
+          PERSON: ${{ needs.look.outputs.person }}
           OWNER_KEYS: ${{ vars.OWNER_KEYS }}
         # The person's name picks their secrets: GEMINI_API_KEY_<NAME> and so on. "owner" is whoever signs in with the
         # dashboard's password, whose keys are named by the OWNER_KEYS variable (PRANGON when unset).
@@ -87,9 +109,10 @@ jobs:
             autopilot-cache-v1
       - name: Make the video
         env:
-          TOPIC_ID: ${{ inputs.topic_id }}
+          TOPIC_ID: ${{ needs.look.outputs.topic_id }}
+          SUBJECT: ${{ needs.look.outputs.subject }}
           IMPROVE_VIDEO: ${{ inputs.improve_video }}
-          DASHBOARD_PERSON: ${{ (inputs.person || vars.DEFAULT_PERSON || 'raiyan') != 'owner' && (inputs.person || vars.DEFAULT_PERSON || 'raiyan') || '' }}  # whose free allowance this uses
+          DASHBOARD_PERSON: ${{ needs.look.outputs.person != 'owner' && needs.look.outputs.person || '' }}  # whose free allowance this uses
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
           ENGINE_TOKEN: ${{ secrets.ENGINE_TOKEN }}
           GEMINI_API_KEY: ${{ secrets[format('GEMINI_API_KEY_{0}', steps.who.outputs.keys)] }}
@@ -127,6 +150,7 @@ jobs:
           fi
           args=()
           if [ -n "$TOPIC_ID" ]; then args+=(--topic-id "$TOPIC_ID"); fi
+          if [ -n "$SUBJECT" ]; then args+=(--subject "$SUBJECT"); fi
           uv run python -m autopilot.engine make "${args[@]}"
       - if: always()
         uses: actions/cache/save@v4

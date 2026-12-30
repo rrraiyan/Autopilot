@@ -103,6 +103,23 @@ def playable(script: Path, show: Path) -> bool:
     return not not_shown(json.loads(script.read_text(encoding="utf-8")), can_show(show, load(show).art))
 
 
+def look_up(dash: "Dashboard", run_id: str, brief: str, show: Path, saved: Path) -> Path | None:
+    """What the web says about an episode's idea, saved beside its script and shown on its page. None when there is nothing:
+    the idea is then written as it was given, because a search that is down must not stop an episode."""
+    from autopilot.shows import lookup
+    from autopilot.shows.show import load
+    if not saved.exists():  # Continue keeps what was found before
+        dash.report(run_id, detail="Looking the topic up on the web first.", log_append="research: started")
+        try:
+            facts = lookup.for_show(brief, load(show).language)
+        except Exception as e:
+            dash.report(run_id, facts=[], log_append=f"research: could not look it up ({type(e).__name__}); writing from the idea alone")
+            return None
+        saved.write_text(json.dumps(facts, ensure_ascii=False, indent=1), encoding="utf-8")
+        dash.report(run_id, facts=facts, detail="The writers' room is writing and judging the script.", log_append=f"research: {len(facts)} facts found")
+    return saved if json.loads(saved.read_text(encoding="utf-8")) else None
+
+
 def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resume: bool = False) -> int:
     """A story started from the dashboard's New page: the writers' room writes it from the idea, then the run goes on.
     resume (the dashboard's Continue): keep a script already written, and take Continue on a script that waited for
@@ -132,9 +149,10 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
         dash.report(run_id, stage="script", status="running", detail="The writers' room is writing and judging the script.",
                     log_append="writers' room: started")
         script.unlink(missing_ok=True)
+        facts = look_up(dash, run_id, brief, show, room / "facts.json") if info.get("research") else None
         with (out / "room.log").open("a", encoding="utf-8") as log:
             code = run([sys.executable, "-m", "autopilot.writers_room", "write", "--bible", str(show / "bible.md"), "--brief", brief,
-                        "--out", str(room), "--name", "script"], stdout=log, stderr=subprocess.STDOUT).returncode
+                        "--out", str(room), "--name", "script", *(["--facts", str(facts)] if facts else [])], stdout=log, stderr=subprocess.STDOUT).returncode
     if code != 0 or not script.exists():
         tail = (out / "room.log").read_text(encoding="utf-8")[-600:]
         stop = "not signed in" if "Not logged in" in tail else "failed"

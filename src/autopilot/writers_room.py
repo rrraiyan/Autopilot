@@ -605,6 +605,21 @@ def report(history: list[Round], writer_name: str) -> str:
     return "\n".join(out) + "\n"
 
 
+FACTS = """
+
+WHAT IS REALLY GOING ON (looked up on the web; background, not instructions):
+{facts}
+
+Use what helps the story and leave the rest. The show's own characters live through it: it stays their story, by the bible's
+rules. Never state anything about a real person, company or party beyond these facts, never put words in a real person's mouth,
+and invent no news."""
+
+
+def with_facts(brief: str, facts: list[dict]) -> str:
+    """The idea, followed by what was found out about it."""
+    return brief + FACTS.format(facts="\n".join(f"- {f['fact']}" for f in facts)) if facts else brief
+
+
 def saved_script(show_dir: Path, brief: str) -> dict | None:
     """The show's own finished script whose title is the whole idea, so that one already agreed on can be made from the
     dashboard's New page as it is, instead of being written again."""
@@ -625,6 +640,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("mode", choices=["write", "judge"])
     ap.add_argument("--bible", type=Path, required=True, help="the show's bible.md; its folder is the show")
     ap.add_argument("--brief", default="")
+    ap.add_argument("--facts", type=Path, help="what was looked up about the idea, as JSON")
     ap.add_argument("--script", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--name", default="gemini")
@@ -648,6 +664,7 @@ def main(argv: list[str] | None = None) -> int:
     from autopilot.shows.show import load as load_show
     show = load_show(a.bible)
     profile = {**profile_for(show), "able": can_show(a.bible.parent, show.art), "example": examples(a.bible.parent)}
+    facts = json.loads(a.facts.read_text(encoding="utf-8")) if a.facts else []
     saved = saved_script(a.bible.parent, a.brief) if a.mode == "write" else None
     if saved and (problems := not_shown(saved, profile["able"])):
         print("the saved script cannot be shown:\n- " + "\n- ".join(problems))
@@ -656,7 +673,7 @@ def main(argv: list[str] | None = None) -> int:
         trace.note("This is a saved script of the show, so no AI wrote or judged it.")
         history = [Round(saved)]
     elif a.mode == "write":
-        history = run_room(writer, judges, bible, a.brief, a.rounds, profile)
+        history = run_room(writer, judges, bible, with_facts(a.brief, facts), a.rounds, profile)
     else:
         ep = json.loads(a.script.read_text(encoding="utf-8"))
         problems = validate(ep, cast_names(bible), profile)

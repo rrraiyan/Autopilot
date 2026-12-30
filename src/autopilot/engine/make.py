@@ -14,6 +14,7 @@ from pathlib import Path
 from autopilot import choices, trace, usage
 from autopilot.engine.api import Api
 from autopilot.package import slugify
+from autopilot.profile import install
 
 MAX_ATTEMPTS = 3
 MAX_AI_CALLS = 12
@@ -23,10 +24,13 @@ SIGNAL_EVERY = 60  # seconds; the dashboard warns after 15 minutes without one
 S3_KEYS = ("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
 
 
-def choose_topic(state: dict, topic_id: int | None) -> dict | None:
+def choose_topic(state: dict, topic_id: int | None, subject: str = "") -> dict | None:
+    """The topic asked for, else the next in line (of `subject`, when the day has one)."""
     topics = state["topics"]
     if topic_id is not None:
         return next((t for t in topics if t["id"] == topic_id and t["status"] in ("approved", "proposed")), None)
+    # one asked for by hand waits for its own run, on the keys of whoever asked
+    topics = [t for t in topics if t.get("make_now_by") is None and subject in ("", t["profile"])]
     approved = [t for t in topics if t["status"] == "approved"]
     if approved:
         return min(approved, key=lambda t: (-t["priority"], t["id"]))
@@ -167,9 +171,10 @@ def upload(package: Path, outputs: list[dict], video_id: int, env: Mapping[str, 
     return done
 
 
-def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.run, now=time.monotonic) -> str:
+def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.run, now=time.monotonic, subject: str = "") -> str:
     state = api.state()
-    topic = choose_topic(state, topic_id)
+    install(state.get("subjects") or [])
+    topic = choose_topic(state, topic_id, subject)
     if topic is None:
         return "No topic chosen for this week"
     trace.start(f"t:{topic['id']}")  # the maker, a process of its own, logs to this topic

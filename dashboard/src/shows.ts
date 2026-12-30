@@ -7,8 +7,9 @@ import { logPanel } from "./log";
 import { ART, artOf, engineNote, EngineState, engineWords, EpisodeRow, pcStatus, runCard } from "./episodes";
 import { quiet } from "./signal";
 import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
-import { queueEpisode } from "./studio";
-import { by, count, esc, form, live, notFound, page, picture, redirect, thumb } from "./ui";
+import { askAndStart, nextEpisode, queueEpisode, startIdea } from "./studio";
+import { DAY_NAMES, dhaka, listed } from "./subjects";
+import { by, cameFrom, count, esc, form, live, notFound, page, picture, redirect, thumb } from "./ui";
 
 export const GENRES: [string, string][] = [["comedy", "Comedy"], ["horror", "Horror"], ["thriller", "Thriller"], ["psychological", "Psychological"], ["drama", "Drama"]];
 const DEFAULT_SLOTS = JSON.stringify([{ days: "daily", time: "13:00", type: "short" }, { days: "daily", time: "21:00", type: "short" }, { days: "fri", time: "20:00", type: "video" }]);
@@ -16,7 +17,7 @@ const SHOW_STATUS = ["queued", "building", "painting", "ready", "failed"];
 const SLUG = /^[a-z0-9][a-z0-9-]{1,60}$/;
 const MEDIA_MAX = 400_000; // characters of a data: URL (about 300 kB of picture)
 
-export interface ShowRow { run_by?: string; yt_channel?: string; kind?: string; youtube?: string; slots?: string; settings_dirty?: number; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
+export interface ShowRow { auto_days?: string; auto_by?: string; run_by?: string; yt_channel?: string; kind?: string; youtube?: string; slots?: string; settings_dirty?: number; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const genreLabel = (g: string) => GENRES.find(([k]) => k === g)?.[1] ?? g;
@@ -48,6 +49,7 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
   if (me instanceof Response) return me;
   const slug = m[1] ? decodeURIComponent(m[1]) : "";
   if (request.method === "GET" && !slug) {
+    await startDue(env, me.runner);
     return json({ shows: forRunner((await env.DB.prepare("SELECT * FROM shows ORDER BY created_at").all()).results, me.runner) });
   }
   if (!SLUG.test(slug)) return json({ error: "bad show" }, 400);
@@ -82,6 +84,11 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
         .bind(slug, i.title.slice(0, 200), i.pitch.slice(0, 1500), String(i.why ?? "").slice(0, 600), t)),
       env.DB.prepare("UPDATE shows SET ideas_wanted = 0, ideas_at = ? WHERE slug = ?").bind(t, slug),
     ]);
+    const waiting = await env.DB.prepare("SELECT start_first FROM shows WHERE slug = ? AND start_first IS NOT NULL").bind(slug).first<{ start_first: string }>();
+    if (waiting) {
+      await env.DB.prepare("UPDATE shows SET start_first = NULL WHERE slug = ?").bind(slug).run();
+      await startIdea(env, slug, waiting.start_first);
+    }
     return json({ ok: true });
   }
   if (m[2] === "/media") {
@@ -114,6 +121,17 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
   return json({ ok: true });
 }
 
+/** Starts the episodes due today, for shows set to make them by themselves on this person's keys. Asked by each cloud run. */
+async function startDue(env: Env, runner: string): Promise<void> {
+  const { date, day } = dhaka();
+  const due = await env.DB.prepare(`SELECT slug FROM shows s WHERE instr(auto_days, ?1) AND auto_by = ?2 AND auto_last <> ?3 AND status = 'ready'
+    AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.series = s.slug AND e.status IN ('queued','running','waiting'))`).bind(day, runner, date).all<{ slug: string }>();
+  for (const { slug } of due.results) {
+    if (!(await env.DB.prepare("UPDATE shows SET auto_last = ?1 WHERE slug = ?2 AND auto_last <> ?1").bind(date, slug).run()).meta.changes) continue;
+    if (!(await startIdea(env, slug, runner, "", "Started by itself: today is one of this show's days."))) await askAndStart(env, slug, runner);
+  }
+}
+
 // ---------- pages ----------
 
 export async function handleShowPages(request: Request, env: Env, who: string): Promise<Response | null> {
@@ -128,7 +146,7 @@ export async function handleShowPages(request: Request, env: Env, who: string): 
   if (art && request.method === "GET") return picture((await env.DB.prepare("SELECT data FROM show_media WHERE show = ? AND kind = ? AND name = ?").bind(art[1], art[2], art[3]).first<{ data: string }>())?.data);
   const st = /^\/projects\/([a-z0-9-]+)\/settings$/.exec(path);
   if (st && request.method === "GET") return settingsPage(env, st[1], msg);
-  if (st && request.method === "POST") return saveSettings(request, env, st[1]);
+  if (st && request.method === "POST") return saveSettings(request, env, st[1], who);
   if (path === "/projects/new" && request.method === "GET") return newShow(msg, url.searchParams.get("genre") ?? "");
   if (path === "/projects/new" && request.method === "POST") return createShow(request, env, who);
   const m = /^\/projects\/([a-z0-9-]+)$/.exec(path);
@@ -136,7 +154,7 @@ export async function handleShowPages(request: Request, env: Env, who: string): 
   const c = /^\/projects\/([a-z0-9-]+)\/comment$/.exec(path);
   if (c && request.method === "POST") return showComment(request, env, c[1], who);
   const a = /^\/projects\/([a-z0-9-]+)\/ideas(?:\/(\d+)\/(start|dismiss))?$/.exec(path);
-  if (a && request.method === "POST") return ideaAction(env, a[1], a[2] ? Number(a[2]) : 0, a[3] ?? "ask", who);
+  if (a && request.method === "POST") return ideaAction(request, env, a[1], a[2] ? Number(a[2]) : 0, a[3] ?? "ask", who);
   return null;
 }
 
@@ -215,8 +233,7 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const ideaCards = (ideas.results as any[]).map((i) => `<div class="card"><h3>${esc(i.title)}</h3><p>${esc(i.pitch)}</p>${i.why ? `<small>${esc(i.why)}</small>` : ""}
     <div class="row">${form(`${base}/ideas/${i.id}/start`, "Start this episode", "main")}${form(`${base}/ideas/${i.id}/dismiss`, "Not this one", "quiet")}</div></div>`).join("");
   const thinking = s.ideas_wanted ? `<p class="msg">New ideas are on their way, based on the story so far and your comments. They come with the cloud's next run.</p>` : "";
-  const make = ready ? `<h2 id="make">Next episode</h2><form method="post" action="/new" class="card"><input type="hidden" name="kind" value="story"><input type="hidden" name="show" value="${esc(s.slug)}">
-    <label style="margin-top:0">Your own idea<textarea name="brief" rows="3" required maxlength="2000" placeholder="What happens in this one? A sentence or two is enough."></textarea></label><button class="big">Start episode</button></form>
+  const make = ready ? `<h2 id="make">Next episode</h2><p class="muted">${esc(autoWords(s))} <a href="${base}/settings#episodes">Change</a></p>${nextEpisode(s.slug)}
     ${thinking}${ideaCards ? `<h3 style="margin:22px 0 10px">Or pick an idea</h3><div class="grid">${ideaCards}</div>` : ""}${s.ideas_wanted ? "" : form(`${base}/ideas`, ideaCards ? "Suggest different ideas" : "Suggest ideas")}`
     : live("where", panel(showWhere(s, pc), reached(said, s.created_at, showStop), s.status === "failed" ? "" : theirs ? `<p>${esc(theirs)} <a href="/team">Team</a></p>` : `<p><span class="live ${engineWords(pc).dot}"></span>${esc(engineWords(pc).text)}</p>${pc.button && !pc.online ? `<div class="row">${form("/engine/start", "Start the cloud now")}</div>` : ""}`));
   const conversation = !ready || said.length ? talk(said, `${base}/comment`, { hint: "Notes stay with the show for everyone who signs in. Before the writers start, they are added to its story too." }) : "";
@@ -250,27 +267,29 @@ async function showComment(request: Request, env: Env, slug: string, who: string
   return redirect(`/projects/${slug}`, "Comment added.", "#comments");
 }
 
-async function ideaAction(env: Env, slug: string, id: number, action: string, who: string): Promise<Response> {
+async function ideaAction(request: Request, env: Env, slug: string, id: number, action: string, who: string): Promise<Response> {
   const s = await env.DB.prepare("SELECT status FROM shows WHERE slug = ?").bind(slug).first<{ status: string }>();
   if (!s) return redirect("/projects", "That show is not here.");
   const base = `/projects/${slug}`;
   if (action === "ask") {
     await env.DB.prepare("UPDATE shows SET ideas_wanted = 1, ideas_by = ? WHERE slug = ?").bind(runnerOf(who), slug).run();
     await did(env, `s:${slug}`, who, "Asked for new episode ideas.").run();
-    return redirect(base, `Asked for new ideas. ${await engineNote(env, who)}`);
+    return redirect(cameFrom(request, base), `Asked for new ideas. ${await engineNote(env, who)}`);
   }
   const idea = await env.DB.prepare("SELECT * FROM show_ideas WHERE id = ? AND show = ? AND status = 'new'").bind(id, slug).first<any>();
   if (!idea) return redirect(base, "That idea is gone.");
   if (action === "dismiss") {
     await env.DB.prepare("UPDATE show_ideas SET status = 'dismissed' WHERE id = ?").bind(id).run();
     await did(env, `s:${slug}`, who, `Set aside the idea "${idea.title}".`).run();
-    return redirect(base, "Idea set aside.");
+    return redirect(cameFrom(request, base), "Idea set aside.");
   }
   if (s.status !== "ready") return redirect(base, "The show is not ready yet.");
   const epId = await queueEpisode(env, slug, `${idea.title}\n${idea.pitch}`, who);
   await env.DB.prepare("UPDATE show_ideas SET status = 'used' WHERE id = ?").bind(id).run();
   return redirect(`/episodes/${epId}`, `Episode added. ${await engineNote(env, who)}`);
 }
+
+const autoWords = (s: ShowRow): string => s.auto_days ? `One is made by itself every ${listed(s.auto_days.split(",").map((d) => DAY_NAMES[Number(d) - 1]))}, on ${runnerName(s.auto_by ?? "") || "the owner"}'s keys. You still approve each video.` : "Episodes are made only when you start one.";
 
 // ---------- project settings ----------
 
@@ -323,16 +342,21 @@ async function settingsPage(env: Env, slug: string, msg: string): Promise<Respon
     ${series ? `<label>Look (every new picture is painted in this style)<textarea name="look" rows="3" maxlength="300">${esc(s.look)}</textarea></label>
     <label>Language<select name="language"><option value="bangla"${s.language === "bangla" ? " selected" : ""}>Bangla</option><option value="english"${s.language === "english" ? " selected" : ""}>English</option></select></label>` : ""}
     <label>YouTube channel <small>its name or @handle, for your own reference</small><input type="text" name="youtube" maxlength="100" value="${esc(s.youtube ?? "")}" placeholder="@yourchannel"></label>
-    ${series ? `<h2>Posting times (Dhaka)</h2><p class="muted">Approved videos fill these slots in order. Choose (none) to remove one.</p>${rows}` : `<p class="muted">Explainers are uploaded by hand, so they have no posting times.</p>`}
+    ${series ? `<h2 id="episodes">New episodes</h2><label style="margin-top:0">Who starts them?${sel("episodes", [["manual", "Manual: only when I start one"], ["auto", "Automatic: on the days I pick"]], s.auto_days ? "auto" : "manual")}</label>
+    <div class="ifauto"><p class="muted">On these days the AI takes the show's next idea and makes it, on your own keys and Claude plan. If one is still being made, it waits. You still watch and approve every video before it is posted.</p>
+    <div class="ticks">${DAY_NAMES.map((d, i) => `<label><input type="checkbox" name="ep${i + 1}" value="1"${(s.auto_days ?? "").includes(String(i + 1)) ? " checked" : ""}>${d}</label>`).join("")}</div></div>
+    <h2>Posting times (Dhaka)</h2><p class="muted">Approved videos fill these slots in order. Choose (none) to remove one.</p>${rows}` : `<p class="muted">Explainers are uploaded by hand, so they have no posting times.</p>`}
     <button class="big">Save</button></form>`, { msg, back: [`/projects/${s.slug}`, s.name] });
 }
 
-async function saveSettings(request: Request, env: Env, slug: string): Promise<Response> {
+async function saveSettings(request: Request, env: Env, slug: string, who: string): Promise<Response> {
   const s = await env.DB.prepare("SELECT * FROM shows WHERE slug = ?").bind(slug).first<ShowRow>();
   if (!s) return redirect("/projects", "That project is not here.");
   let f: FormData;
   try { f = await request.formData(); } catch { return redirect(`/projects/${slug}/settings`, "That did not send. Try again."); }
   const get = (k: string, n: number) => String(f.get(k) ?? "").trim().slice(0, n);
+  const days = get("episodes", 10) === "auto" ? DAY_NAMES.map((_, i) => String(i + 1)).filter((d) => f.has(`ep${d}`)).join(",") : "";
+  if (get("episodes", 10) === "auto" && !days) return redirect(`/projects/${slug}/settings`, "Not saved: automatic episodes need at least one day.");
   const name = get("name", 80) || s.name;
   const series = (s.kind ?? "series") === "series";
   const look = series ? get("look", 300) || s.look : s.look;
@@ -344,5 +368,10 @@ async function saveSettings(request: Request, env: Env, slug: string): Promise<R
   const dirty = series && (name !== s.name || look !== s.look || language !== s.language) ? 1 : (s.settings_dirty ?? 0);
   await env.DB.prepare("UPDATE shows SET name = ?, look = ?, language = ?, youtube = ?, slots = ?, settings_dirty = ?, updated_at = ? WHERE slug = ?")
     .bind(name, look, language, get("youtube", 100), kept, dirty, now(), slug).run();
+  if (f.has("episodes") && days !== (s.auto_days ?? "")) {
+    // on the keys of whoever turned it on; switching it off also drops an episode that was only waiting for an idea
+    await env.DB.prepare("UPDATE shows SET auto_days = ?1, auto_by = CASE WHEN auto_days = '' THEN ?2 ELSE auto_by END, start_first = CASE WHEN ?1 = '' THEN NULL ELSE start_first END WHERE slug = ?3").bind(days, runnerOf(who), slug).run();
+    await did(env, `s:${slug}`, who, days ? "Set the show to make episodes by itself on chosen days." : "Set the show back to making episodes only when asked.").run();
+  }
   return redirect(`/projects/${slug}`, `${dirty && series ? "Saved. The cloud updates the show at its next run, and new pictures use the new look." : "Saved."}${note}`);
 }

@@ -11,7 +11,7 @@ import { shortsHtml } from "./shorts";
 import { LATE, quiet, Signals, signals } from "./signal";
 import { startShowsEngine } from "./github";
 import { signedUrl } from "./store";
-import { by as nameOf, count, esc, form, live, notFound, page as frame, redirect, thumb } from "./ui";
+import { by as nameOf, cameFrom, count, esc, form, live, notFound, page as frame, redirect, thumb } from "./ui";
 import { plain } from "./words";
 
 export const STAGES = ["script", "logic", "voices", "render", "done"];
@@ -20,6 +20,7 @@ const LOG_KEEP = 20_000; // characters of log kept per episode
 const ID = /^[A-Za-z0-9._-]{1,80}$/;
 
 export interface EpisodeRow {
+  research?: number; facts?: string;
   id: string; brief?: string; created_by?: string; run_by?: string; series: string; title: string; episode_file: string; stage: string; status: string; detail: string;
   log: string; logic_report: string; video_url: string; video_key?: string; rerun: number; resume?: number; art?: string; show_name?: string; shorts_waiting?: number; post_title?: string; post_description?: string; post_tags?: string; note: string; created_at: string; updated_at: string;
 }
@@ -37,12 +38,12 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   if (me instanceof Response) return me;
   const id = m[1] ? decodeURIComponent(m[1]) : "";
   if (request.method === "GET" && !id) {
-    const rows = await env.DB.prepare("SELECT id, series, episode_file, stage, status, rerun, resume, brief, run_by, updated_at FROM episodes ORDER BY updated_at DESC").all();
+    const rows = await env.DB.prepare("SELECT id, series, episode_file, stage, status, rerun, resume, brief, research, run_by, updated_at FROM episodes ORDER BY updated_at DESC").all();
     return json({ runner: me.runner, episodes: forRunner(rows.results, me.runner) });
   }
   if (!ID.test(id)) return json({ error: "bad episode id" }, 400);
   if (request.method === "GET") {
-    const row = await env.DB.prepare("SELECT id, series, episode_file, stage, status, rerun, resume, brief, run_by, updated_at FROM episodes WHERE id = ?").bind(id).first();
+    const row = await env.DB.prepare("SELECT id, series, episode_file, stage, status, rerun, resume, brief, research, run_by, updated_at FROM episodes WHERE id = ?").bind(id).first();
     return row ? json(forRunner([row], me.runner)[0]) : json({ error: "not found" }, 404);
   }
   if (request.method !== "POST") return json({ error: "not found" }, 404);
@@ -99,6 +100,7 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   if (!old || old.stage !== row.stage || old.status !== row.status) await noteStatement(env, `e:${id}`, "step", said(row), { author: cloudFor(me.runner), stage: row.stage, status: row.status, at: t }).run();
   if (!old && me.runner) await env.DB.prepare("UPDATE episodes SET run_by = ? WHERE id = ?").bind(me.runner, id).run();
   if (body.video_key) await env.DB.prepare("UPDATE episodes SET video_key = ? WHERE id = ?").bind(body.video_key, id).run();
+  if (Array.isArray(body.facts)) await env.DB.prepare("UPDATE episodes SET facts = ? WHERE id = ?").bind(JSON.stringify(body.facts.slice(0, 12).map((f: any) => ({ fact: String(f?.fact ?? "").slice(0, 500), source: String(f?.source ?? "").slice(0, 600) }))), id).run();
   if (body.resume_taken === true) await env.DB.prepare("UPDATE episodes SET resume = 0 WHERE id = ?").bind(id).run();
   return json({ ok: true, status: row.status, rerun: row.rerun });
 }
@@ -355,11 +357,22 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
     ${making ? "" : conversation}
     <h2>About this episode</h2>
     ${e.brief ? `<div class="card"><small>The idea${e.created_by ? `, from ${esc(e.created_by)}` : ""}</small>${live("idea", `<p class="pre">${esc(e.brief)}</p>`)}</div>` : ""}
+    ${live("facts", factsCard(e))}
     ${postTexts(e, base)}
     ${e.logic_report ? `<details><summary>Story check</summary><pre>${esc(e.logic_report)}</pre></details>` : ""}
     <details><summary>Technical log</summary>${live("log", `<pre>${esc(e.log.split("\n").slice(-80).join("\n")) || "(empty)"}</pre>`)}</details>
     ${live("other", otherActions(e))}`;
   return frame(e.title || e.id, "/episodes", body, { msg, heading: false, poll: making || e.resume || e.rerun ? 8 : undefined, back: show ? [`/projects/${e.series}`, show.name] : ["/library", "Library"] });
+}
+
+/** What was looked up on the web about the idea, with where each fact came from. */
+function factsCard(e: { research?: number; facts?: string }): string {
+  if (!e.research) return "";
+  if (!e.facts) return `<p class="muted">The topic is looked up on the web before the script is written. What it finds is shown here.</p>`;
+  const facts = JSON.parse(e.facts) as { fact: string; source: string }[];
+  if (!facts.length) return `<p class="muted">The web search found nothing to use, so the script came from the idea alone.</p>`;
+  const site = (u: string) => (/^https?:\/\//.test(u) && URL.canParse(u) ? ` <a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(new URL(u).hostname.replace(/^www\./, ""))}</a>` : "");
+  return `<div class="card"><small>What it looked up</small><ul>${facts.map((f) => `<li>${esc(f.fact)}${site(f.source)}</li>`).join("")}</ul></div>`;
 }
 
 async function act(request: Request, env: Env, id: string, action: string, who = ""): Promise<Response> {
@@ -392,8 +405,8 @@ async function act(request: Request, env: Env, id: string, action: string, who =
     await env.DB.batch([env.DB.prepare("UPDATE episodes SET status = ?, updated_at = ? WHERE id = ?").bind(status, t, id), record(action, status), tell(status === "approved" ? "Approved." : "Rejected."),
       // a finished episode changes what should come next: ask for fresh ideas for its show
       env.DB.prepare("UPDATE shows SET ideas_wanted = 1, ideas_by = ? WHERE slug = ?").bind(runnerOf(who), e.series)]);
-    if (action === "approve") return redirect(base, `Approved.${slotNote(await schedule(env, e.series, id, 0))}`);
-    return redirect(base, `Rejected.${(await unschedule(env, id, 0)) ? "" : ON_YOUTUBE}`);
+    if (action === "approve") return redirect(cameFrom(request, base), `Approved.${slotNote(await schedule(env, e.series, id, 0))}`);
+    return redirect(cameFrom(request, base), `Rejected.${(await unschedule(env, id, 0)) ? "" : ON_YOUTUBE}`);
   }
   if (action === "cancel") {
     if (!parked(e)) return redirect(base, "It is being made right now, so it can't be cancelled. You can reject it when it is finished.");
@@ -423,7 +436,7 @@ async function act(request: Request, env: Env, id: string, action: string, who =
   if (action === "continue") {
     if (!["stopped", "failed"].includes(e.status)) return redirect(base, "It is not stopped, so there is nothing to continue.");
     await env.DB.batch([env.DB.prepare("UPDATE episodes SET resume = 1, run_by = ?, updated_at = ? WHERE id = ?").bind(runnerOf(who), t, id), record("edit", "continue"), tell("Asked it to continue.")]);
-    return redirect(base, `Continue asked. ${await engineNote(env, who)}`);
+    return redirect(cameFrom(request, base), `Continue asked. ${await engineNote(env, who)}`);
   }
   // rerun (Start over)
   await env.DB.batch([env.DB.prepare("UPDATE episodes SET rerun = 1, run_by = ?, updated_at = ? WHERE id = ?").bind(runnerOf(who), t, id), record("edit", "rerun"), tell("Asked for a new version.")]);

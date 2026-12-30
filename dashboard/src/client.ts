@@ -5,17 +5,20 @@ export const APP_JS = `(() => {
   let busy = false, misses = 0, timer;
   const tick = (text) => document.querySelectorAll(".tick").forEach((t) => { t.hidden = false; t.lastElementChild.textContent = text; });
   const typing = (el) => { const a = document.activeElement; return a && el.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
+  const key = (d, i) => d.dataset.k || i;
+  const folds = (el) => Object.fromEntries([...el.querySelectorAll("details")].map((d, i) => [key(d, i), d.open]));
+  const unfold = (el, was) => el.querySelectorAll("details").forEach((d, i) => { const o = was[key(d, i)]; if (o !== undefined) d.open = o; });
   const swap = (page) => {
     for (const fresh of page.querySelectorAll("[data-live]")) {
       const old = document.getElementById(fresh.id);
       if (!old || typing(old)) continue;
       if (fresh.dataset.v !== undefined ? old.dataset.v === fresh.dataset.v : old.dataset.html === fresh.innerHTML) continue;
-      const open = [...old.querySelectorAll("details")].map((d) => d.open), ricks = [...old.querySelectorAll(".rick")].map((r) => r.style.left);
+      const open = folds(old), ricks = [...old.querySelectorAll(".rick")].map((r) => r.style.left);
       old.dataset.html = fresh.innerHTML;
       if (fresh.dataset.v !== undefined) old.dataset.v = fresh.dataset.v;
       old.innerHTML = fresh.innerHTML;
       if (fresh.id === "where") document.querySelectorAll(".msg[role=status]").forEach((m) => m.remove());
-      old.querySelectorAll("details").forEach((d, i) => { if (i < open.length) d.open = open[i]; });
+      unfold(old, open);
       old.querySelectorAll(".rick").forEach((r, i) => { const to = r.style.left; if (ricks[i] && ricks[i] !== to) { r.style.left = ricks[i]; r.getBoundingClientRect(); r.style.left = to; } });
     }
   };
@@ -30,19 +33,44 @@ export const APP_JS = `(() => {
     if (!every || document.hidden) return;
     if (!busy) {
       busy = true;
-      try { const p = await read(await fetch(location.pathname, { cache: "no-store" })); if (p) { swap(p); const m = p.querySelector("main"); if (m && !m.dataset.poll) { tick("Up to date"); busy = false; return; } } misses = 0; tick("This page updates by itself"); }
+      try { const p = await read(await fetch(location.pathname + location.search, { cache: "no-store" })); if (p) { swap(p); const m = p.querySelector("main"); if (m && !m.dataset.poll) { tick("Up to date"); busy = false; return; } } misses = 0; tick("This page updates by itself"); }
       catch { misses++; tick("Can't reach the dashboard. Trying again."); }
       busy = false;
     }
     timer = setTimeout(look, every * Math.min(6, 1 + misses));
   };
+  // Back: to the page the person came from, as they left it. Without the browser's own list of pages the link's address is used.
+  const store = (k, v) => { try { if (v === undefined) return JSON.parse(sessionStorage.getItem(k)); sessionStorage.setItem(k, JSON.stringify(v)); } catch { return null; } };
+  const nav = window.navigation, here = location.pathname, back = document.querySelector("a.back"), at = () => (nav && nav.currentEntry ? nav.currentEntry.key : "");
+  const mark = () => ({ page: here + location.search, y: scrollY, open: main ? folds(main) : {} });
+  const put = (was) => { if (main) unfold(main, was.open); const go = () => scrollTo(0, was.y); go(); addEventListener("load", () => setTimeout(go)); };
+  const before = () => {
+    if (!nav || !nav.currentEntry) return null;
+    const list = nav.entries();
+    // skipped: this page again (after a button), the pages under it, and signing in
+    for (let i = nav.currentEntry.index - 1; i >= 0; i--) { const p = new URL(list[i].url).pathname; if (p !== here && !p.startsWith(here + "/") && p !== "/login") return { key: list[i].key, page: p }; }
+    return null;
+  };
+  if (back) {
+    const from = before(), name = from && store("name:" + from.page);
+    if (name) back.lastElementChild.textContent = name;
+    back.addEventListener("click", (e) => { const to = before(); if (!to || e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); nav.traverseTo(to.key); });
+  }
+  store("name:" + here, document.title);
   document.querySelectorAll("[data-live]").forEach((el) => { el.dataset.html = el.innerHTML; });
   if (every) { tick("This page updates by itself"); timer = setTimeout(look, every); document.addEventListener("visibilitychange", look); }
   if (new URLSearchParams(location.search).has("msg")) { const u = new URL(location.href); u.searchParams.delete("msg"); history.replaceState(null, "", u); }
+  const kind = (performance.getEntriesByType("navigation")[0] || {}).type, left = store("at:" + at()), pressed = store("pressed");
+  store("pressed", null);
+  if (left && (kind === "back_forward" || kind === "reload")) put(left);
+  else if (pressed && pressed.page === here + location.search && !location.hash) put(pressed);
+  addEventListener("pagehide", () => store("at:" + at(), mark()));
+  document.addEventListener("click", (e) => document.querySelectorAll(".top details[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false; }));
   document.addEventListener("submit", async (e) => {
     const form = e.target, button = form.querySelector("button:not([type=button])");
     if (form.dataset.sent) { e.preventDefault(); return; }
     form.dataset.sent = "1";
+    store("pressed", mark());
     const label = button && button.innerHTML;
     const done = () => { delete form.dataset.sent; if (button) { button.disabled = false; button.innerHTML = label; } };
     if (button) setTimeout(() => { if (form.dataset.sent) { button.disabled = true; button.textContent = "One moment"; } });

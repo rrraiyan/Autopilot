@@ -16,6 +16,7 @@ from pathlib import Path
 from autopilot import trace
 from autopilot.engine.api import Api
 from autopilot.engine.make import S3_KEYS, _sub_env
+from autopilot.profile import install
 
 
 def _s3(env: Mapping[str, str], key: str) -> str:
@@ -96,6 +97,7 @@ def _improve(api: Api, env: Mapping[str, str], video_id: int, run) -> str:
         out = tmp / "out"
         cmd = [sys.executable, "-m", "autopilot.improve", "--kit", str(tmp / "improve"), "--asks", str(tmp / "asks.json"), "--out", str(out), "--cache", str(cache)]
         if job.get("profile"):
+            install(job.get("subjects") or [])
             cmd += ["--profile", job["profile"]]
         saved = False
         try:

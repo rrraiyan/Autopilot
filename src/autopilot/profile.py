@@ -1,4 +1,5 @@
 """A profile is a folder under profiles/: the channel or brand a video belongs to. Nothing about it is global."""
+import json
 import re
 import sys
 import tomllib
@@ -9,6 +10,8 @@ from autopilot.timeline import LONG, REEL, Pacing
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = ROOT / "profiles"  # one folder per channel or brand; folders starting with "_" are not profiles
+SUBJECTS = ROOT / "cache" / "subjects"  # subjects added on the dashboard, written here by install() for each run
+OWN = "_own.md"  # the playbook they start from
 # one voice engine per video, in order. gemini-3.8-flash-lite-tts is Google's replacement for gemini-3.1-flash-tts-preview (off on 30 January 2027)
 DEFAULT_ENGINES = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "kokoro"]
 EXAMPLE_CHARS = 1500
@@ -100,8 +103,25 @@ def picture_rules(playbook: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+def install(subjects: list[dict]) -> None:
+    """Writes the subjects added on the dashboard as profile folders, which the video maker (its own process) then finds.
+    Their names start with "own-", so none can stand in for a built-in one."""
+    template = (PROFILES / OWN).read_text(encoding="utf-8") if subjects else ""
+    for s in subjects:
+        if not re.fullmatch(r"own-[a-z0-9-]{1,80}", str(s.get("slug", ""))):
+            continue
+        line = {k: re.sub(r"[\x00-\x20\x7f]+", " ", str(s.get(k) or "")).strip() for k in ("name", "about", "audience", "style")}
+        line["audience"] = line["audience"] or "curious general viewers"
+        line["style"] = line["style"] or "Warm, lively and clear, like a friend who has just found out something surprising."
+        folder = SUBJECTS / s["slug"]
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "playbook.md").write_text(template.format(**line), encoding="utf-8")
+        (folder / "profile.toml").write_text("".join(f"{k} = {json.dumps(line[k], ensure_ascii=False)}\n" for k in ("name", "audience")), encoding="utf-8")
+
+
 def available() -> list[str]:
-    return sorted(p.name for p in PROFILES.iterdir() if p.is_dir() and not p.name.startswith("_") and (p / "profile.toml").is_file()) if PROFILES.is_dir() else []
+    return sorted({p.name for root in (PROFILES, SUBJECTS) if root.is_dir() for p in root.iterdir()
+                   if p.is_dir() and not p.name.startswith("_") and (p / "profile.toml").is_file()})
 
 
 def load_profile(name: str | None) -> Profile:
@@ -111,7 +131,7 @@ def load_profile(name: str | None) -> Profile:
     if name not in available():
         print(f"Unknown profile: {name}. Available: {', '.join(available())}", file=sys.stderr)
         raise SystemExit(2)
-    folder = PROFILES / name
+    folder = next(root / name for root in (PROFILES, SUBJECTS) if (root / name / "profile.toml").is_file())
     own = tomllib.loads((folder / "profile.toml").read_text(encoding="utf-8"))
     return _build(folder, _merge(_shared(), own), (folder / "playbook.md").read_text(encoding="utf-8"), name, own)
 

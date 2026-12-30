@@ -3,6 +3,7 @@ import { requireEngine } from "./auth";
 import { engineImprovement, engineImprovementReport } from "./improve";
 import { whereTopic } from "./pages";
 import { Env, getSettings, now, setSetting } from "./db";
+import { due, engineSubjects, lookFor } from "./subjects";
 
 const json = (data: unknown, status = 200): Response =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
@@ -37,6 +38,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     await sweepStuck(env);
     return state(env);
   }
+  if (request.method === "GET" && path === "/api/due") return due(env, url.searchParams.get("slot") ?? "");
   let im: RegExpExecArray | null;
   if (request.method === "GET" && (im = /^\/api\/improve\/(\d+)$/.exec(path))) return engineImprovement(env, Number(im[1]));
   if (request.method !== "POST") return json({ error: "not found" }, 404);
@@ -65,11 +67,12 @@ async function state(env: Env): Promise<Response> {
   const settings = await getSettings(env);
   const db = env.DB;
   const cutoff = new Date(Date.now() - 30 * 86400_000).toISOString();
-  const today = now().slice(0, 10);
+  const today = now().slice(0, 10), look = lookFor(settings);
   const [topics, videos, replies, known, posted, decisions] = await db.batch([
     db
-      .prepare("SELECT * FROM topics WHERE profile = ? AND status IN ('approved','proposed') ORDER BY priority DESC, score DESC, id")
-      .bind(settings.active_profile),
+      // an approved topic is made whatever subject is chosen now: the subject only steers new suggestions
+      .prepare("SELECT * FROM topics WHERE status = 'approved' OR (status = 'proposed' AND profile IN (SELECT value FROM json_each(?))) ORDER BY priority DESC, score DESC, id")
+      .bind(JSON.stringify(look)),
     db.prepare("SELECT id, youtube_url FROM videos WHERE youtube_url != '' AND updated_at >= ?").bind(cutoff),
     db.prepare(
       `SELECT id, video_id, category, text, reply_status,
@@ -83,6 +86,8 @@ async function state(env: Env): Promise<Response> {
   ]);
   return json({
     settings,
+    look_for: look,
+    subjects: await engineSubjects(env),
     topics: topics.results,
     videos: videos.results,
     replies: replies.results,
@@ -156,7 +161,7 @@ async function newVideo(env: Env, body: any): Promise<Response> {
   )
     .bind(topicId, profile, stamp, stamp)
     .run();
-  await env.DB.prepare("UPDATE topics SET status = 'making' WHERE id = ?").bind(topicId).run();
+  await env.DB.prepare("UPDATE topics SET status = 'making', make_now_by = NULL WHERE id = ?").bind(topicId).run();
   return json({ id: insert.meta.last_row_id });
 }
 

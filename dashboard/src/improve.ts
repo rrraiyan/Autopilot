@@ -4,6 +4,7 @@ import { did } from "./activity";
 import { Env, getSettings, now } from "./db";
 import { dispatchImprove } from "./github";
 import { deleteKeys, signedUrl } from "./store";
+import { engineSubjects } from "./subjects";
 import { count, esc, form as button, live, notFound, page, redirect } from "./ui";
 
 interface Row { i: number; start: number; end: number; said: string; shows: string; still: boolean; can_move: boolean; key: boolean; why: string; weak: boolean; thumb: string; seconds?: number; move_usd?: number | null }
@@ -238,7 +239,7 @@ export async function engineImprovement(env: Env, id: number): Promise<Response>
   const job = v ? improvementOf(v) : null;
   if (!v || !job) return Response.json({ error: "not found" }, { status: 404 });
   // kept: the parts the page priced as already made, which the engine must find in its store or stop before paying anything
-  return Response.json({ topic_id: v.topic_id, profile: v.profile, round: job.round, asks: { shots: job.asks }, kept: job.made ?? [], files: jsonOr(v.files, []) });
+  return Response.json({ topic_id: v.topic_id, profile: v.profile, round: job.round, asks: { shots: job.asks }, kept: job.made ?? [], files: jsonOr(v.files, []), subjects: await engineSubjects(env) });
 }
 
 /** From the engine: how the improvement went. "done" with a key puts the new long video first and keeps the original. */

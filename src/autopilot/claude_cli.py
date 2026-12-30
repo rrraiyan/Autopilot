@@ -43,9 +43,10 @@ def strip_fences(text: str) -> str:
 class ClaudeCLI:
     provider = "claude"
 
-    def __init__(self, model: str = "opus", timeout: float = 900, run=subprocess.run, binary: str | None = None, role: str = ""):
+    def __init__(self, model: str = "opus", timeout: float = 900, run=subprocess.run, binary: str | None = None, role: str = "", web: bool = False):
         self.role = role or "Claude"
         self.model, self.timeout, self._run, self._bin = model, timeout, run, binary
+        self.web = web  # may search the web, and nothing else
         self.calls = 0
 
     def complete(self, prompt: str) -> str:
@@ -62,7 +63,7 @@ class ClaudeCLI:
 
     def _ask(self, prompt: str) -> str:
         args = [self._bin or find_claude(), "-p", "--output-format", "json", "--model", self.model,
-                "--tools", "", "--no-session-persistence"]
+                *(["--tools", "WebSearch", "--allowedTools", "WebSearch"] if self.web else ["--tools", ""]), "--no-session-persistence"]
         # the prompt goes in on stdin: Bangla text and 10,000+ characters do not survive a Windows command line
         r = self._run(args, input=prompt.encode("utf-8"), capture_output=True, timeout=self.timeout,
                       cwd=str(Path.home()))

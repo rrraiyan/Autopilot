@@ -42,7 +42,9 @@ def main(argv: list[str] | None = None) -> int:
     if job == "make":
         parser = argparse.ArgumentParser(prog="autopilot.engine make")
         parser.add_argument("--topic-id", type=int)
-        topic_id = parser.parse_args(args[1:]).topic_id
+        parser.add_argument("--subject", default="", help="only topics of this subject")
+        asked = parser.parse_args(args[1:])
+        topic_id, subject = asked.topic_id, asked.subject
     video_id = None
     if job == "improve":
         parser = argparse.ArgumentParser(prog="autopilot.engine improve")
@@ -55,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         if job == "improve":  # the moving shots and picture changes asked for on the Improve shots page
             return run_job(job, api, lambda: improve_video(api, env, video_id))
         if job == "make":  # the video maker is a separate process and reads GEMINI_API_KEY itself
-            return run_job(job, api, lambda: make(api, env, topic_id))
+            return run_job(job, api, lambda: make(api, env, topic_id, subject=subject))
         # one busy model must not cost the day's trends and comments: the next one answers instead
         llm = TryEach([GeminiLLM(env["GEMINI_API_KEY"], m) for m in _names(env, "GEMINI_CHEAP_MODELS", DEFAULT_CHEAP, "GEMINI_MODEL")])
         if job == "trends":

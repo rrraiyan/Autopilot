@@ -47,14 +47,14 @@ export function quiet(w: Work, s: Signals): Quiet | null {
   return s.connected.has(by) ? { chip: "No signal", text: `${since}, and the cloud hasn't started on it.` } : { chip: "Keys missing", text: `${since}. ${runnerName(by)}'s keys aren't added yet.` };
 }
 
-/** SQL for when an explainer (topics t) was last asked to start at once, and by whom; null if it only waits for Monday. */
+/** SQL for when an explainer (topics t) was last asked to start at once, and by whom; null if it only waits for its day. */
 export const ASKED = `(SELECT CASE WHEN a.status = '' THEN a.created_at || '|' || a.author END FROM activity a WHERE a.ref = 't:' || t.id AND a.kind = 'step'
   AND (a.status <> '' OR a.text IN ('Explainer started.', 'Asked to make this one now.')) ORDER BY a.id DESC LIMIT 1)`;
 
 /** The same for an explainer: `t` is its topic's status, its video while one is being made, and ASKED. */
 export function quietExplainer(t: { status: string; video?: number | null; updated_at?: string | null; asked?: string | null }, s: Signals): Quiet | null {
   if (t.status === "making") return t.video ? quiet({ status: "making", video: t.video, updated_at: t.updated_at ?? "" }, s) : null;
-  if (t.status !== "approved" || !t.asked || !s.button) return null;
+  if (t.status !== "approved" || !t.asked) return null;
   const [at, author] = t.asked.split(/\|(.*)/s);
   return quiet({ status: "queued", video: null, updated_at: at, run_by: author === "owner" ? "" : `invite:${author}` }, s);
 }

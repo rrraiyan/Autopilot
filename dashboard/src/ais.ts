@@ -102,7 +102,7 @@ export async function handleChoicesApi(request: Request, env: Env): Promise<Resp
 }
 
 export const aiTabs = (path: string): string =>
-  `<div class="scroll">${[["/ais", "Choose the AIs"], ["/log", "What they did"]].map(([h, l]) => `<a class="pill${h === path ? " on" : ""}" href="${h}">${l}</a>`).join("")}</div>`;
+  `<nav class="scroll" aria-label="In this section">${[["/ais", "Choose the AIs"], ["/ais/keys", "Keys and prices"], ["/log", "What they did"]].map(([h, l]) => `<a class="pill${h === path ? ' on" aria-current="page' : ""}" href="${h}">${l}</a>`).join("")}</nav>`;
 
 function field(j: Job, now: string, keys: string[] | null): string {
   const all = optionsOf(j), typed = now && !all.includes(now) ? now : "";
@@ -118,18 +118,17 @@ function field(j: Job, now: string, keys: string[] | null): string {
   return `<label class="ai"><b>${esc(j.name)}</b><small>${esc(j.does)}</small><select name="${j.id}"><option value="">${esc(usual)}</option>${group("Ready to use", ready)}${group("More (needs a key)", waiting)}${typed ? group("Typed by you", [typed]) : ""}</select>${warn}</label>`;
 }
 
-/** The box for a model the lists don't have, kept out of the way: only services that take any model, per step. */
-function typedField(j: Job): string {
-  const open = Object.entries(PROVIDERS).filter(([n, p]) => p.any_model && p.kinds.includes(j.kind!) && (!j.only || j.only.includes(n))).map(([n, p]) => `${n} (${p.name})`);
-  return open.length ? `<label class="ai sub"><b>${esc(j.name)}</b><small>As service:model, for ${esc(open.join(", "))}</small><input type="text" name="${j.id}.typed" maxlength="140" placeholder="openrouter:vendor/model" value=""></label>` : "";
-}
+/** Services that take any model by its name, for a model the lists don't have. */
+const OPEN = Object.entries(PROVIDERS).filter(([, p]) => p.any_model);
+const takes = (j: Job, service: string): boolean => PROVIDERS[service].kinds.includes(j.kind!) && (!j.only || j.only.includes(service));
 
 const paidOf = (rows: Job[], mine: Map<string, { ai: string }>): number => rows.filter((j) => { const ai = mine.get(j.id)?.ai; return ai && !isFree(ai); }).length;
 
 export async function handleAis(request: Request, env: Env, who: string): Promise<Response | null> {
   const url = new URL(request.url);
+  if (url.pathname === "/ais/keys" && request.method === "GET") return keysPage(env, who);
   if (url.pathname !== "/ais") return null;
-  const person = runnerOf(who), jobs = [...SHOW_JOBS, ...EXPLAINER_JOBS, ...IMPROVE_JOBS];
+  const person = runnerOf(who);
   if (request.method === "POST") {
     let f: FormData;
     try { f = await request.formData(); } catch { return redirect("/ais", "That did not send. Try again."); }
@@ -137,10 +136,19 @@ export async function handleAis(request: Request, env: Env, who: string): Promis
       await env.DB.prepare("DELETE FROM ai_choices WHERE person = ?").bind(person).run();
       return redirect("/ais", "Every step uses the free AIs again.");
     }
+    if (f.has("step")) { // a model that isn't listed: checked here, then saved like any other choice
+      const j = JOBS.find((x) => x.id === f.get("step")), service = String(f.get("service") ?? "");
+      if (!j || !OPEN.some(([n]) => n === service)) return redirect("/ais", "Not saved: pick a step and a service.");
+      if (!takes(j, service)) {
+        const can = OPEN.filter(([n]) => takes(j, n)).map(([, p]) => p.name);
+        return redirect("/ais", `Not saved: ${PROVIDERS[service].name} can't do "${j.name}". ${can.length ? `These can: ${can.join(", ")}.` : "Pick one from its list instead."}`);
+      }
+      f.set(j.id, `${service}:${String(f.get("model") ?? "").trim()}`);
+    }
     const t = now(), sql = [], old = await chosen(env, person);
     for (const j of JOBS) {
-      if (!f.has(j.id) || !jobs.includes(j)) continue;
-      const typed = String(f.get(`${j.id}.typed`) ?? "").trim(), ai = typed || String(f.get(j.id));
+      if (!f.has(j.id)) continue;
+      const ai = String(f.get(j.id));
       if (ai && !allowed(j, ai)) return redirect("/ais", `Not saved: that AI can't do "${j.name}".`);
       if (ai === (old.get(j.id)?.ai ?? "")) continue;
       sql.push(!ai || ai === j.usual ? env.DB.prepare("DELETE FROM ai_choices WHERE person = ? AND job = ?").bind(person, j.id)
@@ -154,19 +162,50 @@ export async function handleAis(request: Request, env: Env, who: string): Promis
   const section = (title: string, rows: Job[], open = false) => {
     const paid = paidOf(rows, mine);
     const note = rows === IMPROVE_JOBS ? "paid, priced per shot on each video's page" : paid ? `${paid} paid ${paid === 1 ? "step" : "steps"}` : "all free";
-    return `<details class="card ais"${open ? " open" : ""}><summary><b>${esc(title)}</b> <small>${note}</small></summary>${rows.map((j) => field(j, mine.get(j.id)?.ai ?? "", services)).join("")}</details>`;
+    return `<details class="card fold ais"${open ? " open" : ""}><summary><b>${esc(title)}</b> <small>${note}</small></summary>${rows.map((j) => field(j, mine.get(j.id)?.ai ?? "", services)).join("")}</details>`;
   };
   const paid = paidOf([...SHOW_JOBS, ...EXPLAINER_JOBS], mine);
   const state = paid ? `<p class="lead">${paid} ${paid === 1 ? "step uses" : "steps use"} a paid AI; everything else is free. The video's log shows what each step cost.</p>` : `<p class="lead">Everything runs on free AIs. Pick a paid one for a step only where you want better quality: the free one takes over again if it fails.</p>`;
   const reset = paid ? `<form method="post" action="/ais"><input type="hidden" name="reset" value="1"><button>Use the free AIs everywhere</button></form>` : "";
-  const known = keys ? `<p class="muted">Keys your last run reported ${esc(when(keys.seen))}, Dhaka time: ${keys.services.filter((s) => s !== "local").map((s) => esc(PROVIDERS[s]?.name ?? s)).join(", ") || "none yet"}.</p>` : `<p class="muted">None of your runs has reported its keys yet, so every AI is shown as ready. Start any video or episode and this fills in.</p>`;
-  const prices = MODELS.filter((m) => !isFree(m.id) && priceOf(m.id)).map((m) => `<li>${esc(m.name)}: ${esc(priceOf(m.id))}</li>`).join("");
-  const typedAll = JOBS.map(typedField).join("");
-  return page("AIs", "/ais", `${aiTabs("/ais")}${state}${reset}${known}
+  const known = keys ? `Keys your last run reported ${esc(when(keys.seen))}, Dhaka time: ${named(keys.services) || "none yet"}.` : "None of your runs has reported its keys yet, so every AI is shown as ready. Start any video or episode and this fills in.";
+  const steps = (title: string, rows: Job[]) => `<optgroup label="${title}">${rows.filter((j) => j.kind && OPEN.some(([n]) => takes(j, n))).map((j) => `<option value="${j.id}">${esc(j.name)}</option>`).join("")}</optgroup>`;
+  return page("AIs", "/ais", `${aiTabs("/ais")}${state}${reset}<p class="muted">${known} <a href="/ais/keys">Add a key</a></p>
     <form method="post" action="/ais">${section("Explainers", EXPLAINER_JOBS, true)}${section("Shows", SHOW_JOBS)}${section("Improve shots", IMPROVE_JOBS)}
-    <details class="card"><summary>Advanced: a model that isn't listed</summary>${typedAll}</details>
     <button class="big">Save</button></form>
-    <details class="card"><summary>Connect a paid AI</summary><ol><li>Make a key on the service's own site (for example ElevenLabs, OpenAI or Higgsfield).</li><li>In the project on GitHub, open Settings, then Secrets and variables, then Actions, and add a new secret.</li><li>Name it after the service's key and your name, for example ELEVENLABS_API_KEY_RAIYAN, and paste the key.</li><li>Start any video or episode. The run reports the new key, and its AIs show as ready here.</li></ol><p>The names: ${Object.values(PROVIDERS).filter((p) => p.key && p.billing !== "free" && p.billing !== "plan").map((p) => `${esc(p.name)}: <code>${esc(p.key)}_YOURNAME</code>`).join(", ")}.</p><p>The free picture, music and search services take your own key the same way: <code>OPENROUTER_API_KEY_YOURNAME</code>, <code>PIXABAY_API_KEY_YOURNAME</code>, <code>OPENVERSE_CLIENT_ID_YOURNAME</code> with <code>OPENVERSE_CLIENT_SECRET_YOURNAME</code>, <code>YOUTUBE_API_KEY_YOURNAME</code>, <code>WIKIMEDIA_CONTACT_YOURNAME</code> and <code>MODAL_TOKEN_ID_YOURNAME</code> with <code>MODAL_TOKEN_SECRET_YOURNAME</code>. Until you add one, that service uses the team's shared key, so its daily limit is shared too.</p></details>
-    <details class="card"><summary>Prices of the paid AIs</summary><ul>${prices}</ul><p class="muted"><small>From each service's own price page${CATALOG.checked ? `, read on ${esc(CATALOG.checked)}` : ""}. Paid AIs charge the account whose key they use, and the log marks estimates.</small></p></details>
+    <details class="card fold"><summary>Advanced: use a model that isn't listed</summary>
+      <p class="muted">For a model you found on a service's own site. Pick the step it should do, then copy the model's name exactly as the service writes it.</p>
+      <form method="post" action="/ais"><div class="cols"><label>Step<select name="step">${steps("Explainers", EXPLAINER_JOBS)}${steps("Shows", SHOW_JOBS)}${steps("Improve shots", IMPROVE_JOBS)}</select></label>
+      <label>Service<select name="service">${OPEN.map(([n, p]) => `<option value="${n}"${n === "openrouter" ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
+      <label>Model name<input type="text" name="model" required maxlength="120" placeholder="vendor/model"></label></div><button>Use this model</button></form></details>
     <p class="muted"><small>Claude on a plan is used only for work its own person asked for. Characters and places in shows are painted by the one free AI that keeps a face the same from picture to picture. The free AIs have daily limits, and their makers may use what they are sent to improve them.${last ? ` Last changed ${esc(when(last))}, Dhaka time.` : ""}</small></p>`, { msg: url.searchParams.get("msg") ?? "" });
+}
+
+const named = (services: string[]): string => services.filter((s) => s !== "local").map((s) => esc(PROVIDERS[s]?.name ?? s)).join(", ");
+const DOES: Record<string, string> = { text: "writing", vision: "looking at pictures", voice: "voices", listen: "listening", image: "pictures", edit: "changing pictures", timing: "captions", music: "music", video: "moving shots" };
+/** The free services outside the catalog; a pair needs both its keys. */
+const FREE: [string, string, string[]][] = [["Pixabay", "photos", ["PIXABAY_API_KEY"]], ["Openverse", "photos", ["OPENVERSE_CLIENT_ID", "OPENVERSE_CLIENT_SECRET"]], ["YouTube", "comments and title research", ["YOUTUBE_API_KEY"]],
+  ["Wikimedia", "photos; a contact address", ["WIKIMEDIA_CONTACT"]], ["Modal", "extra computing", ["MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET"]]];
+const KINDS: [string, string[], string][] = [["Writing and checking", ["text"], "A token is about three quarters of a word. \u201cReads\u201d is what the AI is given, \u201cwrites\u201d is what it answers."], ["Pictures", ["image", "edit"], ""], ["Voices", ["voice"], ""], ["Captions", ["timing"], ""], ["Music", ["music"], ""], ["Moving shots", ["video"], ""]];
+
+/** Which services this person can use, the exact name each key needs, and what the paid ones charge. */
+async function keysPage(env: Env, who: string): Promise<Response> {
+  const person = runnerOf(who), keys = await keysOf(env, person), has = (n: string) => Boolean(keys?.services.includes(n));
+  const end = person ? person.slice(7).toUpperCase().replace(/[^A-Z0-9]/g, "_") : "YOURNAME";
+  const secrets = env.GITHUB_REPO ? `<a href="https://github.com/${esc(env.GITHUB_REPO)}/settings/secrets/actions">the project's secrets page on GitHub</a>` : "the project on GitHub, under Settings, Secrets and variables, Actions";
+  const row = (name: string, does: string, names: string[], on: boolean | null) => `<div class="item"><div class="body"><b>${esc(name)}</b> <small>${esc(does)}</small><br>${names.map((k) => `<code>${esc(k)}_${end}</code>`).join("<br>")}</div>${on === null ? "" : `<span class="chip ${on ? "approved" : ""}">${on ? "Connected" : "Not yet"}</span>`}</div>`;
+  const list = (rows: string[]) => `<div class="list">${rows.join("")}</div>`;
+  const service = ([n, p]: [string, Provider]) => row(p.name, p.kinds.map((k) => DOES[k] ?? k).join(", "), n === "custom" ? [p.key!, "CUSTOM_AI_BASE_URL"] : [p.key!], keys ? has(n) : null);
+  const all = Object.entries(PROVIDERS).filter(([, p]) => p.key), paid = all.filter(([, p]) => p.billing === "key"), free = all.filter(([, p]) => p.billing !== "key");
+  const cell = (id: string): string => { const each = MODELS.find((x) => x.id === id)?.price?.per_image_estimate; if (each !== undefined) return `<td>about $${each}</td><td>a picture</td>`; const m = /^(about )?(\$[\d.]+) (.+)$/.exec(priceOf(id)); return m ? `<td>${m[1] ?? ""}${m[2]}</td><td>${esc(m[3])}</td>` : `<td>${esc(priceOf(id))}</td><td></td>`; };
+  const prices = KINDS.map(([title, kinds, note]) => {
+    const rows = MODELS.filter((m) => !isFree(m.id) && priceOf(m.id) && kinds.includes(m.kinds.find((k) => KINDS.some(([, ks]) => ks.includes(k))) ?? "")), tokens = kinds.includes("text");
+    if (!rows.length) return "";
+    return `<details class="card fold"><summary>${title} <small>${rows.length} ${rows.length === 1 ? "AI" : "AIs"}</small></summary>${note ? `<p class="muted">${note}</p>` : ""}<table><thead><tr><th>AI</th>${tokens ? "<th>Reads a million tokens</th><th>Writes a million tokens</th>" : "<th>Price</th><th>For</th>"}</tr></thead><tbody>${rows.map((m) =>
+      `<tr><td>${esc(m.name)}</td>${tokens && m.price?.in_mtok !== undefined ? `<td>$${m.price.in_mtok}</td><td>$${m.price.out_mtok ?? 0}</td>` : cell(m.id)}</tr>`).join("")}</tbody></table></details>`;
+  }).join("");
+  return page("AIs", "/ais", `${aiTabs("/ais/keys")}<p class="lead">A key lets your videos use a service on your own account. Everything already works on the free ones.</p>
+    <div class="card"><h3>Add a key</h3><ol><li>Make the key on the service's own site.</li><li>Open ${secrets} and add a new secret.</li><li>Copy its name from the list below${person ? "" : ", with your own name in place of YOURNAME"}, and paste the key as its value.</li><li>Start any video or episode. The key then shows as connected here.</li></ol><p class="muted">Keys stay on GitHub. They are never sent to this dashboard.</p></div>
+    <h2>Paid services</h2>${list(paid.map(service))}
+    <h2>Free services</h2><p class="muted">Until you add your own key, the photo, search and OpenRouter ones use the team's shared key, so its daily limit is shared too.</p>${list([...free.map(service), ...FREE.map(([n, d, k]) => row(n, d, k, null))])}
+    <h2>What the paid AIs charge</h2>${prices}<p class="muted"><small>From each service's own price page${CATALOG.checked ? `, read on ${esc(CATALOG.checked)}` : ""}. Paid AIs charge the account whose key they use, and the log marks estimates.</small></p>`);
 }
