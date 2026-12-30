@@ -5,6 +5,7 @@ import { Activity, activityOf, answer, commentText, did, isQuestion, noteStateme
 import { Env, now } from "./db";
 import { logPanel } from "./log";
 import { ART, artOf, engineNote, EngineState, engineWords, EpisodeRow, pcStatus, runCard } from "./episodes";
+import { BAD_LENGTH, lengthField, lengthOf, lengthWords, reviewField, usualLength } from "./length";
 import { quiet } from "./signal";
 import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
 import { askAndStart, nextEpisode, queueEpisode, startIdea } from "./studio";
@@ -17,7 +18,7 @@ const SHOW_STATUS = ["queued", "building", "painting", "ready", "failed"];
 const SLUG = /^[a-z0-9][a-z0-9-]{1,60}$/;
 const MEDIA_MAX = 400_000; // characters of a data: URL (about 300 kB of picture)
 
-export interface ShowRow { auto_days?: string; auto_by?: string; run_by?: string; yt_channel?: string; kind?: string; youtube?: string; slots?: string; settings_dirty?: number; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
+export interface ShowRow { length?: string; review?: number; auto_days?: string; auto_by?: string; run_by?: string; yt_channel?: string; kind?: string; youtube?: string; slots?: string; settings_dirty?: number; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const genreLabel = (g: string) => GENRES.find(([k]) => k === g)?.[1] ?? g;
@@ -84,10 +85,10 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
         .bind(slug, i.title.slice(0, 200), i.pitch.slice(0, 1500), String(i.why ?? "").slice(0, 600), t)),
       env.DB.prepare("UPDATE shows SET ideas_wanted = 0, ideas_at = ? WHERE slug = ?").bind(t, slug),
     ]);
-    const waiting = await env.DB.prepare("SELECT start_first FROM shows WHERE slug = ? AND start_first IS NOT NULL").bind(slug).first<{ start_first: string }>();
+    const waiting = await env.DB.prepare("SELECT start_first, start_with FROM shows WHERE slug = ? AND start_first IS NOT NULL").bind(slug).first<{ start_first: string; start_with: string }>();
     if (waiting) {
-      await env.DB.prepare("UPDATE shows SET start_first = NULL WHERE slug = ?").bind(slug).run();
-      await startIdea(env, slug, waiting.start_first);
+      await env.DB.prepare("UPDATE shows SET start_first = NULL, start_with = '' WHERE slug = ?").bind(slug).run();
+      await startIdea(env, slug, waiting.start_first, "", JSON.parse(waiting.start_with || "{}"));
     }
     return json({ ok: true });
   }
@@ -125,10 +126,10 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
 async function startDue(env: Env, runner: string): Promise<void> {
   const { date, day } = dhaka();
   const due = await env.DB.prepare(`SELECT slug FROM shows s WHERE instr(auto_days, ?1) AND auto_by = ?2 AND auto_last <> ?3 AND status = 'ready'
-    AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.series = s.slug AND e.status IN ('queued','running','waiting'))`).bind(day, runner, date).all<{ slug: string }>();
+    AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.series = s.slug AND e.status IN ('queued','running','waiting','script_ready'))`).bind(day, runner, date).all<{ slug: string }>();
   for (const { slug } of due.results) {
     if (!(await env.DB.prepare("UPDATE shows SET auto_last = ?1 WHERE slug = ?2 AND auto_last <> ?1").bind(date, slug).run()).meta.changes) continue;
-    if (!(await startIdea(env, slug, runner, "", "Started by itself: today is one of this show's days."))) await askAndStart(env, slug, runner);
+    if (!(await startIdea(env, slug, runner, "", { said: "Started by itself: today is one of this show's days." }))) await askAndStart(env, slug, runner);
   }
 }
 
@@ -233,7 +234,7 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const ideaCards = (ideas.results as any[]).map((i) => `<div class="card"><h3>${esc(i.title)}</h3><p>${esc(i.pitch)}</p>${i.why ? `<small>${esc(i.why)}</small>` : ""}
     <div class="row">${form(`${base}/ideas/${i.id}/start`, "Start this episode", "main")}${form(`${base}/ideas/${i.id}/dismiss`, "Not this one", "quiet")}</div></div>`).join("");
   const thinking = s.ideas_wanted ? `<p class="msg">New ideas are on their way, based on the story so far and your comments. They come with the cloud's next run.</p>` : "";
-  const make = ready ? `<h2 id="make">Next episode</h2><p class="muted">${esc(autoWords(s))} <a href="${base}/settings#episodes">Change</a></p>${nextEpisode(s.slug)}
+  const make = ready ? `<h2 id="make">Next episode</h2><p class="muted">${esc(autoWords(s))} <a href="${base}/settings#episodes">Change</a></p>${nextEpisode(s)}
     ${thinking}${ideaCards ? `<h3 style="margin:22px 0 10px">Or pick an idea</h3><div class="grid">${ideaCards}</div>` : ""}${s.ideas_wanted ? "" : form(`${base}/ideas`, ideaCards ? "Suggest different ideas" : "Suggest ideas")}`
     : live("where", panel(showWhere(s, pc), reached(said, s.created_at, showStop), s.status === "failed" ? "" : theirs ? `<p>${esc(theirs)} <a href="/team">Team</a></p>` : `<p><span class="live ${engineWords(pc).dot}"></span>${esc(engineWords(pc).text)}</p>${pc.button && !pc.online ? `<div class="row">${form("/engine/start", "Start the cloud now")}</div>` : ""}`));
   const conversation = !ready || said.length ? talk(said, `${base}/comment`, { hint: "Notes stay with the show for everyone who signs in. Before the writers start, they are added to its story too." }) : "";
@@ -343,8 +344,9 @@ async function settingsPage(env: Env, slug: string, msg: string): Promise<Respon
     <label>Language<select name="language"><option value="bangla"${s.language === "bangla" ? " selected" : ""}>Bangla</option><option value="english"${s.language === "english" ? " selected" : ""}>English</option></select></label>` : ""}
     <label>YouTube channel <small>its name or @handle, for your own reference</small><input type="text" name="youtube" maxlength="100" value="${esc(s.youtube ?? "")}" placeholder="@yourchannel"></label>
     ${series ? `<h2 id="episodes">New episodes</h2><label style="margin-top:0">Who starts them?${sel("episodes", [["manual", "Manual: only when I start one"], ["auto", "Automatic: on the days I pick"]], s.auto_days ? "auto" : "manual")}</label>
-    <div class="ifauto"><p class="muted">On these days the AI takes the show's next idea and makes it, on your own keys and Claude plan. If one is still being made, it waits. You still watch and approve every video before it is posted.</p>
+    <div class="ifauto"><p class="muted">On these days the AI takes the show's next idea and makes it, on your own keys and Claude plan. If one is still being made, or its script waits for you to read it, no new one starts. You still watch and approve every video before it is posted.</p>
     <div class="ticks">${DAY_NAMES.map((d, i) => `<label><input type="checkbox" name="ep${i + 1}" value="1"${(s.auto_days ?? "").includes(String(i + 1)) ? " checked" : ""}>${d}</label>`).join("")}</div></div>
+    ${lengthField(s.length ?? "", `Automatic: ${lengthWords(usualLength(s.slug))}`)}${reviewField(s.review ? "1" : "0")}<p class="muted">These are for every new episode. You can choose differently when you start one yourself.</p>
     <h2>Posting times (Dhaka)</h2><p class="muted">Approved videos fill these slots in order. Choose (none) to remove one.</p>${rows}` : `<p class="muted">Explainers are uploaded by hand, so they have no posting times.</p>`}
     <button class="big">Save</button></form>`, { msg, back: [`/projects/${s.slug}`, s.name] });
 }
@@ -357,6 +359,8 @@ async function saveSettings(request: Request, env: Env, slug: string, who: strin
   const get = (k: string, n: number) => String(f.get(k) ?? "").trim().slice(0, n);
   const days = get("episodes", 10) === "auto" ? DAY_NAMES.map((_, i) => String(i + 1)).filter((d) => f.has(`ep${d}`)).join(",") : "";
   if (get("episodes", 10) === "auto" && !days) return redirect(`/projects/${slug}/settings`, "Not saved: automatic episodes need at least one day.");
+  const length = f.has("length") ? lengthOf(f) : s.length ?? "";
+  if (length === null) return redirect(`/projects/${slug}/settings`, `Not saved. ${BAD_LENGTH}`);
   const name = get("name", 80) || s.name;
   const series = (s.kind ?? "series") === "series";
   const look = series ? get("look", 300) || s.look : s.look;
@@ -366,8 +370,8 @@ async function saveSettings(request: Request, env: Env, slug: string, who: strin
   const half = Array.from({ length: SLOT_ROWS }, (_, i) => i).filter((i) => !!get(`days${i}`, 10) !== !!get(`time${i}`, 5)).map((i) => i + 1);
   const note = half.length ? ` Posting row ${half.join(" and ")} was left out: it needs both a day and a time.` : "";
   const dirty = series && (name !== s.name || look !== s.look || language !== s.language) ? 1 : (s.settings_dirty ?? 0);
-  await env.DB.prepare("UPDATE shows SET name = ?, look = ?, language = ?, youtube = ?, slots = ?, settings_dirty = ?, updated_at = ? WHERE slug = ?")
-    .bind(name, look, language, get("youtube", 100), kept, dirty, now(), slug).run();
+  await env.DB.prepare("UPDATE shows SET name = ?, look = ?, language = ?, youtube = ?, slots = ?, settings_dirty = ?, length = ?, review = ?, updated_at = ? WHERE slug = ?")
+    .bind(name, look, language, get("youtube", 100), kept, dirty, length, f.has("review") ? Number(get("review", 1) === "1") : s.review ?? 0, now(), slug).run();
   if (f.has("episodes") && days !== (s.auto_days ?? "")) {
     // on the keys of whoever turned it on; switching it off also drops an episode that was only waiting for an idea
     await env.DB.prepare("UPDATE shows SET auto_days = ?1, auto_by = CASE WHEN auto_days = '' THEN ?2 ELSE auto_by END, start_first = CASE WHEN ?1 = '' THEN NULL ELSE start_first END WHERE slug = ?3").bind(days, runnerOf(who), slug).run();

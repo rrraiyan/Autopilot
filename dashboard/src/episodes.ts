@@ -4,9 +4,11 @@
 import { Activity, activityOf, answer, commentText, did, EPISODE_STEPS, isQuestion, lasted, noteStatement, panel, reached, roadCard, talk, Where } from "./activity";
 import { Env, now } from "./db";
 import { saveKeys } from "./ais";
+import { lengthWords } from "./length";
 import { dollars, logPanel } from "./log";
 import { ON_YOUTUBE, schedule, slotNote, unschedule, when } from "./posts";
 import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
+import { approvedWaiting, editable, fromEngine, saveScript, scriptOf, scriptPage, writeAgain } from "./script";
 import { shortsHtml } from "./shorts";
 import { LATE, quiet, Signals, signals } from "./signal";
 import { startShowsEngine } from "./github";
@@ -15,12 +17,12 @@ import { by as nameOf, cameFrom, count, esc, form, live, notFound, page as frame
 import { plain } from "./words";
 
 export const STAGES = ["script", "logic", "voices", "render", "done"];
-export const STATUSES = ["queued", "running", "waiting", "stopped", "failed", "awaiting_approval", "approved", "rejected"];
+export const STATUSES = ["queued", "running", "waiting", "script_ready", "stopped", "failed", "awaiting_approval", "approved", "rejected"];
 const LOG_KEEP = 20_000; // characters of log kept per episode
 const ID = /^[A-Za-z0-9._-]{1,80}$/;
 
 export interface EpisodeRow {
-  research?: number; facts?: string;
+  research?: number; facts?: string; length?: string; review?: number; script?: string; script_ok?: number;
   id: string; brief?: string; created_by?: string; run_by?: string; series: string; title: string; episode_file: string; stage: string; status: string; detail: string;
   log: string; logic_report: string; video_url: string; video_key?: string; rerun: number; resume?: number; art?: string; show_name?: string; shorts_waiting?: number; post_title?: string; post_description?: string; post_tags?: string; note: string; created_at: string; updated_at: string;
 }
@@ -43,8 +45,8 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   }
   if (!ID.test(id)) return json({ error: "bad episode id" }, 400);
   if (request.method === "GET") {
-    const row = await env.DB.prepare("SELECT id, series, episode_file, stage, status, rerun, resume, brief, research, run_by, updated_at FROM episodes WHERE id = ?").bind(id).first();
-    return row ? json(forRunner([row], me.runner)[0]) : json({ error: "not found" }, 404);
+    const row = await env.DB.prepare("SELECT id, series, episode_file, stage, status, rerun, resume, brief, research, length, review, script_ok, script, run_by, updated_at FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>();
+    return row ? json(forRunner([{ ...row, script: scriptOf(row) }], me.runner)[0]) : json({ error: "not found" }, 404);
   }
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   let body: any;
@@ -63,6 +65,9 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   if (body.video_key !== undefined && !(typeof body.video_key === "string" && body.video_key.startsWith(folder) && /^[\w-][\w.-]*\.(mp4|webm)$/.test(body.video_key.slice(folder.length)))) {
     return json({ error: `video_key must be ${folder}<file>.mp4` }, 400);
   }
+
+  const script = body.script === undefined ? "" : fromEngine(body.script);
+  if (script === null) return json({ error: "bad script" }, 400);
 
   const t = now();
   const old = await env.DB.prepare("SELECT * FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>();
@@ -99,6 +104,8 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
     row.video_url, row.rerun, row.note, row.created_at, row.updated_at).run();
   if (!old || old.stage !== row.stage || old.status !== row.status) await noteStatement(env, `e:${id}`, "step", said(row), { author: cloudFor(me.runner), stage: row.stage, status: row.status, at: t }).run();
   if (!old && me.runner) await env.DB.prepare("UPDATE episodes SET run_by = ? WHERE id = ?").bind(me.runner, id).run();
+  // a script that came in has to be read again; when the writers start from nothing, the old one is gone
+  if (script || (body.stage === "script" && body.status === "running")) await env.DB.prepare("UPDATE episodes SET script = ?, script_ok = 0 WHERE id = ?").bind(script, id).run();
   if (body.video_key) await env.DB.prepare("UPDATE episodes SET video_key = ? WHERE id = ?").bind(body.video_key, id).run();
   if (Array.isArray(body.facts)) await env.DB.prepare("UPDATE episodes SET facts = ? WHERE id = ?").bind(JSON.stringify(body.facts.slice(0, 12).map((f: any) => ({ fact: String(f?.fact ?? "").slice(0, 500), source: String(f?.source ?? "").slice(0, 600) }))), id).run();
   if (body.resume_taken === true) await env.DB.prepare("UPDATE episodes SET resume = 0 WHERE id = ?").bind(id).run();
@@ -202,12 +209,12 @@ export const artOf = (series: string, art = "", episode = ""): string =>
   !art ? "" : art.startsWith("s/") ? `/episodes/${encodeURIComponent(episode)}/shorts/${art.slice(2)}/cover` : `/projects/${encodeURIComponent(series)}/art/${art}`;
 
 export const STATUS_WORDS: Record<string, string> = {
-  queued: "In line", running: "Being made", waiting: "Paused, carries on by itself", stopped: "Stopped, needs you", failed: "Failed",
+  queued: "In line", running: "Being made", waiting: "Paused, carries on by itself", script_ready: "Script ready to read", stopped: "Stopped, needs you", failed: "Failed",
   awaiting_approval: "Ready for your approval", approved: "Approved", rejected: "Rejected",
 };
 
 /** Parked between two turns of the engine, so nothing is being made at this moment. */
-const parked = (e: EpisodeRow): boolean => e.status === "queued" || (e.status === "waiting" && /^(Waiting for a free daily|This cloud session)/.test(e.detail));
+const parked = (e: EpisodeRow): boolean => e.status === "queued" || (e.status === "waiting" && /^(Waiting for a free daily|This cloud session|You approved the script)/.test(e.detail));
 
 /** The buttons a run needs right now: approve a finished one, continue or start over a stopped one. */
 export function runActions(e: EpisodeRow, onPage = false): string {
@@ -218,8 +225,13 @@ export function runActions(e: EpisodeRow, onPage = false): string {
     b.push(form(`${base}/approve`, "Approve", onPage ? "go" : ""));
     if (onPage) b.push(form(`${base}/reject`, "Reject", "no"));
   }
+  if (e.status === "script_ready") {
+    b.push(`<a class="btn main" href="${base}/script">Read the script</a>`);
+    if (!onPage) b.push(form(`${base}/reject`, "Drop it", "quiet"));
+  }
   if (["stopped", "failed"].includes(e.status)) {
-    b.push(e.resume ? `<span class="chip running">Continue asked</span>` : form(`${base}/continue`, "Continue", "main"));
+    if (!e.resume && editable(e)) b.push(`<a class="btn main" href="${base}/script">Change the script</a>`);
+    b.push(e.resume ? `<span class="chip running">Continue asked</span>` : form(`${base}/continue`, "Continue", editable(e) ? "" : "main"));
     if (!onPage) b.push(form(`${base}/reject`, "Drop it", "quiet"));
   }
   return b.length ? `<div class="row">${b.join("")}</div>` : "";
@@ -230,6 +242,7 @@ function otherActions(e: EpisodeRow): string {
   const base = `/episodes/${encodeURIComponent(e.id)}`;
   if (parked(e)) return `<div class="row">${form(`${base}/cancel`, "Cancel this episode", "no")}</div>`;
   if (["queued", "running", "waiting"].includes(e.status)) return "";
+  if (e.status === "script_ready") return `<div class="row">${form(`${base}/reject`, "Drop this episode", "no")}</div>`;
   if (e.rerun) return `<p><span class="chip running">Start over asked</span></p>`;
   return `<details><summary>Make it again from the start</summary><p class="muted">The same story is voiced and drawn again as a new version. This one stays here.</p>${form(`${base}/rerun`, "Start over")}</details>`;
 }
@@ -244,6 +257,7 @@ function said(e: EpisodeRow): string {
   if (e.status === "waiting") return `Paused. ${reason(e)}`;
   if (e.status === "stopped") return `Stopped. ${reason(e)}`;
   if (e.status === "failed") return `Something went wrong. ${reason(e)}`;
+  if (e.status === "script_ready") return reason(e) || "The script is ready for you to read.";
   if (e.status === "awaiting_approval") return "It's ready to watch.";
   return e.status === "queued" ? "In line." : `${STATUS_WORDS[e.status] ?? e.status}.`;
 }
@@ -258,7 +272,7 @@ export function whereIs(e: EpisodeRow, pc?: EngineState): Where | null {
   const at = 1 + Math.max(0, STAGES.indexOf(e.stage)), m = /scene (\d+) of (\d+)/i.exec(e.detail), part = m ? (Number(m[1]) - 1) / Math.max(1, Number(m[2])) : 0;
   const words = reason(e), dull = !words || /^(Starting\.|Picked up by)/.test(words);
   if (silent) return { steps, at, part, mood: "stop", now: silent.text };
-  return { steps, at, part, mood: e.status === "running" ? (!e.run_by && pc && !pc.online ? "wait" : "go") : e.status === "waiting" ? "wait" : "stop", now: e.status === "running" && dull ? DOING[e.stage] ?? "Being made." : words };
+  return { steps, at, part, mood: e.status === "running" ? (!e.run_by && pc && !pc.online ? "wait" : "go") : ["waiting", "script_ready"].includes(e.status) ? "wait" : "stop", now: e.status === "running" && dull ? DOING[e.stage] ?? "Being made." : words };
 }
 
 /** How things stand, as an answer to a comment. `since`: when this step began. */
@@ -267,6 +281,7 @@ async function standing(env: Env, e: EpisodeRow, pc: EngineState, since = ""): P
   if (e.status === "queued") return `It's in line and hasn't been started. ${await runnerWords(env, e.run_by ?? "") ?? engineWords(pc).text}`;
   if (e.status === "running" && w) return `It's on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now}${long} I can't say exactly when it will be ready.`;
   if (e.status === "waiting" && w) return `It's paused on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now}`;
+  if (e.status === "script_ready") return "The script is written and waits for you. Read it, change what you like, and approve it. Nothing is voiced before that.";
   if (["stopped", "failed"].includes(e.status)) return e.resume ? "It had stopped. Continue is asked, so the cloud takes it up again at its next run." : `It has stopped and needs you. ${reason(e)} Continue carries on from where it stopped.`;
   if (e.status === "awaiting_approval") return "It's ready. Watch it at the top of this page, then approve or reject it.";
   if (e.status === "approved") {
@@ -307,6 +322,11 @@ export async function handleEpisodePages(request: Request, env: Env, who = ""): 
   const msg = url.searchParams.get("msg") ?? "";
   if (request.method === "GET" && path === "/episodes") return list(env, msg);
   let m: RegExpExecArray | null;
+  if ((m = /^\/episodes\/([^/]+)\/script(\/again)?$/.exec(path))) {
+    const id = decodeURIComponent(m[1]);
+    if (request.method === "GET" && !m[2]) return scriptPage(env, id, msg);
+    if (request.method === "POST") return m[2] ? writeAgain(request, env, id, who) : saveScript(request, env, id, who);
+  }
   if (request.method === "GET" && (m = /^\/episodes\/([^/]+)$/.exec(path))) return page(env, decodeURIComponent(m[1]), msg);
   if (request.method === "POST" && (m = /^\/episodes\/([^/]+)\/(approve|reject|rerun|continue|cancel|note|comment|texts)$/.exec(path))) {
     return act(request, env, decodeURIComponent(m[1]), m[2], who);
@@ -358,6 +378,7 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
     <h2>About this episode</h2>
     ${e.brief ? `<div class="card"><small>The idea${e.created_by ? `, from ${esc(e.created_by)}` : ""}</small>${live("idea", `<p class="pre">${esc(e.brief)}</p>`)}</div>` : ""}
     ${live("facts", factsCard(e))}
+    ${live("script", `${e.length ? `<p>Length asked for: ${esc(lengthWords(e.length))}</p>` : ""}${e.script ? `<p><a href="${base}/script">${approvedWaiting(e) ? "Read or change the script" : "Read the script"}</a></p>` : ""}`)}
     ${postTexts(e, base)}
     ${e.logic_report ? `<details><summary>Story check</summary><pre>${esc(e.logic_report)}</pre></details>` : ""}
     <details><summary>Technical log</summary>${live("log", `<pre>${esc(e.log.split("\n").slice(-80).join("\n")) || "(empty)"}</pre>`)}</details>
@@ -435,7 +456,8 @@ async function act(request: Request, env: Env, id: string, action: string, who =
   }
   if (action === "continue") {
     if (!["stopped", "failed"].includes(e.status)) return redirect(base, "It is not stopped, so there is nothing to continue.");
-    await env.DB.batch([env.DB.prepare("UPDATE episodes SET resume = 1, run_by = ?, updated_at = ? WHERE id = ?").bind(runnerOf(who), t, id), record("edit", "continue"), tell("Asked it to continue.")]);
+    const mine = editable(e) && scriptOf(e)?.edited && !e.script_ok ? 1 : 0; // lines they saved go into the script
+    await env.DB.batch([env.DB.prepare("UPDATE episodes SET resume = 1, script_ok = MAX(script_ok, ?), run_by = ?, updated_at = ? WHERE id = ?").bind(mine, runnerOf(who), t, id), record("edit", "continue"), tell("Asked it to continue.")]);
     return redirect(cameFrom(request, base), `Continue asked. ${await engineNote(env, who)}`);
   }
   // rerun (Start over)
@@ -448,6 +470,6 @@ export async function engineNote(env: Env, who = ""): Promise<string> {
   const theirs = await runnerWords(env, runnerOf(who)), pc = await pcStatus(env);
   // a cloud run may be about to end, so it is asked again; only one copy per person runs at a time and nothing is done twice
   if (!theirs && pc.online && !pc.cloud) return "It starts within a minute.";
-  const started = (await startShowsEngine(env))?.message ?? "The cloud picks it up at its next check, usually within a few hours.";
+  const started = (await startShowsEngine(env))?.message ?? "The cloud picks it up at its next check, which can take 4 to 13 hours.";
   return theirs ? `${started} ${theirs}` : started;
 }

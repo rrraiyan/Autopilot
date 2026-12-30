@@ -7,6 +7,7 @@ import { makeNow, startShowsEngine } from "./github";
 import { attention, JOBS, nextTopic, sel, startTopic, VIDEO_WORDS, whereTopic } from "./pages";
 import { comingPosts, when } from "./posts";
 import { runnerOf } from "./runners";
+import { BAD_LENGTH, lengthField, lengthOf, lengthWords, reviewField, usualLength } from "./length";
 import { showWhere } from "./shows";
 import { ASKED, quiet, quietExplainer } from "./signal";
 import { subjects } from "./subjects";
@@ -28,17 +29,21 @@ export async function handleStudio(request: Request, env: Env, who: string): Pro
   return null;
 }
 
+/** What can be chosen for one episode; what is left out is as the show's settings say. */
+export interface Choices { length?: string; review?: boolean }
+
 /** A new episode of a show, queued for the writers' room. `research`: its topic is looked up on the web first. Returns its id. */
-export async function queueEpisode(env: Env, show: string, brief: string, who: string, o: { research?: boolean; said?: string } = {}): Promise<string> {
+export async function queueEpisode(env: Env, show: string, brief: string, who: string, o: Choices & { research?: boolean; said?: string } = {}): Promise<string> {
   const author = by(who);
   const d = new Date();
   const stamp = d.toISOString().slice(2, 19).replace(/[-:T]/g, "").replace(/^(\d{6})(\d{6})$/, "$1-$2");
   const id = `s${stamp}-${crypto.getRandomValues(new Uint8Array(2)).reduce((a, b) => a + b.toString(16).padStart(2, "0"), "")}`;
   const t = now();
   await env.DB.batch([
-    env.DB.prepare(`INSERT INTO episodes (id, series, title, stage, status, detail, brief, created_by, run_by, research, created_at, updated_at)
-       VALUES (?, ?, ?, 'script', 'queued', 'Waiting for the writers'' room.', ?, ?, ?, ?, ?, ?)`)
-      .bind(id, show, brief.split("\n")[0].slice(0, 80), brief, author, runnerOf(who), o.research ? 1 : 0, t, t),
+    env.DB.prepare(`INSERT INTO episodes (id, series, title, stage, status, detail, brief, created_by, run_by, research, length, review, created_at, updated_at)
+       VALUES (?, ?, ?, 'script', 'queued', 'Waiting for the writers'' room.', ?, ?, ?, ?,
+         COALESCE(?, (SELECT length FROM shows WHERE slug = ?), ''), COALESCE(?, (SELECT review FROM shows WHERE slug = ?), 0), ?, ?)`)
+      .bind(id, show, brief.split("\n")[0].slice(0, 80), brief, author, runnerOf(who), o.research ? 1 : 0, o.length ?? null, show, o.review === undefined ? null : Number(o.review), show, t, t),
     env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, 'note', '', 'queued', ?, ?)")
       .bind(id, `started by ${author}`, t),
     did(env, `e:${id}`, who, o.said ?? "Episode started. It's in line for the cloud.", { stage: "script", status: "queued", at: t }),
@@ -47,30 +52,31 @@ export async function queueEpisode(env: Env, show: string, brief: string, who: s
 }
 
 /** The oldest idea waiting for a show, started as an episode; null when there is none. */
-export async function startIdea(env: Env, show: string, who: string, extra = "", said?: string): Promise<string | null> {
+export async function startIdea(env: Env, show: string, who: string, extra = "", o: Choices & { said?: string } = {}): Promise<string | null> {
   const i = await env.DB.prepare("SELECT id, title, pitch FROM show_ideas WHERE show = ? AND status = 'new' ORDER BY id LIMIT 1").bind(show).first<{ id: number; title: string; pitch: string }>();
   if (!i) return null;
   // taken first, so two runs asking at once can't both start it
   if (!(await env.DB.prepare("UPDATE show_ideas SET status = 'used' WHERE id = ? AND status = 'new'").bind(i.id).run()).meta.changes) return null;
-  return queueEpisode(env, show, `${i.title}\n${i.pitch}${extra}`, who, { said });
+  return queueEpisode(env, show, `${i.title}\n${i.pitch}${extra}`, who, o);
 }
 
-/** Asks the AI for ideas for a show, the first of which becomes an episode. False when the show isn't known here. */
-export const askAndStart = async (env: Env, show: string, who: string): Promise<boolean> =>
-  Boolean((await env.DB.prepare("UPDATE shows SET ideas_wanted = 1, ideas_by = ?1, start_first = ?1 WHERE slug = ?2").bind(runnerOf(who), show).run()).meta.changes);
+/** Asks the AI for ideas for a show, the first of which becomes an episode with these choices. False when the show isn't known here. */
+export const askAndStart = async (env: Env, show: string, who: string, o: Choices = {}): Promise<boolean> =>
+  Boolean((await env.DB.prepare("UPDATE shows SET ideas_wanted = 1, ideas_by = ?1, start_first = ?1, start_with = ?3 WHERE slug = ?2").bind(runnerOf(who), show, JSON.stringify(o)).run()).meta.changes);
 
 // ---------- Create ----------
 
 const HOW: [string, string][] = [["auto", "Automatic: the AI picks"], ["custom", "Custom: I decide"]];
 const howField = (how: string, label: string) => `<label>${label}${sel("how", HOW, how === "custom" ? "custom" : "auto")}</label>`;
-const STORY_FIELDS = `<label class="tick"><input type="checkbox" name="research" value="1" checked>Look it up on the web first</label>
+const storyFields = (length: string, review: string) => `<label class="tick"><input type="checkbox" name="research" value="1" checked>Look it up on the web first</label>
     <p class="muted">For something real, like a trending topic: the AI reads what is going on and writes the episode from it, in your show's own characters.</p>
     <label>Who is in it? <small>empty: the AI picks</small><input type="text" name="cast" maxlength="200" placeholder="Abbu and Rafi"></label>
-    <label>Mood or style <small>empty: as the show usually is</small><input type="text" name="mood" maxlength="200" placeholder="Warmer than usual, with a twist at the end"></label>`;
+    <label>Mood or style <small>empty: as the show usually is</small><input type="text" name="mood" maxlength="200" placeholder="Warmer than usual, with a twist at the end"></label>
+    ${lengthField("", length)}${reviewField("", review)}`;
 /** The next episode of one show, on the show's own page. */
-export const nextEpisode = (show: string): string => `<form method="post" action="/new" class="card"><input type="hidden" name="kind" value="story"><input type="hidden" name="show" value="${esc(show)}">
+export const nextEpisode = (s: { slug: string; length?: string; review?: number }): string => `<form method="post" action="/new" class="card"><input type="hidden" name="kind" value="story"><input type="hidden" name="show" value="${esc(s.slug)}">
     ${howField("auto", "What should it be about?").replace("<label>", '<label style="margin-top:0">')}<p class="muted ifauto">The AI takes the first idea below, or thinks of a new one.</p>
-    <div class="ifcustom"><label>Your idea or topic <small>empty: the AI picks</small><textarea name="brief" rows="3" maxlength="2000" placeholder="A trending topic, or what happens in this one"></textarea></label>${STORY_FIELDS}</div><button class="big">Start episode</button></form>`;
+    <div class="ifcustom"><label>Your idea or topic <small>empty: the AI picks</small><textarea name="brief" rows="3" maxlength="2000" placeholder="A trending topic, or what happens in this one"></textarea></label>${storyFields(`As usual: ${lengthWords(s.length || usualLength(s.slug))}`, `As usual: ${s.review ? "yes" : "no"}`)}</div><button class="big">Start episode</button></form>`;
 
 const explainersOf = (env: Env) => env.DB.prepare(`SELECT t.id, t.title, t.status, v.id AS video, v.updated_at, CASE WHEN json_valid(v.metadata) THEN json_extract(v.metadata, '$.progress') END AS progress, ${ASKED} AS asked FROM topics t LEFT JOIN videos v ON v.id = (SELECT MAX(id) FROM videos WHERE topic_id = t.id AND status = 'making') WHERE t.status = 'making' OR (t.status = 'approved' AND t.priority > 0) ORDER BY t.status = 'making' DESC, t.priority DESC LIMIT 6`);
 const ideasOf = (env: Env) => env.DB.prepare("SELECT i.id, i.show, i.title, i.pitch, s.name FROM show_ideas i JOIN shows s ON s.slug = i.show WHERE i.status = 'new' AND s.status = 'ready' ORDER BY i.id DESC LIMIT 6");
@@ -97,7 +103,7 @@ async function newPage(env: Env, msg: string, kind: string, show: string, how: s
     <div class="ifcustom"><p class="muted">Fill in what you care about. The AI decides whatever you leave empty.</p>
     <label><span class="foryarn">Your idea or topic</span><span class="forfact">What should it explain? <small>Topic on the first line, any notes or links below.</small></span>
     <textarea name="brief" rows="4" maxlength="2000" placeholder="A trending topic, or a sentence or two"></textarea></label>
-    <div class="foryarn">${STORY_FIELDS}</div>
+    <div class="foryarn">${storyFields("As the show usually is", "As the show's settings say")}</div>
     <div class="forfact"><label>Subject${sel("subject", [["", `The usual one: ${name((await getSettings(env)).active_profile)}`], ...options], "")}</label><p><a href="/subjects">Add your own subject</a></p>
     <label>Who it's for <small>empty: as the subject says</small><input type="text" name="audience" maxlength="200" placeholder="Children, beginners, football fans"></label>
     <label>Style <small>empty: as the subject says</small><input type="text" name="style" maxlength="200" placeholder="Calm and serious"></label></div></div>
@@ -123,10 +129,13 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
     const known = show === "bangla-comedy" || (await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ? AND status = 'ready' AND kind = 'series'").bind(show).first());
     if (!known) return redirect("/new", "That show is not ready yet.");
     const more = extra(["cast", "Who is in it"], ["mood", "Mood or style"]), tail = more && `\n\n${more}`;
-    const id = brief ? await queueEpisode(env, show, brief + tail, who, { research: get("research") === "1" }) : await startIdea(env, show, who, tail);
+    const length = how === "custom" ? lengthOf(f) : "", asked = how === "custom" ? get("review") : "";
+    if (length === null) return redirect(`/new?show=${encodeURIComponent(show)}&how=custom`, BAD_LENGTH);
+    const choices: Choices = { ...(length ? { length } : {}), ...(asked ? { review: asked === "1" } : {}) };
+    const id = brief ? await queueEpisode(env, show, brief + tail, who, { ...choices, research: get("research") === "1" }) : await startIdea(env, show, who, tail, choices);
     if (id) return redirect(`/episodes/${id}`, `Episode added. ${await engineNote(env, who)}`);
     if (tail) return redirect(`/new?show=${encodeURIComponent(show)}&how=custom`, "There is no idea waiting for this show, so write one too, or choose Automatic.");
-    if (!(await askAndStart(env, show, who))) return redirect(`/new?show=${encodeURIComponent(show)}&how=custom`, "There is no idea waiting for this show yet. Write one here.");
+    if (!(await askAndStart(env, show, who, choices))) return redirect(`/new?show=${encodeURIComponent(show)}&how=custom`, "There is no idea waiting for this show yet. Write one here.");
     await did(env, `s:${show}`, who, "Asked for an episode. The AI thinks of ideas first.").run();
     return redirect(`/projects/${show}`, `The AI is thinking of ideas, and the first one becomes the episode. ${await engineNote(env, who)}`);
   }
@@ -163,7 +172,7 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
 async function home(env: Env, msg: string): Promise<Response> {
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
   const [mine, running, making, ideas, building, tally] = await env.DB.batch([
-    env.DB.prepare(`SELECT e.*, ${ART("e.series", "e.id")} AS art, (SELECT name FROM shows w WHERE w.slug = e.series) AS show_name, (SELECT COUNT(*) FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval') AS shorts_waiting FROM episodes e WHERE status IN ('awaiting_approval','stopped','failed') OR (status IN ('approved','rejected') AND EXISTS (SELECT 1 FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval')) ORDER BY CASE status WHEN 'awaiting_approval' THEN 0 ELSE 1 END, updated_at DESC`),
+    env.DB.prepare(`SELECT e.*, ${ART("e.series", "e.id")} AS art, (SELECT name FROM shows w WHERE w.slug = e.series) AS show_name, (SELECT COUNT(*) FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval') AS shorts_waiting FROM episodes e WHERE status IN ('awaiting_approval','script_ready','stopped','failed') OR (status IN ('approved','rejected') AND EXISTS (SELECT 1 FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval')) ORDER BY CASE status WHEN 'awaiting_approval' THEN 0 ELSE 1 END, updated_at DESC`),
     env.DB.prepare(`SELECT e.*, ${ART("e.series", "e.id")} AS art, (SELECT name FROM shows w WHERE w.slug = e.series) AS show_name FROM episodes e WHERE status IN ('queued','running','waiting') ORDER BY updated_at DESC`),
     explainersOf(env),
     ideasOf(env),
@@ -174,7 +183,8 @@ async function home(env: Env, msg: string): Promise<Response> {
   const [pc, explainers, posts] = await Promise.all([pcStatus(env), attention(env), comingPosts(env)]);
   const isStuck = (e: EpisodeRow) => ["stopped", "failed"].includes(e.status);
   const waiting = mine.results as unknown as EpisodeRow[];
-  const review = waiting.filter((e) => !isStuck(e)), stuck = waiting.filter(isStuck);
+  const isScript = (e: EpisodeRow) => e.status === "script_ready", scripts = waiting.filter(isScript);
+  const review = waiting.filter((e) => !isStuck(e) && !isScript(e)), stuck = waiting.filter(isStuck);
   // what has gone quiet moves from "Being made" to "Needs a hand"
   const chip = (cls: string, words: string) => `<p style="margin:6px 0"><span class="chip ${cls}">${words}</span></p>`;
   const cards = [
@@ -192,16 +202,16 @@ async function home(env: Env, msg: string): Promise<Response> {
   const nReview = review.length + explainers.toReview, nMaking = moving.filter((c) => !c.failed).length;
   const { planned, posted } = tally.results[0] as { planned: number; posted: number };
 
-  const title = nReview ? `${count(nReview, "video")} ready to watch` : nMaking ? `${count(nMaking, "thing")} in the making` : "What shall we make next?";
+  const title = nReview ? `${count(nReview, "video")} ready to watch` : scripts.length ? `${count(scripts.length, "script")} to read` : nMaking ? `${count(nMaking, "thing")} in the making` : "What shall we make next?";
   const s = engineWords(pc);
-  const cta = nReview ? `<a class="btn" href="#review">Review ${nReview === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : `<a class="btn" href="/new">Create a video</a>`;
+  const cta = nReview ? `<a class="btn" href="#review">Review ${nReview === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : scripts.length ? `<a class="btn" href="${scripts.length === 1 ? `/episodes/${encodeURIComponent(scripts[0].id)}/script` : "#scripts"}">Read ${scripts.length === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : `<a class="btn" href="/new">Create a video</a>`;
   const hero = `<section class="hero"><h1>${title}</h1><p><span class="live ${s.dot}"></span>${esc(s.text)}</p><div class="row">${cta}${["stuck", "soon"].includes(pc.state) && pc.button ? `<form method="post" action="/engine/start"><button class="btn alt">Start the cloud now</button></form>` : ""}</div></section>
-    <div class="flow"><a href="#making"><b>${nMaking}</b>Being made</a><a href="#review"${nReview ? ' class="hot"' : ""}><b>${nReview}</b>To review</a><a href="/calendar"><b>${planned}</b>Scheduled</a><a href="/results"><b>${posted}</b>Posted, 30 days</a></div>`;
+    <div class="flow"><a href="#making"><b>${nMaking}</b>Being made</a><a href="#${nReview || !scripts.length ? "review" : "scripts"}"${nReview + scripts.length ? ' class="hot"' : ""}><b>${nReview + scripts.length}</b>To review</a><a href="/calendar"><b>${planned}</b>Scheduled</a><a href="/results"><b>${posted}</b>Posted, 30 days</a></div>`;
 
   const making2 = moving.map((c) => c.html).join("");
   const grid = (x: string) => `<div class="grid">${x}</div>`;
   return page("Home", "/", `${live("top", hero)}
-    ${live("work", `<h2 id="review">To review</h2>${review.length || explainers.review ? grid(review.map((e) => runCard(e, pc)).join("") + explainers.review) : `<p class="muted">Nothing waiting for approval. Finished videos land here for you to watch.</p>`}
+    ${live("work", `${scripts.length ? `<h2 id="scripts">Scripts to read</h2>${grid(scripts.map((e) => runCard(e, pc)).join(""))}` : ""}<h2 id="review">To review</h2>${review.length || explainers.review ? grid(review.map((e) => runCard(e, pc)).join("") + explainers.review) : `<p class="muted">Nothing waiting for approval. Finished videos land here for you to watch.</p>`}
     ${stuck.length || silentCards || explainers.problems ? `<h2>Needs a hand</h2>${grid(stuck.map((e) => runCard(e, pc)).join("") + silentCards + explainers.problems)}` : ""}
     <h2 id="making">Being made</h2>${making2 ? grid(making2) : `<p class="muted">Nothing is being made right now.</p>`}`)}
     ${ideas.results.length ? `<h2>Ideas ready to make</h2>${ideaCards((ideas.results as any[]).slice(0, 3))}` : ""}

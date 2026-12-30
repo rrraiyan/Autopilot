@@ -67,7 +67,7 @@ export const APP_JS = `(() => {
   addEventListener("pagehide", () => store("at:" + at(), mark()));
   document.addEventListener("click", (e) => document.querySelectorAll(".top details[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false; }));
   document.addEventListener("submit", async (e) => {
-    const form = e.target, button = form.querySelector("button:not([type=button])");
+    const form = e.target, button = e.submitter || form.querySelector("button:not([type=button])");
     if (form.dataset.sent) { e.preventDefault(); return; }
     form.dataset.sent = "1";
     store("pressed", mark());
@@ -105,6 +105,24 @@ export const APP_JS = `(() => {
       sum();
     }));
     sum();
+  }
+  // a length box that isn't showing must not hold up its form
+  document.addEventListener("click", (e) => { const b = e.target.closest && e.target.closest("button"); if (b && b.form) b.form.querySelectorAll("input[name=seconds]").forEach((i) => { if (!i.offsetParent) i.value = ""; }); }, true);
+  const script = document.querySelector("form[data-script]");
+  if (script) {  // reading a script: how long it is now, the suggested lines, and a word before unsaved changes are left behind
+    const size = document.querySelector("[data-size]");
+    let unsaved = false;
+    const measure = () => {
+      const n = [...script.querySelectorAll("textarea")].reduce((sum, t) => sum + t.value.split(/\\s+/).filter(Boolean).length, 0), s = Math.round(n / Number(size.dataset.size) / 5) * 5;
+      size.textContent = n + (n === 1 ? " word, " : " words, ") + (s < 100 ? "about " + s + " seconds" : "about " + Math.floor(s / 60) + " min " + (s % 60) + " s");
+    };
+    script.addEventListener("input", () => { unsaved = true; measure(); });
+    script.addEventListener("submit", () => { unsaved = false; });
+    script.querySelectorAll(".use").forEach((b) => {
+      b.hidden = false;
+      b.addEventListener("click", () => { const t = b.closest(".line").querySelector("textarea"); t.value = b.parentElement.querySelector(".try").textContent; t.dispatchEvent(new Event("input", { bubbles: true })); t.focus(); });
+    });
+    addEventListener("beforeunload", (e) => { if (unsaved) e.preventDefault(); });
   }
   addEventListener("pageshow", (e) => { if (e.persisted) location.reload(); });
 })();`;
