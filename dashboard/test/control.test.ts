@@ -117,6 +117,8 @@ describe("the days explainers are made", () => {
     await env.DB.prepare("UPDATE invites SET revoked = 1").run();
     expect((await due("ask")).topic_id).toBe(b);
     expect(await get(`/topics/${a}`)).not.toContain("starts this one then");
+    const waits = Object.fromEntries((await engine("/api/state")).topics.map((t: any) => [t.id, t.make_now_by]));
+    expect(waits).toEqual({ [a]: null, [b]: "" });  // the day's run takes only what nobody waits for
   });
   it("a topic only lined up is not a request", async () => {
     on("2027-01-05T03:00:00Z");

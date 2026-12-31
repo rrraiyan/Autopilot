@@ -146,10 +146,11 @@ export const APP_JS = `(() => {
     // back from the price page: the choices as they were left (uploads stay in the store, so only their names are needed)
     const kept = "fix:" + improve.dataset.improve;
     improve.addEventListener("submit", () => store(kept, [...new FormData(improve)].filter(([, v]) => typeof v === "string")));
-    addEventListener("pageshow", () => {
+    addEventListener("pageshow", (e) => {
+      if (e.persisted) return;  // kept whole by the browser; the page is loaded again and comes back here
       const was = store(kept);
       store(kept, null);
-      if (!was || !(kind === "back_forward" || document.referrer.endsWith("/improve/price"))) return;
+      if (!was || !(["back_forward", "reload"].includes(kind) || /\/improve(\/price)?$/.test(document.referrer))) return;
       all("input[type=checkbox][name]").forEach((c) => { c.checked = was.some(([k]) => k === c.name); });
       was.forEach(([k, v]) => all('[name="' + k + '"]').forEach((x) => {
         if (x.type === "radio") x.checked = x.value === v; else if (x.type !== "checkbox") x.value = v;

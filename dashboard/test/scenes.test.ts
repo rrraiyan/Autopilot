@@ -206,7 +206,7 @@ describe("Fix scenes", () => {
     await swapped(id);
     await post(`/videos/${id}/edit`, { title: "New", description: was, description_was: was, tags: "" });
     expect((await row(id)).meta).toMatchObject({ title: "New", description: DESCRIPTION.replace(BEFORE, AFTER) });
-    expect(to(await post(`/videos/${id}/edit`, { title: "Newer", description: `Mine. ${was}`, description_was: was, tags: "" }))).toContain("Not saved");
+    expect(await (await post(`/videos/${id}/edit`, { title: "Newer", description: `Mine. ${was}`, description_was: was, tags: "" })).text()).toMatch(/Not saved[^]*Mine\. About/);
     expect((await row(id)).meta).toMatchObject({ title: "New", description: DESCRIPTION.replace(BEFORE, AFTER) });
     const newest = saved(await text(`/videos/${id}`));
     await post(`/videos/${id}/edit`, { title: "New", description: `Mine. ${newest}`, description_was: newest, tags: "" });
@@ -224,6 +224,14 @@ describe("Fix scenes", () => {
     await done(id, 2, [1], { credits: { add: ["Di (CC0) - https://x/d"] } });
     expect((await row(id)).meta.description).toContain(`${BEFORE}\nDi (CC0) - https://x/d\n\nMusic`);
     expect((await row(id)).meta.description).not.toContain("Cy");
+  });
+
+  it("approves only the version that was on the page", async () => {
+    const id = await video();
+    await swapped(id);
+    expect(to(await post(`/videos/${id}/approve`, { version: `videos/${id}/video.mp4` }))).toContain("Not approved yet");
+    expect(await text(`/videos/${id}`)).toContain(`name="version" value="videos/${id}/improved-1.mp4"`);
+    expect(to(await post(`/videos/${id}/approve`, { version: `videos/${id}/improved-1.mp4` }))).toContain("Approved");
   });
 
   it("can be approved after a job that died without a word", async () => {

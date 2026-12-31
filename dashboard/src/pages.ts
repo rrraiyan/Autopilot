@@ -267,8 +267,8 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
   if (notes.length) body += `<h2>Quality notes</h2><ul>${notes.map((q: any) => `<li>${esc(q?.detail)}</li>`).join("")}</ul>`;
   if (!making) body += await improveCard(env, v);
   const improving = ["asked", "running"].includes(improvementOf(v)?.status ?? "");  // approve the new version once it is here
-  if (v.status === "awaiting_approval" && !improving) body += `<div class="decide"><div class="row">${button(`/videos/${id}/approve`, "Approve", "go")}<a class="btn" href="#reject">Reject</a></div></div>`;
-  if (v.status === "needs_attention" && files.some(watchable) && !improving) body += `<div class="decide"><div class="row">${button(`/videos/${id}/approve`, "Approve anyway", "go")}<a class="btn" href="#reject">Reject</a></div></div>`;
+  if (v.status === "awaiting_approval" && !improving) body += `<div class="decide"><div class="row"><form method="post" action="/videos/${id}/approve"><input type="hidden" name="version" value="${esc(versionOf(files))}"><button class="go">Approve</button></form><a class="btn" href="#reject">Reject</a></div></div>`;
+  if (v.status === "needs_attention" && files.some(watchable) && !improving) body += `<div class="decide"><div class="row"><form method="post" action="/videos/${id}/approve"><input type="hidden" name="version" value="${esc(versionOf(files))}"><button class="go">Approve anyway</button></form><a class="btn" href="#reject">Reject</a></div></div>`;
   if (v.status === "approved") {
     body += `<h2>Put it on YouTube</h2><p class="muted">Copy these into YouTube Studio, upload the files by hand, then paste the link below.</p>
 <label>Title<textarea readonly rows="2">${esc(meta.title ?? "")}</textarea></label>
@@ -315,6 +315,8 @@ async function deleteVideoFiles(env: Env, v: VideoRow): Promise<number> {
 }
 
 const lines = (s: string): string => s.replace(/\r\n?/g, "\n");  // a browser sends every line end as two characters
+/** Which cut of the video a page shows. */
+const versionOf = (files: FileEntry[]): string => files.find((f) => f.role === "long")?.key ?? "";
 async function videoAction(env: Env, id: number, action: string, f: FormData, who: string): Promise<Response> {
   const v = await env.DB.prepare("SELECT * FROM videos WHERE id = ?").bind(id).first<VideoRow>();
   if (!v) return notFound();
@@ -326,6 +328,7 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
     if (v.status !== "awaiting_approval" && !anyway) return redirect(back, "This video is not waiting for approval.");
     const improving = improvementOf(v);
     if (improving && ["asked", "running"].includes(improving.status)) return redirect(back, "Some scenes are still being changed. Approve once the new version is here and you have watched it.");
+    if (f.has("version") && field(f, "version") !== versionOf(jsonOr<FileEntry[]>(v.files, []))) return redirect(back, "Not approved yet: the video changed since you opened this page. Watch this version first.");
     // guarded in the same statement: an improvement started a moment ago wins, so its result is never thrown away
     const ok = await env.DB.prepare("UPDATE videos SET status = 'approved', updated_at = ? WHERE id = ? AND improve = ?").bind(stamp, id, (v as any).improve ?? "").run();
     if (!ok.meta.changes) return redirect(back, "Some scenes are still being changed. Approve once the new version is here and you have watched it.");
@@ -361,7 +364,7 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
     // the page may be older than the picture credits, which change with the scenes: an untouched description is left as it is now
     const seen = f.has("description_was") ? lines(field(f, "description_was")) : before.description;
     if (next.description.trim() === seen.trim()) next.description = before.description;
-    else if (seen.trim() !== lines(before.description).trim()) return redirect(back, "Not saved: the description changed since you opened this page. This is the newest one.");
+    else if (seen.trim() !== lines(before.description).trim()) return page("Not saved", "/videos", `<p class="lead">The description changed since you opened the page, because the scenes did. Copy your words from here into the newest one.</p><label>What you wrote<textarea readonly rows="12">${esc(next.description)}</textarea></label><a class="btn main" href="${back}">Open the newest one</a>`, { back: [back, "The video"] });
     const after: Record<string, string> = { title: next.title, description: next.description, tags: next.tags.join(", ") };
     const changed = Object.keys(after).filter((k) => after[k] !== before[k]);
     if (!changed.length) return redirect(back, "Nothing changed.");

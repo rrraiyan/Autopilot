@@ -70,8 +70,9 @@ async function state(env: Env): Promise<Response> {
   const today = now().slice(0, 10), look = lookFor(settings);
   const [topics, videos, replies, known, posted, decisions] = await db.batch([
     db
-      // an approved topic is made whatever subject is chosen now: the subject only steers new suggestions
-      .prepare("SELECT * FROM topics WHERE status = 'approved' OR (status = 'proposed' AND profile IN (SELECT value FROM json_each(?))) ORDER BY priority DESC, score DESC, id")
+      // an approved topic is made whatever subject is chosen now: the subject only steers new suggestions. One asked for by
+      // someone who was removed since is in line like any other
+      .prepare("SELECT t.*, CASE WHEN make_now_by LIKE 'invite:%' AND NOT EXISTS (SELECT 1 FROM invites i WHERE 'invite:' || i.name = make_now_by AND i.revoked = 0) THEN NULL ELSE make_now_by END AS make_now_by FROM topics t WHERE status = 'approved' OR (status = 'proposed' AND profile IN (SELECT value FROM json_each(?))) ORDER BY priority DESC, score DESC, id")
       .bind(JSON.stringify(look)),
     db.prepare("SELECT id, youtube_url FROM videos WHERE youtube_url != '' AND updated_at >= ?").bind(cutoff),
     db.prepare(

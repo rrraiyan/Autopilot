@@ -280,9 +280,10 @@ export async function improveUse(env: Env, id: number, which: "improved" | "orig
   const use = which === "improved" ? improved : original;
   // roles move by key: the original is always found by its own key, so no later round can mistake it for an improved version
   const swapped = files.map((f) => (f.key === improved || f.key === original ? { ...f, role: f.key === use ? "long" : f.key === original ? "original" : "older" } : f));
-  const saved = await env.DB.prepare("UPDATE videos SET files = ?, improve = ?, updated_at = ? WHERE id = ? AND improve = ? AND files = ?").bind(JSON.stringify(swapped), JSON.stringify({ ...job, using: which }), now(), id, v.improve, v.files).run();
+  const texts = job.using === which ? v.metadata : described(v.metadata, (old) => recredit(old, creditsOf(job, job.using !== "original"), creditsOf(job, which === "improved")));
+  const saved = await env.DB.prepare("UPDATE videos SET files = ?, improve = ?, metadata = ?, updated_at = ? WHERE id = ? AND improve = ? AND files = ? AND metadata = ? AND status = ?")
+    .bind(JSON.stringify(swapped), JSON.stringify({ ...job, using: which }), texts, now(), id, v.improve, v.files, v.metadata, v.status).run();
   if (!saved.meta.changes) return redirect(`/videos/${id}`, "This video changed just now. Look at it again first.");
-  if (job.using !== which) await setCredits(env, id, (old) => recredit(old, creditsOf(job, job.using !== "original"), creditsOf(job, which === "improved")));
   await did(env, `t:${v.topic_id}`, who, which === "original" ? "Went back to the original video." : "Switched to the improved video.").run();
   return redirect(`/videos/${id}`, which === "original" ? "The original video is back. The improved one is kept." : "The improved video is in use again.");
 }
@@ -292,15 +293,10 @@ const creditsOf = (job: Improvement, improved: boolean): string => {
   const c = job.shown?.credits;
   return !c ? "" : improved ? c.after ?? (c.add ?? []).join("\n") : c.before ?? "";
 };
-/** Changes the description as it is at that moment, so words saved by someone just now are kept. */
-async function setCredits(env: Env, id: number, change: (old: string) => string): Promise<void> {
-  for (let i = 0; i < 5; i++) {
-    const old = (await env.DB.prepare("SELECT json_extract(metadata, '$.description') AS d FROM videos WHERE id = ?").bind(id).first<{ d: unknown }>())?.d;
-    if (typeof old !== "string") return;
-    const next = change(old);
-    if (next === old || (await env.DB.prepare("UPDATE videos SET metadata = json_set(metadata, '$.description', ?1) WHERE id = ?2 AND json_extract(metadata, '$.description') = ?3").bind(next, id, old).run()).meta.changes) return;
-  }
-  throw new Error("the description kept changing");  // the engine sends its report again
+/** The video's texts with its description changed. Saved in the same step as the files, so the two always belong together. */
+function described(metadata: string, change: (old: string) => string): string {
+  const meta = jsonOr<any>(metadata, {});
+  return typeof meta.description === "string" ? JSON.stringify({ ...meta, description: change(meta.description) }) : metadata;
 }
 
 /** Calls off a request the cloud has not picked up yet. */
@@ -371,7 +367,7 @@ export async function engineImprovement(env: Env, id: number): Promise<Response>
 }
 
 /** From the engine: how the improvement went. "done" with a key puts the new long video first and keeps the original. */
-export async function engineImprovementReport(env: Env, id: number, body: any): Promise<Response> {
+export async function engineImprovementReport(env: Env, id: number, body: any, tries = 5): Promise<Response> {
   const v = await env.DB.prepare("SELECT * FROM videos WHERE id = ?").bind(id).first<any>();
   const job = v ? improvementOf(v) : null;
   if (!v || !job) return Response.json({ error: "not found" }, { status: 404 });
@@ -381,7 +377,7 @@ export async function engineImprovementReport(env: Env, id: number, body: any): 
   // a late report from an earlier round (one the page already showed as stopped) must not touch the round asked since
   if (body.round !== undefined && Number(body.round) !== job.round) return Response.json({ ok: true, ignored: "an earlier round" });
   if (!["asked", "running"].includes(job.status) && status === "running") return Response.json({ ok: true, ignored: "already ended" });
-  let files = jsonOr<FileEntry[]>(v.files, []), shown = job.shown, drop: string[] = [];
+  let files = jsonOr<FileEntry[]>(v.files, []), shown = job.shown, drop: string[] = [], texts = v.metadata, fresher: number[] = [];
   const original = job.original ?? files.find((f) => f.role === "original")?.key ?? files.find((f) => f.role === "long")?.key;
   const fresh = status === "done" && typeof result.key === "string" && result.key.startsWith(`videos/${id}/`) && result.key !== original;
   if (fresh && OPEN.includes(v.status)) {
@@ -397,10 +393,9 @@ export async function engineImprovementReport(env: Env, id: number, body: any): 
     let credits: Credits | undefined = result.credits && typeof result.credits === "object" ? result.credits : undefined;
     const good = madeOf(job.asks, result.shots), was = job.shown?.asks ?? [];
     // a scene that looks different now has to be looked at again
-    const fresher = [...good.filter((a) => !was.some((b) => same(a, b))), ...was.filter((b) => !good.some((a) => a.i === b.i))].map((a) => a.i);
-    await env.DB.prepare("UPDATE videos SET shots_ok = (SELECT json_group_array(value) FROM json_each(shots_ok) WHERE value NOT IN (SELECT value FROM json_each(?))) WHERE id = ?").bind(JSON.stringify(fresher), id).run();
+    fresher = [...good.filter((a) => !was.some((b) => same(a, b))), ...was.filter((b) => !good.some((a) => a.i === b.i))].map((a) => a.i);
     const from = creditsOf(job, job.using === "improved");
-    await setCredits(env, id, (now) => {
+    texts = described(v.metadata, (now) => {
       if (credits?.add && credits.after === undefined) {  // an older video: only new lines, so remember which of them really were new
         const first = from ? recredit(now, from, "") : now, have = new Set(first.split(/\r?\n/).map((l) => l.trim()));
         credits = { add: credits.add.filter((l) => !have.has(String(l).trim())) };
@@ -419,11 +414,14 @@ export async function engineImprovementReport(env: Env, id: number, body: any): 
   const lost = Array.isArray(result.lost) ? result.lost.map(Number) : [];
   // a swap whose store was not saved stays listed: the engine then says it is gone, and never shows another picture in silence
   const made = status !== "running" && Array.isArray(result.shots) ? union(job.made ?? [], madeOf(job.asks, result.shots).filter((a) => a.swap || result.cache_saved !== false)) : job.made ?? [];
-  await env.DB.prepare("UPDATE videos SET improve = ?, files = ?, updated_at = ? WHERE id = ?")
+  // one step, and only on the video as it was read: whatever was tapped or saved meanwhile is looked at again first
+  const saved = await env.DB.prepare(`UPDATE videos SET improve = ?, files = ?, metadata = ?, shots_ok = (SELECT json_group_array(value) FROM json_each(shots_ok) WHERE value NOT IN (SELECT value FROM json_each(?))), updated_at = ?
+    WHERE id = ? AND improve = ? AND files = ? AND metadata = ? AND status = ?`)
     .bind(JSON.stringify({ ...job, status, result, original, shown, made: made.filter((a) => !lost.includes(a.i)),
       // the wait for a stuck job counts from when it started running, not from when it was queued
       at: status === "running" ? now() : job.at,
-      using: fresh && OPEN.includes(v.status) ? "improved" : job.using }), JSON.stringify(files), now(), id).run();
+      using: fresh && OPEN.includes(v.status) ? "improved" : job.using }), JSON.stringify(files), texts, JSON.stringify(fresher), now(), id, v.improve, v.files, v.metadata, v.status).run();
+  if (!saved.meta.changes) return tries > 1 ? engineImprovementReport(env, id, body, tries - 1) : Response.json({ error: "this video kept changing" }, { status: 409 });
   if (drop.length) await deleteKeys(env, drop);  // only once nothing points at them any more
   if (status !== "running") await did(env, `t:${v.topic_id}`, "", status === "done" ? (result.key ? `${count((result.changed ?? []).length, "scene")} changed.` : "No scene could be changed; the video is as it was.") : `Changing scenes stopped: ${String(result.note ?? "")}`).run();
   return Response.json({ ok: true });
