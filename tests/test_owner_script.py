@@ -184,6 +184,23 @@ def test_the_owners_words_are_checked_but_never_changed(world):
     assert json.loads(Path("out/s1/episode.json").read_text(encoding="utf-8"))["owner"] == "final"
 
 
+def test_a_second_edit_after_a_check_that_could_not_finish_is_what_is_voiced(world):
+    go, model, voiced = world
+    dash = Dash()
+    go(dash)
+    line = dash.row["script"]["scenes"][0]["lines"][0]
+    line["text"], dash.row["script"]["rev"], dash.row["script_ok"] = "প্রথম কথা", 1, 1
+    works = model.complete
+    model.complete = lambda prompt: (_ for _ in ()).throw(RuntimeError("limit"))
+    with pytest.raises(RuntimeError):
+        go(dash)
+    model.complete = works
+    line = dash.row["script"]["scenes"][0]["lines"][0]
+    line["text"], dash.row["script"]["rev"], dash.row["script_ok"] = "দ্বিতীয় কথা", 2, 1
+    go(dash)
+    assert wr.lines(voiced[-1])[0]["text"] == "দ্বিতীয় কথা"
+
+
 def test_a_new_title_alone_is_not_checked_again(world):
     go, model, voiced = world
     dash = Dash()

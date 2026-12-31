@@ -5,7 +5,7 @@ import { deleteImproveKeys, improveCancel, improveCard, improveGood, improvement
 import { logPanel } from "./log";
 import { deleteKeys, signedUrl } from "./store";
 import { when } from "./posts";
-import { runnerOf } from "./runners";
+import { runnerName, runnerOf } from "./runners";
 import { ASKED, Quiet, quietExplainer, signals } from "./signal";
 import { DAY_NAMES, listed, lookFor, planOf, planWords, subjects } from "./subjects";
 import { by, cameFrom, count, esc, form as button, live, notFound, page, redirect } from "./ui";
@@ -108,7 +108,11 @@ export function whereTopic(status: string, progress = "", silent: Quiet | null =
 const instant = (env: Env): boolean => Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO);
 /** What an explainer in line is waiting for. */
 async function topicWait(env: Env, t: { make_now_by: string | null; asked?: string | null }): Promise<string> {
-  if (t.make_now_by !== null) return "The cloud looks for requests by itself every few hours and starts this one then.";
+  if (t.make_now_by !== null) {
+    const name = runnerName(t.make_now_by), invite = name ? await env.DB.prepare("SELECT engine_seen FROM invites WHERE name = ? AND revoked = 0").bind(name).first<{ engine_seen: string }>() : null;
+    const keys = name && invite && !invite.engine_seen ? ` It runs on ${name}'s own keys, which haven't been used yet: Settings, then Team, lists them.` : "";
+    if (!name || invite) return `The cloud looks for requests by itself every few hours and starts this one then.${keys}`;
+  }
   if (t.asked && instant(env)) return "The cloud was asked to start. That can take a few minutes. If nothing moves, tap Make now.";
   const days = planWords(await getSettings(env), (await subjects(env)).name);
   return days ? `One explainer is made ${days}, the first in line first. Tap Make now to have this one sooner.` : "Explainers are made only when you ask. Tap Make now to start this one.";
@@ -154,6 +158,7 @@ export async function handlePages(request: Request, env: Env, who = ""): Promise
     if (path === "/videos") return videoList(env, msg);
     if ((m = /^\/videos\/(\d+)$/.exec(path))) return videoPage(env, Number(m[1]), msg);
     if ((m = /^\/videos\/(\d+)\/improve$/.exec(path))) return improvePage(env, Number(m[1]), msg);
+    if ((m = /^\/videos\/(\d+)\/improve\/price$/.exec(path))) return redirect(`/videos/${m[1]}/improve`);
     if (path === "/topics") return topicsPage(env, msg);
     if ((m = /^\/topics\/(\d+)$/.exec(path))) return topicPage(env, Number(m[1]), msg);
     if (path === "/comments") return commentsPage(env, msg);
@@ -168,7 +173,7 @@ export async function handlePages(request: Request, env: Env, who = ""): Promise
   if ((m = /^\/videos\/(\d+)\/improve\/good$/.exec(path))) return improveGood(env, Number(m[1]), f);
   if ((m = /^\/videos\/(\d+)\/improve\/cancel$/.exec(path))) return improveCancel(env, Number(m[1]), who);
   if ((m = /^\/videos\/(\d+)\/(approve|reject|edit|publish)$/.exec(path))) return videoAction(env, Number(m[1]), m[2], f, who);
-  if ((m = /^\/videos\/(\d+)\/improve$/.exec(path))) return improveSubmit(env, Number(m[1]), f, who);
+  if ((m = /^\/videos\/(\d+)\/improve(?:\/price)?$/.exec(path))) return improveSubmit(env, Number(m[1]), f, who);
   if ((m = /^\/videos\/(\d+)\/improve\/(undo|use)$/.exec(path))) return improveUse(env, Number(m[1]), m[2] === "undo" ? "original" : "improved", who);
   if (path === "/topics/add") return topicAdd(env, f, who);
   if ((m = /^\/topics\/(\d+)\/(approve|reject|next|now)$/.exec(path))) {
@@ -276,7 +281,7 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
   if (open && !making) {
     body += `<details${v.status === "approved" ? "" : " open"}><summary>Title, description and tags</summary><form method="post" action="/videos/${id}/edit">
 <label>Title<input type="text" name="title" value="${esc(meta.title ?? "")}"></label>
-<label>Description<textarea name="description">${esc(meta.description ?? "")}</textarea></label>
+<label>Description<textarea name="description">${esc(meta.description ?? "")}</textarea></label><input type="hidden" name="description_was" value="${esc(meta.description ?? "")}">${String(meta.description ?? "").length > 5000 ? `<p class="bad">This is ${String(meta.description).length} characters and YouTube takes 5,000. Shorten it before you upload.</p>` : ""}
 <label>Tags <small>separated by commas</small><input type="text" name="tags" value="${esc(tags)}"></label>
 <button>Save changes</button></form></details>
 <h2 id="reject">Reject it</h2><form method="post" action="/videos/${id}/reject"><label>Why? <small>The writer learns from this.</small><input type="text" name="note" required></label><button class="no">Reject and delete the files</button></form>`;
@@ -309,6 +314,7 @@ async function deleteVideoFiles(env: Env, v: VideoRow): Promise<number> {
   return failed.length;
 }
 
+const lines = (s: string): string => s.replace(/\r\n?/g, "\n");  // a browser sends every line end as two characters
 async function videoAction(env: Env, id: number, action: string, f: FormData, who: string): Promise<Response> {
   const v = await env.DB.prepare("SELECT * FROM videos WHERE id = ?").bind(id).first<VideoRow>();
   if (!v) return notFound();
@@ -321,7 +327,7 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
     const improving = improvementOf(v);
     if (improving && ["asked", "running"].includes(improving.status)) return redirect(back, "Some scenes are still being changed. Approve once the new version is here and you have watched it.");
     // guarded in the same statement: an improvement started a moment ago wins, so its result is never thrown away
-    const ok = await env.DB.prepare("UPDATE videos SET status = 'approved', updated_at = ? WHERE id = ? AND (improve = '' OR json_extract(improve, '$.status') NOT IN ('asked', 'running'))").bind(stamp, id).run();
+    const ok = await env.DB.prepare("UPDATE videos SET status = 'approved', updated_at = ? WHERE id = ? AND improve = ?").bind(stamp, id, (v as any).improve ?? "").run();
     if (!ok.meta.changes) return redirect(back, "Some scenes are still being changed. Approve once the new version is here and you have watched it.");
     if (anyway) await env.DB.prepare("UPDATE topics SET status = 'made' WHERE id = ? AND status = 'failed'").bind(v.topic_id).run();
     await decide(env, "video", ref, "approve", "", "", anyway ? "approved with issues" : "");
@@ -344,7 +350,7 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
     const meta = jsonOr<any>(v.metadata, {});
     const next = {
       title: field(f, "title").trim(),
-      description: field(f, "description"),
+      description: lines(field(f, "description")),
       tags: field(f, "tags").split(",").map((t) => t.trim()).filter(Boolean),
     };
     const before: Record<string, string> = {
@@ -352,12 +358,17 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
       description: String(meta.description ?? ""),
       tags: Array.isArray(meta.tags) ? meta.tags.join(", ") : "",
     };
+    // the page may be older than the picture credits, which change with the scenes: an untouched description is left as it is now
+    const seen = f.has("description_was") ? lines(field(f, "description_was")) : before.description;
+    if (next.description.trim() === seen.trim()) next.description = before.description;
+    else if (seen.trim() !== lines(before.description).trim()) return redirect(back, "Not saved: the description changed since you opened this page. This is the newest one.");
     const after: Record<string, string> = { title: next.title, description: next.description, tags: next.tags.join(", ") };
     const changed = Object.keys(after).filter((k) => after[k] !== before[k]);
     if (!changed.length) return redirect(back, "Nothing changed.");
-    await env.DB.prepare("UPDATE videos SET metadata = ?, updated_at = ? WHERE id = ?")
-      .bind(JSON.stringify({ ...meta, ...next }), stamp, id)
+    const saved = await env.DB.prepare("UPDATE videos SET metadata = ?, updated_at = ? WHERE id = ? AND metadata = ?")
+      .bind(JSON.stringify({ ...meta, ...next }), stamp, id, v.metadata)
       .run();
+    if (!saved.meta.changes) return redirect(back, "Not saved: this video changed just now. Try again.");
     for (const k of changed) await decide(env, "video", ref, "edit", before[k], after[k], k);
     await tell(`Changed the ${changed.join(" and ")}.`);
     return redirect(back, "Saved.");
@@ -459,7 +470,7 @@ export async function startTopic(env: Env, t: { id: number; title: string }, who
 /** What the AI would make next: the first in line, else the best suggestion. `subject` keeps to one. */
 export async function nextTopic(env: Env, subject = ""): Promise<{ id: number; title: string } | null> {
   const among = JSON.stringify(subject ? [subject] : lookFor(await getSettings(env)));
-  return (await env.DB.prepare("SELECT id, title FROM topics WHERE status = 'approved' AND make_now_by IS NULL AND ?1 IN ('', profile) ORDER BY priority DESC, id LIMIT 1").bind(subject).first<{ id: number; title: string }>())
+  return (await env.DB.prepare("SELECT id, title FROM topics WHERE status = 'approved' AND (make_now_by IS NULL OR (make_now_by <> '' AND NOT EXISTS (SELECT 1 FROM invites i WHERE 'invite:' || i.name = make_now_by AND i.revoked = 0))) AND ?1 IN ('', profile) ORDER BY priority DESC, id LIMIT 1").bind(subject).first<{ id: number; title: string }>())
     ?? env.DB.prepare("SELECT id, title FROM topics WHERE status = 'proposed' AND source <> 'comment' AND profile IN (SELECT value FROM json_each(?)) ORDER BY score DESC, id LIMIT 1").bind(among).first();
 }
 

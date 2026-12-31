@@ -212,7 +212,7 @@ export async function improvePage(env: Env, id: number, msg: string): Promise<Re
   const paid = canMove || canChange, others = files.filter((x) => ["reel", "short"].includes(x.role)).length;
   const body = `<p class="lead">Leave the scenes you like, and swap the picture or clip of any other, free. The words, the voice and every other scene stay the same, and a swap that fails keeps its picture.</p>
 <details><summary>What can't be changed here</summary><p>The words and the voice are one recording mixed with the music, so changing a sentence means making the explainer again. Maps and charts are drawn from the facts, so they are not listed.${others ? " The Reels and Shorts keep the pictures they have." : ""}</p>${needs.map((n) => `<p>${n}</p>`).join("")}</details>${paid && before.some((b) => b.move || b.change) ? `<p class="muted">Everything you improved before is kept at no new cost, even if you untick it now. What your last round asked for is ticked.</p>` : ""}
-<form method="post" action="/videos/${id}/improve" data-improve="${id}">${picks}<p class="row" data-review hidden><span data-count></span><button type="button" data-hide aria-pressed="false">Hide the good ones</button></p><div class="grid">${tiles}</div>
+<form method="post" action="/videos/${id}/improve/price" data-improve="${id}">${picks}<p class="row" data-review hidden><span data-count></span><button type="button" data-hide aria-pressed="false">Hide the good ones</button></p><div class="grid">${tiles}</div>
 <div class="decide"><div class="row"><button class="main">Make these changes</button><span data-total aria-live="polite">Nothing is chosen yet.</span></div></div>${paid ? `<p class="muted"><small>Moving shots and described changes are paid: the prices are the services' own quotes or price lists, charged to your own ${esc([offer.video_ai, offer.edit_ai].filter(Boolean).join(" and "))} account. You see the exact total before anything starts.</small></p>` : ""}</form>`;
   return page("Fix scenes", "/videos", body, { msg, back });
 }
@@ -280,8 +280,9 @@ export async function improveUse(env: Env, id: number, which: "improved" | "orig
   const use = which === "improved" ? improved : original;
   // roles move by key: the original is always found by its own key, so no later round can mistake it for an improved version
   const swapped = files.map((f) => (f.key === improved || f.key === original ? { ...f, role: f.key === use ? "long" : f.key === original ? "original" : "older" } : f));
-  await env.DB.prepare("UPDATE videos SET files = ?, improve = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(swapped), JSON.stringify({ ...job, using: which }), now(), id).run();
-  if (job.using !== which) await setCredits(env, v, creditsOf(job, job.using !== "original"), creditsOf(job, which === "improved"));
+  const saved = await env.DB.prepare("UPDATE videos SET files = ?, improve = ?, updated_at = ? WHERE id = ? AND improve = ? AND files = ?").bind(JSON.stringify(swapped), JSON.stringify({ ...job, using: which }), now(), id, v.improve, v.files).run();
+  if (!saved.meta.changes) return redirect(`/videos/${id}`, "This video changed just now. Look at it again first.");
+  if (job.using !== which) await setCredits(env, id, (old) => recredit(old, creditsOf(job, job.using !== "original"), creditsOf(job, which === "improved")));
   await did(env, `t:${v.topic_id}`, who, which === "original" ? "Went back to the original video." : "Switched to the improved video.").run();
   return redirect(`/videos/${id}`, which === "original" ? "The original video is back. The improved one is kept." : "The improved video is in use again.");
 }
@@ -291,11 +292,15 @@ const creditsOf = (job: Improvement, improved: boolean): string => {
   const c = job.shown?.credits;
   return !c ? "" : improved ? c.after ?? (c.add ?? []).join("\n") : c.before ?? "";
 };
-async function setCredits(env: Env, v: any, from: string, to: string): Promise<void> {
-  const old = jsonOr<any>(v.metadata, {}).description;
-  if (typeof old !== "string") return;
-  const next = recredit(old, from, to);
-  if (next !== old) await env.DB.prepare("UPDATE videos SET metadata = json_set(metadata, '$.description', ?) WHERE id = ?").bind(next, v.id).run();
+/** Changes the description as it is at that moment, so words saved by someone just now are kept. */
+async function setCredits(env: Env, id: number, change: (old: string) => string): Promise<void> {
+  for (let i = 0; i < 5; i++) {
+    const old = (await env.DB.prepare("SELECT json_extract(metadata, '$.description') AS d FROM videos WHERE id = ?").bind(id).first<{ d: unknown }>())?.d;
+    if (typeof old !== "string") return;
+    const next = change(old);
+    if (next === old || (await env.DB.prepare("UPDATE videos SET metadata = json_set(metadata, '$.description', ?1) WHERE id = ?2 AND json_extract(metadata, '$.description') = ?3").bind(next, id, old).run()).meta.changes) return;
+  }
+  throw new Error("the description kept changing");  // the engine sends its report again
 }
 
 /** Calls off a request the cloud has not picked up yet. */
@@ -376,7 +381,7 @@ export async function engineImprovementReport(env: Env, id: number, body: any): 
   // a late report from an earlier round (one the page already showed as stopped) must not touch the round asked since
   if (body.round !== undefined && Number(body.round) !== job.round) return Response.json({ ok: true, ignored: "an earlier round" });
   if (!["asked", "running"].includes(job.status) && status === "running") return Response.json({ ok: true, ignored: "already ended" });
-  let files = jsonOr<FileEntry[]>(v.files, []), shown = job.shown;
+  let files = jsonOr<FileEntry[]>(v.files, []), shown = job.shown, drop: string[] = [];
   const original = job.original ?? files.find((f) => f.role === "original")?.key ?? files.find((f) => f.role === "long")?.key;
   const fresh = status === "done" && typeof result.key === "string" && result.key.startsWith(`videos/${id}/`) && result.key !== original;
   if (fresh && OPEN.includes(v.status)) {
@@ -389,16 +394,23 @@ export async function engineImprovementReport(env: Env, id: number, body: any): 
     const small = Object.entries(result.thumbs && typeof result.thumbs === "object" ? result.thumbs : {}).filter(([i, key]) => /^\d+$/.test(i) && typeof key === "string" && key.startsWith(`videos/${id}/improve/new/`)) as [string, string][];
     const old = files.filter((f) => f.role === "thumb" && !small.some(([, key]) => key === f.key)).map((f) => f.key);
     files = [...files.filter((f) => f.role !== "thumb"), ...small.map(([, key]) => ({ file: key.split("/").pop()!, role: "thumb", key }))];
-    const credits = result.credits && typeof result.credits === "object" ? result.credits : undefined;
+    let credits: Credits | undefined = result.credits && typeof result.credits === "object" ? result.credits : undefined;
     const good = madeOf(job.asks, result.shots), was = job.shown?.asks ?? [];
     // a scene that looks different now has to be looked at again
     const fresher = [...good.filter((a) => !was.some((b) => same(a, b))), ...was.filter((b) => !good.some((a) => a.i === b.i))].map((a) => a.i);
     await env.DB.prepare("UPDATE videos SET shots_ok = (SELECT json_group_array(value) FROM json_each(shots_ok) WHERE value NOT IN (SELECT value FROM json_each(?))) WHERE id = ?").bind(JSON.stringify(fresher), id).run();
     const from = creditsOf(job, job.using === "improved");
+    await setCredits(env, id, (now) => {
+      if (credits?.add && credits.after === undefined) {  // an older video: only new lines, so remember which of them really were new
+        const first = from ? recredit(now, from, "") : now, have = new Set(first.split(/\r?\n/).map((l) => l.trim()));
+        credits = { add: credits.add.filter((l) => !have.has(String(l).trim())) };
+        return recredit(first, "", credits.add!.join("\n"));
+      }
+      // the first swap: the credits it replaces are the ones the video was made with
+      return recredit(now, from || credits?.before || "", credits?.after ?? (from && job.shown?.credits?.before || ""));
+    });
     shown = { asks: good, thumbs: Object.fromEntries(small), credits };
-    // the first swap: the credits it replaces are the ones the video was made with
-    await setCredits(env, v, from || credits?.before || "", creditsOf({ ...job, shown }, true) || from && job.shown?.credits?.before || "");
-    await deleteKeys(env, [gone, ...old].filter(Boolean));
+    drop = [gone, ...old].filter(Boolean);
   }
   if (typeof result.cache_key === "string" && result.cache_key === `videos/${id}/improve-cache.tar` && !files.some((f) => f.key === result.cache_key)) {
     files = [...files, { file: "improve-cache.tar", role: "cache", key: result.cache_key }];
@@ -412,6 +424,7 @@ export async function engineImprovementReport(env: Env, id: number, body: any): 
       // the wait for a stuck job counts from when it started running, not from when it was queued
       at: status === "running" ? now() : job.at,
       using: fresh && OPEN.includes(v.status) ? "improved" : job.using }), JSON.stringify(files), now(), id).run();
+  if (drop.length) await deleteKeys(env, drop);  // only once nothing points at them any more
   if (status !== "running") await did(env, `t:${v.topic_id}`, "", status === "done" ? (result.key ? `${count((result.changed ?? []).length, "scene")} changed.` : "No scene could be changed; the video is as it was.") : `Changing scenes stopped: ${String(result.note ?? "")}`).run();
   return Response.json({ ok: true });
 }

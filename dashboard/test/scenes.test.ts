@@ -187,6 +187,58 @@ describe("Fix scenes", () => {
     expect(await text(`/videos/${id}/improve`)).toContain('data-good="3" checked');
   });
 
+  const swapped = async (id: number, extra: object = {}) => { await post(`/videos/${id}/improve`, { swap_1: "find" }); await done(id, 1, [1], extra); };
+  const saved = (html: string) => html.match(/name="description_was" value="([^"]*)"/)![1].replace(/\n/g, "\r\n");  // as a browser sends it
+
+  it("keeps the credits right after the title was edited, whatever the browser does to line ends", async () => {
+    const id = await video(), was = saved(await text(`/videos/${id}`));
+    await post(`/videos/${id}/edit`, { title: "New", description: was, description_was: was, tags: "" });
+    expect((await row(id)).meta).toMatchObject({ title: "New", description: DESCRIPTION });
+    await env.DB.prepare("UPDATE videos SET metadata = json_set(metadata, '$.description', ?)").bind(DESCRIPTION.replace(/\n/g, "\r\n")).run();  // saved by the version before this one
+    await swapped(id);
+    expect((await row(id)).meta.description).toBe(DESCRIPTION.replace(BEFORE, AFTER));
+    await post(`/videos/${id}/improve/undo`);
+    expect((await row(id)).meta.description).toBe(DESCRIPTION);
+  });
+
+  it("a page opened before the change can't bring the old credits back", async () => {
+    const id = await video(), was = saved(await text(`/videos/${id}`));
+    await swapped(id);
+    await post(`/videos/${id}/edit`, { title: "New", description: was, description_was: was, tags: "" });
+    expect((await row(id)).meta).toMatchObject({ title: "New", description: DESCRIPTION.replace(BEFORE, AFTER) });
+    expect(to(await post(`/videos/${id}/edit`, { title: "Newer", description: `Mine. ${was}`, description_was: was, tags: "" }))).toContain("Not saved");
+    expect((await row(id)).meta).toMatchObject({ title: "New", description: DESCRIPTION.replace(BEFORE, AFTER) });
+    const newest = saved(await text(`/videos/${id}`));
+    await post(`/videos/${id}/edit`, { title: "New", description: `Mine. ${newest}`, description_was: newest, tags: "" });
+    expect((await row(id)).meta.description).toBe(`Mine. ${DESCRIPTION.replace(BEFORE, AFTER)}`);
+  });
+
+  it("an older video keeps a credit that other scenes share when the change is undone", async () => {
+    const id = await video(), shared = "Bo (CC BY 4.0) - https://x/b", fresh = "Cy (CC BY 4.0) - https://x/c";
+    await swapped(id, { credits: { add: [shared, fresh] } });
+    expect((await row(id)).meta.description).toContain(`${BEFORE}\n${fresh}`);
+    await post(`/videos/${id}/improve/undo`);
+    expect((await row(id)).meta.description).toBe(DESCRIPTION);
+    await post(`/videos/${id}/improve/use`);
+    await post(`/videos/${id}/improve`, { swap_1: "find" });
+    await done(id, 2, [1], { credits: { add: ["Di (CC0) - https://x/d"] } });
+    expect((await row(id)).meta.description).toContain(`${BEFORE}\nDi (CC0) - https://x/d\n\nMusic`);
+    expect((await row(id)).meta.description).not.toContain("Cy");
+  });
+
+  it("can be approved after a job that died without a word", async () => {
+    const id = await video();
+    await post(`/videos/${id}/improve`, { swap_1: "find" });
+    expect(to(await post(`/videos/${id}/approve`))).toContain("still being changed");
+    await env.DB.prepare("UPDATE videos SET improve = json_set(improve, '$.at', '2026-01-01T00:00:00Z')").run();
+    expect(to(await post(`/videos/${id}/approve`))).toContain("Approved");
+    expect((await row(id)).status).toBe("approved");
+    await done(id, 1, [1]);  // it comes back to life: the approved video stays as it was approved
+    const now = await row(id);
+    expect(now.files[0].key).toBe(`videos/${id}/video.mp4`);
+    expect(now.meta.description).toBe(DESCRIPTION);
+  });
+
   it("says why a scene kept its picture, by its time", async () => {
     const id = await video();
     await post(`/videos/${id}/improve`, { swap_1: "find" });

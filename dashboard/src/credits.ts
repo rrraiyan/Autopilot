@@ -4,13 +4,16 @@
 const LIMIT = 5000;  // YouTube's longest description
 const BLOCK = /^Footage[^\n]*:\n(?:[^\n]+(?:\n|$))*/m;
 
+const lines = (s: string): string => s.replace(/\r\n?/g, "\n");
+
 /** How long the credits may be, so that the description around them still fits. */
-export const creditsRoom = (description: string): number => Math.max(200, LIMIT - description.length + (BLOCK.exec(description)?.[0].trimEnd().length ?? -2));
+export const creditsRoom = (description: string): number => Math.max(200, LIMIT - lines(description).length + (BLOCK.exec(lines(description))?.[0].trimEnd().length ?? -2));
 
 /** The description with the credits `from` replaced by `to`. When someone has edited them by hand, their text stays and only the
  *  missing lines are added. */
 export function recredit(description: string, from: string, to: string): string {
   if (from === to) return description;
+  description = lines(description);
   const at = from ? description.indexOf(from) : -1;
   // whole lines only: a list that merely starts the same way is one edited by hand
   if (at >= 0 && (at === 0 || description[at - 1] === "\n") && ["\n", undefined].includes(description[at + from.length])) {

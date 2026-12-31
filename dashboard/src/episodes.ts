@@ -103,6 +103,8 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   ).bind(row.id, row.series, row.title, row.episode_file, row.stage, row.status, row.detail, row.log, row.logic_report,
     row.video_url, row.rerun, row.note, row.created_at, row.updated_at).run();
   if (!old || old.stage !== row.stage || old.status !== row.status) await noteStatement(env, `e:${id}`, "step", said(row), { author: cloudFor(me.runner), stage: row.stage, status: row.status, at: t }).run();
+  // Start over: a script its owner wanted to read, and never approved, still has to be read in the new version
+  if (!old && /-r\d+$/.test(id)) await env.DB.prepare(`UPDATE episodes SET review = COALESCE((SELECT e.review AND NOT e.script_ok FROM episodes e WHERE e.id <> ?1 AND (e.id = ?2 OR e.id GLOB ?2 || '-r[0-9]*') ORDER BY e.updated_at DESC LIMIT 1), 0) WHERE id = ?1`).bind(id, id.replace(/-r\d+$/, "")).run();
   if (!old && me.runner) await env.DB.prepare("UPDATE episodes SET run_by = ? WHERE id = ?").bind(me.runner, id).run();
   // a script that came in has to be read again; when the writers start from nothing, the old one is gone
   if (script || (body.stage === "script" && body.status === "running")) await env.DB.prepare("UPDATE episodes SET script = ?, script_ok = 0 WHERE id = ?").bind(script, id).run();

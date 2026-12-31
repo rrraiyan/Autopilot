@@ -105,7 +105,7 @@ class Runner:
         if not info.get("script_ok") or not isinstance(theirs, dict) or not sent.exists():
             return True
         kept = json.loads(sent.read_text(encoding="utf-8"))
-        if kept["v"] != theirs.get("v") or kept.get("taken") == info["script_ok"]:
+        if kept["v"] != theirs.get("v") or kept.get("taken") == [info["script_ok"], theirs.get("rev", 0)]:
             return True  # an older script's answer, or one already taken in
         cast = json.loads(Path(self.cast_path).read_text(encoding="utf-8"))
         try:
@@ -124,7 +124,7 @@ class Runner:
         final = same or info["script_ok"] == 2
         self._keep({**ep, "owner": "final" if final else "edited"})
         self.dash.report(self.out.name, title=ep["title"], episode_file=self.episode.as_posix())
-        sent.write_text(json.dumps({**kept, "taken": info["script_ok"]}, ensure_ascii=False, indent=1), encoding="utf-8")
+        sent.write_text(json.dumps({**kept, "taken": [info["script_ok"], theirs.get("rev", 0)]}, ensure_ascii=False, indent=1), encoding="utf-8")
         self.log("script: approved on the dashboard" + ("" if final else "; checking the changes"))
         return True
 

@@ -12,7 +12,7 @@ const OWN_CHECK = "The cloud looks for requests by itself every few hours and st
 /** Asks for one explainer now. When GitHub can't be told at once, the request is kept for the cloud's own check (/api/due). */
 export async function makeNow(env: Env, ref: string, topicId: number, who: string): Promise<DispatchResult> {
   const result = await dispatch(env, ref, topicId, who);
-  await env.DB.prepare("UPDATE topics SET make_now_by = ? WHERE id = ?").bind(result.ok ? null : runnerOf(who), topicId).run();
+  await env.DB.prepare("UPDATE topics SET make_now_by = ?, make_now_tried = '' WHERE id = ?").bind(result.ok ? null : runnerOf(who), topicId).run();
   return result;
 }
 

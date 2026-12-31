@@ -83,7 +83,7 @@ def _clip(src: Path, length: float, out: Path) -> Path:
     try:
         done = subprocess.run(
             [ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file,pipe", "-i", str(src), "-t", f"{need + 0.4:.3f}", "-an", "-sn", "-dn", "-map", "0:v:0",
-             "-vf", "scale='min(1920,iw)':-2,fps=30,setsar=1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", str(out)],
+             "-vf", "scale='trunc(min(1920,iw)/2)*2':-2,fps=30,setsar=1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", str(out)],
             capture_output=True, timeout=600)
         seconds = seconds_of(out) if done.returncode == 0 else 0.0
     except (OSError, subprocess.SubprocessError):

@@ -157,4 +157,13 @@ describe("length and reading first", () => {
     await engine("/api/shows");
     expect(await n()).toBe(2);
   });
+
+  it("a script nobody approved still has to be read when it is started over; an approved one does not", async () => {
+    await env.DB.prepare("DELETE FROM episodes").run();
+    const add = (id: string, review: number, ok: number) => env.DB.prepare("INSERT INTO episodes (id, series, title, review, script_ok, created_at, updated_at) VALUES (?, 'ghost', 'T', ?, ?, 'x', 'x')").bind(id, review, ok).run();
+    await add("a", 1, 0); await add("b", 1, 1); await add("c", 0, 0);
+    for (const id of ["a", "b", "c"]) await engine(`/api/episodes/${id}-r2`, { status: "running", stage: "logic" });
+    const rows = (await env.DB.prepare("SELECT id, review FROM episodes WHERE id LIKE '%-r2' ORDER BY id").all<any>()).results;
+    expect(rows.map((r) => r.review)).toEqual([1, 0, 0]);
+  });
 });

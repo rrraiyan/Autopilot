@@ -10,6 +10,7 @@ lists ("order") are free.
 """
 import os
 import time
+from contextlib import contextmanager
 
 from autopilot import catalog, trace
 
@@ -73,9 +74,23 @@ def dashboard():
     return Dashboard(token=_setting("DASHBOARD_ENGINE_TOKEN") or _setting("ENGINE_TOKEN"))
 
 
+_usual = False
+
+
+@contextmanager
+def usual():
+    """What is set up in here runs on the usual, free AIs, whatever is picked on the dashboard: for work promised to be free."""
+    global _usual
+    was, _usual = _usual, True
+    try:
+        yield
+    finally:
+        _usual = was
+
+
 def picks() -> dict[str, str]:
     """The choices on the dashboard, read afresh for each step so that a change counts from the next step on."""
-    if os.environ.get(trace.OFF) == "0":
+    if _usual or os.environ.get(trace.OFF) == "0":
         return {}
     got = (dashboard()._call("/api/ais") or {}).get("choices")
     return {j: a for j, a in got.items() if allowed(j, a)} if isinstance(got, dict) else {}

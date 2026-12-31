@@ -237,3 +237,37 @@ def test_the_captions_keep_the_look_the_first_video_had(tmp_path, monkeypatch):
         assert captions.LOOK["name"] == "marker"
     finally:
         captions.set_look("classic")
+
+
+def test_a_free_swap_never_uses_a_paid_ai_picked_on_the_dashboard(monkeypatch):
+    from autopilot import choices
+    monkeypatch.setattr(choices, "dashboard", lambda: type("D", (), {"_call": lambda self, p: {"choices": {"explainer.draw": "openai:gpt-image-2"}}})())
+    monkeypatch.setattr(choices, "allowed", lambda j, a: True)
+    monkeypatch.setattr(choices.trace, "OFF", "NOT_SET_ANYWHERE")
+    assert choices.picks() == {"explainer.draw": "openai:gpt-image-2"}
+    with choices.usual():
+        assert choices.picks() == {}
+    assert choices.picks() == {"explainer.draw": "openai:gpt-image-2"}
+
+
+def test_main_sets_up_a_swap_on_the_free_ais_and_a_paid_change_on_the_picked_ones(tmp_path, monkeypatch):
+    from autopilot import __main__ as maker, choices
+    seen = []
+    monkeypatch.setattr(maker, "build_kit", lambda p: seen.append(("kit", choices._usual)) or type("K", (), {"judge": None})())
+    monkeypatch.setattr(maker, "ai_finder", lambda *a: seen.append(("draw", choices._usual)))
+    monkeypatch.setattr(maker, "choose_finder", lambda *a: None)
+    monkeypatch.setattr(maker, "image_finder", lambda *a: None)
+    monkeypatch.setattr(improve, "run", lambda *a, **k: {"shots": [], "video": "", "changed": []})
+    for asks, want in (([{"i": 0, "swap": FIND}], [("kit", True), ("draw", True)]), ([{"i": 0, "move": True}], [("kit", False)]),
+                       ([{"i": 0, "swap": FIND}, {"i": 1, "change": "x"}], [("kit", True), ("kit", False), ("draw", True)])):
+        seen.clear()
+        (tmp_path / "asks.json").write_text(json.dumps({"shots": asks}))
+        improve.main(["--kit", str(tmp_path), "--asks", str(tmp_path / "asks.json"), "--out", str(tmp_path / "o")])
+        assert seen == want
+
+
+def test_a_clip_with_odd_sides_is_taken(tmp_path):
+    from autopilot.checks import ffmpeg_exe
+    odd = tmp_path / "odd.webm"
+    subprocess.run([ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=853x481:rate=10:duration=3", "-c:v", "libvpx", str(odd)], check=True)
+    assert swap.seconds_of(swap.prepare(odd, 2.0, tmp_path / "w")) > 2

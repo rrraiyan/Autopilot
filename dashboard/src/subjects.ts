@@ -54,9 +54,10 @@ export async function due(env: Env, slot: string, fixes = false): Promise<Respon
     const fix = await nextWaiting(env);
     if (fix) return Response.json({ ...none, make: true, person: fix.person, improve_video: fix.id });
   }
-  // someone whose keys were never heard from is passed over, so their request can't hold up the others
+  // the one tried longest ago goes first, so a request that can't start (its person's keys are missing) can't hold up the others
   const t = await env.DB.prepare(`SELECT id, make_now_by FROM topics WHERE status = 'approved' AND make_now_by IS NOT NULL
-    AND (make_now_by = '' OR EXISTS (SELECT 1 FROM invites i WHERE 'invite:' || i.name = make_now_by AND i.revoked = 0)) ORDER BY priority, id LIMIT 1`).first<{ id: number; make_now_by: string }>();
+    AND (make_now_by = '' OR EXISTS (SELECT 1 FROM invites i WHERE 'invite:' || i.name = make_now_by AND i.revoked = 0)) ORDER BY make_now_tried, priority, id LIMIT 1`).first<{ id: number; make_now_by: string }>();
+  if (t) await env.DB.prepare("UPDATE topics SET make_now_tried = ? WHERE id = ?").bind(now(), t.id).run();
   return Response.json(t ? { ...none, make: true, topic_id: t.id, person: runnerName(t.make_now_by).toLowerCase() || "owner" } : none);
 }
 

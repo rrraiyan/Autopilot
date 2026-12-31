@@ -143,6 +143,22 @@ export const APP_JS = `(() => {
     }));
     tally();
     sum();
+    // back from the price page: the choices as they were left (uploads stay in the store, so only their names are needed)
+    const kept = "fix:" + improve.dataset.improve;
+    improve.addEventListener("submit", () => store(kept, [...new FormData(improve)].filter(([, v]) => typeof v === "string")));
+    addEventListener("pageshow", () => {
+      const was = store(kept);
+      store(kept, null);
+      if (!was || !(kind === "back_forward" || document.referrer.endsWith("/improve/price"))) return;
+      all("input[type=checkbox][name]").forEach((c) => { c.checked = was.some(([k]) => k === c.name); });
+      was.forEach(([k, v]) => all('[name="' + k + '"]').forEach((x) => {
+        if (x.type === "radio") x.checked = x.value === v; else if (x.type !== "checkbox") x.value = v;
+        if (v && x.type === "radio" && x.checked && v !== "now") x.closest("details").open = true;
+        if (v && x.tagName === "TEXTAREA") { x.closest("details").open = true; x.closest("details").querySelector("summary").textContent = "Change added"; }
+        if (v && k.startsWith("own_")) x.closest("details").querySelector("[role=status]").textContent = "Ready: your file";
+      }));
+      sum();
+    });
   }
   // a length box that isn't showing must not hold up its form
   document.addEventListener("click", (e) => { const b = e.target.closest && e.target.closest("button"); if (b && b.form) b.form.querySelectorAll("input[name=seconds]").forEach((i) => { if (!i.offsetParent) i.value = ""; }); }, true);

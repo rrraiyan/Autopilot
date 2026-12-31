@@ -404,22 +404,27 @@ def main(argv=None) -> int:
     pipeline.configure_channel(profile.bank_padding, profile.picture_rules)
     captions.set_look(profile.caption_look)  # the captions are drawn again: in the channel's look, as in the first video
     kinds = [(swap.clean(a.get("swap")) or {}).get("kind") for a in asks]
-    judge = None
-    if any(k != "own" for k in kinds):  # the owner's own pictures need no AI at all
+    judge = see = None
+    # the owner's own pictures need no AI at all; a swap is free, so it never uses a paid AI picked on the dashboard
+    if any(k != "own" for k in kinds):
         try:
-            judge = maker.build_kit(profile).judge
+            if "find" in kinds:
+                with choices.usual():
+                    judge = maker.build_kit(profile).judge
+            if None in kinds:
+                see = getattr(maker.build_kit(profile).judge, "llm", None)
         except maker.RunStopped as e:
             args.out.mkdir(parents=True, exist_ok=True)
             (args.out / "result.json").write_text(json.dumps({"asked": len(asks), "changed": [], "shots": [], "video": "",
                 "failed": f"{str(e)[:200]}; nothing was made and nothing was paid, so try again later"}, ensure_ascii=False), encoding="utf-8")
             print(e)
             return 1
-    see = getattr(judge, "llm", None)
     files = Path("cache")
     with httpx.Client(timeout=120) as client, httpx.Client(timeout=60, follow_redirects=True) as web:
-        finder = swap.Finder(
-            maker.choose_finder(os.environ, files, web), maker.image_finder(files, web, profile, os.environ),
-            maker.ai_finder(os.environ, files, web, profile.max_ai_images, profile.ai_style or None), judge) if "find" in kinds else None
+        with choices.usual():
+            finder = swap.Finder(
+                maker.choose_finder(os.environ, files, web), maker.image_finder(files, web, profile, os.environ),
+                maker.ai_finder(os.environ, files, web, profile.max_ai_images, profile.ai_style or None), judge) if "find" in kinds else None
         result = run(args.kit, asks, args.out, os.environ, client, see=see, cache=args.cache, kept=kept, finder=finder,
                      own=lambda key: Path(uploads[key]) if key in uploads else None, room=int(asked.get("room") or 5000))
     if result.get("failed"):

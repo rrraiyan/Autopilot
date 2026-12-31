@@ -101,6 +101,23 @@ describe("the days explainers are made", () => {
     await engine("/api/videos", { topic_id: t.id, profile: t.profile });
     expect((await due("ask")).make).toBe(false); // asked once, made once
   });
+  it("takes turns, so one that can't start doesn't hold up the others; a removed person's is made on its day", async () => {
+    on("2027-01-05T03:00:00Z");
+    await env.DB.prepare("INSERT OR IGNORE INTO invites (name, key_hash, created_at) VALUES ('Rai', 'h', 'x')").run();
+    await post("/new", { kind: "explainer", brief: "Tides" });
+    await env.DB.prepare("UPDATE topics SET make_now_by = 'invite:Rai'").run();
+    await post("/new", { kind: "explainer", brief: "Moons" });
+    const [a, b] = (await env.DB.prepare("SELECT id FROM topics ORDER BY id").all<{ id: number }>()).results.map((t) => t.id);
+    expect((await due("ask")).topic_id).toBe(a);
+    on("2027-01-05T06:00:00Z");
+    expect((await due("ask")).topic_id).toBe(b);
+    on("2027-01-05T09:00:00Z");
+    expect((await due("ask")).topic_id).toBe(a);
+    expect(await get(`/topics/${a}`)).toContain("own keys, which haven");
+    await env.DB.prepare("UPDATE invites SET revoked = 1").run();
+    expect((await due("ask")).topic_id).toBe(b);
+    expect(await get(`/topics/${a}`)).not.toContain("starts this one then");
+  });
   it("a topic only lined up is not a request", async () => {
     on("2027-01-05T03:00:00Z");
     await post("/topics/add", { title: "Tides" });
