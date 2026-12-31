@@ -49,7 +49,7 @@ class Api:
         self._call("POST", "/api/engine", {"run": video_id, "usage": usage, "keys": catalog.keys_present(os.environ)})
 
     def improvement(self, video_id: int) -> dict:
-        """What was asked on the Improve shots page: {"topic_id", "profile", "round", "asks": {"shots": [...]}, "files": [...]}"""
+        """What was asked on the Fix scenes page: {"topic_id", "profile", "round", "asks": {"shots": [...]}, "files": [...]}"""
         return self._call("GET", f"/api/improve/{video_id}")
 
     def report_improvement(self, video_id: int, status: str, result: dict, round: int | None = None) -> None:

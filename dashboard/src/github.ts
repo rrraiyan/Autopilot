@@ -1,4 +1,5 @@
 import type { Env } from "./db";
+import { runnerOf } from "./runners";
 import { by } from "./ui";
 
 export interface DispatchResult {
@@ -6,10 +7,19 @@ export interface DispatchResult {
   message: string;
 }
 
+const OWN_CHECK = "The cloud looks for requests by itself every few hours and starts this one then.";
+
+/** Asks for one explainer now. When GitHub can't be told at once, the request is kept for the cloud's own check (/api/due). */
+export async function makeNow(env: Env, ref: string, topicId: number, who: string): Promise<DispatchResult> {
+  const result = await dispatch(env, ref, topicId, who);
+  await env.DB.prepare("UPDATE topics SET make_now_by = ?, make_now_tried = '' WHERE id = ?").bind(result.ok ? null : runnerOf(who), topicId).run();
+  return result;
+}
+
 /** Starts the on-demand video workflow for one topic, on the keys of whoever asked. Never throws; the page shows `message`. */
 export async function dispatch(env: Env, ref: string, topicId: number, who: string): Promise<DispatchResult> {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) {
-    return { ok: false, message: "It will run at the next scheduled time, Monday at noon." };
+    return { ok: false, message: OWN_CHECK };
   }
   try {
     const res = await fetch(
@@ -25,14 +35,14 @@ export async function dispatch(env: Env, ref: string, topicId: number, who: stri
         body: JSON.stringify({ ref, inputs: { topic_id: String(topicId), person: by(who).toLowerCase() } }),
       },
     );
-    if (!res.ok) return { ok: false, message: `GitHub refused the request (status ${res.status}).` };
+    if (!res.ok) return { ok: false, message: `GitHub refused the request (status ${res.status}). ${OWN_CHECK}` };
     return { ok: true, message: "Started. The video will appear here when it is ready." };
   } catch {
-    return { ok: false, message: "Could not reach GitHub." };
+    return { ok: false, message: `Could not reach GitHub. ${OWN_CHECK}` };
   }
 }
 
-/** Starts the cloud job that makes the shots asked for on a video's Improve shots page, on the asker's own keys. */
+/** Starts the cloud job that makes the shots asked for on a video's Fix scenes page, on the asker's own keys. */
 export async function dispatchImprove(env: Env, ref: string, videoId: number, who: string): Promise<DispatchResult> {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return { ok: false, message: "GitHub is not connected to the dashboard, so the cloud can't be started from here." };
   try {

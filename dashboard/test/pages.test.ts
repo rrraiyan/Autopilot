@@ -221,7 +221,7 @@ describe("topics", () => {
     const calls = mockFetch(() => new Response(null, { status: 204 }));
     const res = await post(`/topics/${t.meta.last_row_id}/now`, {}, { ...dev, GITHUB_TOKEN: "" });
     expect(calls).toHaveLength(0);
-    expect(msgOf(res.location)).toContain("next scheduled time");
+    expect(msgOf(res.location)).toContain("every few hours");
   });
 
   it("make_next_sets_priority_above_highest_and_hand_topics_added", async () => {
@@ -260,7 +260,7 @@ describe("retry and dismiss", () => {
     const page = (await get("/topics")).text;
     expect(page).toContain("Try again");
     expect(page).toContain("Broken");
-    expect(page).not.toContain("Other");
+    expect(page).toContain("Other"); // of every subject, so changing the subject hides nothing
     await post(`/topics/${t.meta.last_row_id}/approve`);
     expect((await env.DB.prepare("SELECT status FROM topics WHERE id = ?").bind(t.meta.last_row_id).first<any>()).status).toBe("approved");
     expect(await decisions()).toMatchObject([{ kind: "topic", action: "approve" }]);

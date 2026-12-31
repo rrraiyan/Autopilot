@@ -170,6 +170,21 @@ def test_a_new_story_goes_through_the_writers_room_and_only_continue_signs_it_of
     assert asked == [("new", False), ("parked", False), ("held", True)]
 
 
+def test_a_script_that_waits_for_its_owner_is_no_failure_and_is_left_alone_until_they_answer(world):
+    from autopilot.sitcom.run import FOR_OWNER
+    Path("out/s1").mkdir(parents=True)
+    Path("out/s1/episode.json").write_text('{"title": "T"}', encoding="utf-8")
+    dash = FakeDash([{"id": "s1", "status": "waiting", "resume": 1, "brief": "b", "episode_file": "out/s1/episode.json"},
+                     {"id": "unread", "status": "script_ready", "brief": "b"}])
+
+    def hold(path, out):
+        dash.report("s1", status="script_ready")
+        return FOR_OWNER
+    e = engine(world, dash, act=hold)
+    assert e.main() == 0 and e.ran == [("out/s1/episode.json", "out/s1")]
+    assert "shows/out/s1" in e.storage.saved and e.storage.sent == [] and dash.eps["s1"]["status"] == "script_ready"
+
+
 def test_one_broken_run_does_not_stop_the_next_and_its_words_stay_out_of_the_log(world, capsys):
     def act(path, out):
         if out.name == "a":

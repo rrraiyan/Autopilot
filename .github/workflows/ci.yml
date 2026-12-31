@@ -11,3 +11,17 @@ jobs:
       # the voice extra (Kokoro, soundfile) so the backup-voice tests run here instead of being skipped
       - run: uv sync --extra voice
       - run: uv run pytest -q -rs
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run typecheck
+      # npm test first checks that the browser's script (src/client.ts) can be read by a browser
+      - run: npm test

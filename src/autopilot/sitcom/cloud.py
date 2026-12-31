@@ -246,12 +246,13 @@ class Engine:
             raise Paused(OUT_OF_TIME) from None
 
     def _work(self, run_id: str, job) -> None:
+        from autopilot.sitcom.run import FOR_OWNER
         self.current = run_id
         try:
             code = job()
             if code == 0:
                 self._deliver(run_id)
-            else:
+            elif code != FOR_OWNER:
                 self.failed += 1
         except Paused as e:
             self.parked.add(run_id)

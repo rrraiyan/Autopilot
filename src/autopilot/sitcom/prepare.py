@@ -12,7 +12,7 @@ import json
 import sys
 from pathlib import Path
 
-from autopilot.sitcom import director, logic
+from autopilot.sitcom import director, logic, owner
 from autopilot.writers_room import ask_json
 
 SERIES = Path("series/bangla-comedy")
@@ -26,22 +26,34 @@ def fingerprint(*texts: str) -> str:
     return hashlib.sha1("\x00".join(texts).encode("utf-8")).hexdigest()[:12]
 
 
+def stamp_of(ep: dict, bible: str, show=None) -> str:
+    """What a checked script was made from: its words and the rules it was checked against, not whose words they are."""
+    ep = {k: v for k, v in ep.items() if k not in owner.KEYS}
+    return fingerprint(json.dumps(ep, ensure_ascii=False, sort_keys=True), bible, logic.prompt_text(show), director.prompt_text(show))
+
+
 def prepare(llm, ep: dict, bible: str, cast: dict, out: Path, rounds: int = 3, log=print, show=None, director_llm=None) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     ready = out / "ready.json"
-    stamp = fingerprint(json.dumps(ep, ensure_ascii=False, sort_keys=True), bible, logic.prompt_text(show), director.prompt_text(show))
+    stamp = stamp_of(ep, bible, show)
+    notes = out / "script-notes.json"
     if ready.exists():
         old = json.loads(ready.read_text(encoding="utf-8"))
         if old.get("prepared_from") == stamp:
             log("prepare: script unchanged since the last check; using ready.json")
             return old
     log("prepare: logic check")
-    fixed, passes = logic.fix(llm, ep, bible, rounds, show)
+    if ep.get("owner"):  # the owner's words are voiced as they are: holes are told, never fixed
+        fixed, passes = owner.plain(ep), [logic.report_only(llm, ep, bible, show)]
+    else:
+        fixed, passes = logic.fix(llm, ep, bible, rounds, show)
+    notes.write_text(json.dumps(owner.notes_from(passes[-1]), ensure_ascii=False, indent=1), encoding="utf-8")
     (out / "logic-report.md").write_text(logic.report(ep, fixed, passes), encoding="utf-8")
     left = logic.majors(passes[-1])
     log(f"prepare: {sum(len(p.get('holes', [])) for p in passes)} holes found in {len(passes)} pass(es); "
         f"{left} major left" + (" (see logic-report.md)" if left else ""))
-    if left:  # voicing a script with a major hole wastes the day's voice allowance on an episode no one wants
+    if left and ep.get("owner") != "final":  # voicing a script with a major hole wastes the day's voice allowance on an episode no one wants
+        (out / "checked.json").write_text(json.dumps(fixed, ensure_ascii=False, indent=1), encoding="utf-8")  # as far as it got, for the owner
         raise LogicHoles(f"{left} major hole(s) left after {len(passes)} passes; see {out / 'logic-report.md'}")
     log("prepare: director")
     answer = ask_json(director_llm or llm, director.prompt(fixed, bible, cast, show), lambda a: director.check(fixed, cast, a))

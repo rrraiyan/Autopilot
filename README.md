@@ -104,13 +104,13 @@ Merging code does not change the live dashboard. It is deployed separately, from
 
 More detail: `docs/2026-12-23-handover-for-raiyan.md`, and `docs/2026-12-23-engine-comparison.md` for how this compares with similar projects.
 
-## Paid AIs and Improve shots
+## Paid AIs and Fix scenes
 
 Everything runs on free AIs unless someone picks a paid one on the dashboard's AIs page; the free one takes over if it fails,
-and every call is logged with its cost. After a free explainer is made, its page offers **Improve shots**: tick shots to turn
-into short moving clips, or describe a change to a picture, see the price, confirm, and only those shots change. The original
-video is kept for undo. See [docs/improve-shots.md](docs/improve-shots.md), which also explains why shows keep their drawn
-animation for now.
+and every call is logged with its cost. After an explainer is made, its page offers **Fix scenes**: look through the scenes,
+swap the picture or clip of any of them (free: another one found, or your own file), or pay to turn it into a moving clip or
+change it. Only those scenes change and the original video is kept for undo. See
+[docs/improve-shots.md](docs/improve-shots.md), which also explains why shows keep their drawn animation for now.
 
 ## Set up on your computer
 

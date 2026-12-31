@@ -22,6 +22,7 @@ export interface Env {
 export const DEFAULT_SETTINGS: Record<string, string> = {
   active_profile: "geography",
   topic_mode: "manual",
+  explainer_days: "", // empty is the usual days (subjects.ts)
   video_approval: "on",
   reply_approval: "on",
   reply_daily_cap: "20",

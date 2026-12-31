@@ -103,6 +103,37 @@ def playable(script: Path, show: Path) -> bool:
     return not not_shown(json.loads(script.read_text(encoding="utf-8")), can_show(show, load(show).art))
 
 
+def look_up(dash: "Dashboard", run_id: str, brief: str, show: Path, saved: Path) -> Path | None:
+    """What the web says about an episode's idea, saved beside its script and shown on its page. None when there is nothing:
+    the idea is then written as it was given, because a search that is down must not stop an episode."""
+    from autopilot.shows import lookup
+    from autopilot.shows.show import load
+    if not saved.exists():  # Continue keeps what was found before
+        dash.report(run_id, detail="Looking the topic up on the web first.", log_append="research: started")
+        try:
+            facts = lookup.for_show(brief, load(show).language)
+        except Exception as e:
+            dash.report(run_id, facts=[], log_append=f"research: could not look it up ({type(e).__name__}); writing from the idea alone")
+            return None
+        saved.write_text(json.dumps(facts, ensure_ascii=False, indent=1), encoding="utf-8")
+        dash.report(run_id, facts=facts, detail="The writers' room is writing and judging the script.", log_append=f"research: {len(facts)} facts found")
+    return saved if json.loads(saved.read_text(encoding="utf-8")) else None
+
+
+def send_script(dash: "Dashboard", run_id: str, out: Path, ep: dict, show: Path, notes: list[dict] = (), **report) -> bool:
+    """The script to the dashboard, to be read and changed there. The full one is kept here, for their changes to go into.
+    False when it could not be sent, or the show has no cast file to read names from."""
+    from autopilot.sitcom import owner
+    from autopilot.sitcom.prepare import fingerprint
+    if not (show / "cast.json").exists() or not all(sc.get("lines") for sc in ep.get("scenes") or [{}]):
+        return False
+    ep = owner.plain(ep)
+    v = {**owner.view(ep, json.loads((show / "cast.json").read_text(encoding="utf-8")), notes),
+         "v": fingerprint(json.dumps(ep, ensure_ascii=False, sort_keys=True), json.dumps(list(notes), ensure_ascii=False))}
+    (out / "for-owner.json").write_text(json.dumps({"v": v["v"], "episode": ep}, ensure_ascii=False, indent=1), encoding="utf-8")
+    return dash.report(run_id, script=v, **report) is not None
+
+
 def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resume: bool = False) -> int:
     """A story started from the dashboard's New page: the writers' room writes it from the idea, then the run goes on.
     resume (the dashboard's Continue): keep a script already written, and take Continue on a script that waited for
@@ -121,6 +152,7 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
     room = out / "room"
     room.mkdir(parents=True, exist_ok=True)
     script = room / "script.json"
+    length, read_first = str(info.get("length") or ""), bool(info.get("review"))
     if resume and script.exists() and not playable(script, show):
         dash.report(run_id, log_append="continue: the script used someone or somewhere the show cannot draw; writing it again")
         resume = False  # a new script, so Continue is not a sign-off of it
@@ -132,9 +164,11 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
         dash.report(run_id, stage="script", status="running", detail="The writers' room is writing and judging the script.",
                     log_append="writers' room: started")
         script.unlink(missing_ok=True)
+        facts = look_up(dash, run_id, brief, show, room / "facts.json") if info.get("research") else None
         with (out / "room.log").open("a", encoding="utf-8") as log:
             code = run([sys.executable, "-m", "autopilot.writers_room", "write", "--bible", str(show / "bible.md"), "--brief", brief,
-                        "--out", str(room), "--name", "script"], stdout=log, stderr=subprocess.STDOUT).returncode
+                        "--out", str(room), "--name", "script", *(["--facts", str(facts)] if facts else []),
+                        *(["--length", length] if length else [])], stdout=log, stderr=subprocess.STDOUT).returncode
     if code != 0 or not script.exists():
         tail = (out / "room.log").read_text(encoding="utf-8")[-600:]
         stop = "not signed in" if "Not logged in" in tail else "failed"
@@ -144,12 +178,15 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
     panel = (room / "script.md").read_text(encoding="utf-8") if (room / "script.md").exists() else ""
     if ep.get("flags") and resume:
         dash.report(run_id, log_append="continue: the owner signed off the script (" + ", ".join(ep["flags"]) + ")")
-    elif ep.get("flags"):
+    elif ep.get("flags") and not read_first:  # else it is held after the story check, for them to read
+        send_script(dash, run_id, out, ep, show)
         dash.report(run_id, stage="script", status="stopped", title=ep.get("title"),
                     detail="The script touches religion or a group of people: it waits for your sign-off before voicing.",
                     logic_report=panel, log_append="writers' room: needs the owner's sign-off: " + ", ".join(ep["flags"]))
         return 1
     episode = out / "episode.json"
+    if read_first:
+        ep["read_first"] = True
     episode.write_text(json.dumps(ep, ensure_ascii=False, indent=1), encoding="utf-8")
     dash.report(run_id, stage="logic", status="running", title=ep.get("title"), episode_file=episode.as_posix(),
                 log_append="writers' room: script ready")
@@ -289,7 +326,7 @@ def check_runs(dash: "Dashboard", episodes: list[dict], start) -> None:
             continue
         out = Path("out", run_id)
         live = alive.is_held(alive.marker(out))
-        if e.get("status") in ("running", "waiting") and not live and age(e.get("updated_at")) > STALE:
+        if e.get("status") in ("running", "waiting") and not e.get("resume") and not live and age(e.get("updated_at")) > STALE:
             dash.report(run_id, status="stopped", detail="The run on the PC stopped (the PC was off, or it crashed). Tap Continue.",
                         log_append="watcher: no live process for this run; marked stopped")
             continue

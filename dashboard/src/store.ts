@@ -25,6 +25,19 @@ export async function signedUrl(env: Env, key: string, seconds = 3600): Promise<
   return signed.url;
 }
 
+/** Stores one object from a stream of known size. False when the store is not set up or does not take it. */
+export async function putObject(env: Env, key: string, body: ReadableStream, size: number, type: string): Promise<boolean> {
+  const c = client(env);
+  if (!c) return false;
+  try {
+    const signed = await c.aws.sign(objectUrl(c.base, key), { method: "PUT", headers: { "content-type": type, "x-amz-content-sha256": "UNSIGNED-PAYLOAD" } });
+    const res = await fetch(signed.url, { method: "PUT", headers: signed.headers, body: body.pipeThrough(new FixedLengthStream(size)) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 /** Deletes objects; returns the keys whose delete failed (shortcut: failures are reported, not retried). */
 export async function deleteKeys(env: Env, keys: string[]): Promise<string[]> {
   const c = client(env);

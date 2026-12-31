@@ -84,7 +84,7 @@ describe("explainers", () => {
   it("can be followed from the tap on Start to the video", async () => {
     const at = to(await post("/new", { kind: "explainer", brief: "Black holes" })).split("?")[0], id = Number(at.split("/").pop());
     expect(at).toMatch(/^\/topics\/\d+$/);
-    expect(await text(at)).toContain("made on Monday at 12:00");
+    expect(await text(at)).toContain("every few hours");
     expect(await text("/")).toContain(`href="${at}"`);
     await post(`${at}/comment`, { text: "Mention Sagittarius A" });
     expect((await env.DB.prepare("SELECT note FROM topics WHERE id = ?").bind(id).first<any>()).note).toBe("Mention Sagittarius A");
@@ -93,7 +93,7 @@ describe("explainers", () => {
     for (const progress of ["Research: planning the questions", "Research: reading the sources", "Reels: voicing 4 reels"]) await engine(`/api/videos/${video}`, { metadata: { title: "Black holes", progress } });
     expect(await text(`/videos/${video}`)).toContain("Recording the reels.");
     await engine(`/api/videos/${video}`, { status: "needs_attention", issues: [{ check: "x", detail: "y" }] });
-    expect((await acts(`t:${id}`)).filter((a) => a.kind === "step").map((a) => a.text)).toEqual([expect.stringContaining("Explainer saved, first in line."), "Finding and reading sources.", "Recording the reels.", "It finished, but something needs a look before you approve it."]);
+    expect((await acts(`t:${id}`)).filter((a) => a.kind === "step").map((a) => a.text)).toEqual(["Asked to make this one now.", "Finding and reading sources.", "Recording the reels.", "It finished, but something needs a look before you approve it."]);
   });
 });
 
@@ -180,11 +180,11 @@ describe("the Activity page", () => {
     const all = await feed(c.own);
     expect(all).toHaveLength(6);
     expect(all[0]).toMatch(/Tides.*Rai · Explainer/);
-    expect(all[1]).toMatch(/Asked it to continue\..*Owner · Show one/);
+    expect(all[1]).toMatch(/Asked it to continue\..*Owner · Episode/);
     expect(all[2]).toMatch(/Went wrong/);
     expect(all[3]).toMatch(/Make the vacuum shy.*Owner/);
     expect(all[4]).toMatch(/The cloud, for Rai/);
-    expect(all[5]).toMatch(/A robot vacuum.*Rai · Show one/);
+    expect(all[5]).toMatch(/A robot vacuum.*Rai · Episode/);
     expect((await feed(c.own, "?line=explainers")).join()).not.toContain("vacuum");
     expect((await feed(c.own, "?line=shows")).join()).not.toContain("Tides");
     expect(await text("/", team, c.own)).toContain('href="/activity"');

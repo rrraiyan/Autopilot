@@ -111,12 +111,12 @@ describe("the menu", () => {
   });
 
   it("keeps every other page one tap from its section, with both marked", async () => {
-    const sections: Record<string, string[]> = { "/results": ["/results", "/comments"], "/library": ["/library", "/episodes", "/videos", "/topics"], "/settings": ["/settings", "/channels", "/team"] };
+    const sections: Record<string, string[]> = { "/results": ["/results", "/comments"], "/new": ["/new", "/topics"], "/library": ["/library", "/episodes", "/videos"], "/settings": ["/settings", "/subjects", "/channels", "/team"] };
     for (const [section, pages] of Object.entries(sections)) for (const p of pages) {
       const h = await html(p);
       expect(links(h, '<nav class="scroll"', "</nav>"), p).toEqual(pages);
       expect(h, p).toContain(`<a class="pill on" aria-current="page" href="${p}">`);
-      expect(h.split('<nav class="side">')[1], p).toMatch(new RegExp(`href="${section}" class="on"`));
+      expect(h.split('<nav class="side">')[1], p).toMatch(new RegExp(`href="${section}" class="on(?: make)?"`));
     }
     expect(await html("/calendar")).not.toContain('<nav class="scroll"');
   });

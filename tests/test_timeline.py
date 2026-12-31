@@ -128,3 +128,11 @@ def test_short_spans_fallback_when_no_match():
     # a match that overlaps the first Short falls back too
     spans = short_spans(spoken, bounds, [Short("Sentence 0 of section 0", ""), Short("Sentence 3 of section 0", "")])
     assert len(spans) == 2 and spans[0].end <= spans[1].start
+
+
+def test_a_short_never_runs_into_the_next_sentence():
+    # the voice ran on after the last sentence that fits: no silence was added there
+    lengths = [[10.0, 10.0, 10.0, 60.0]]
+    spoken, bounds = layout(lengths, [["one a", "two b", "three c", "four d"]], gaps=[[0.0, 0.0, 0.0, 0.6]])
+    assert bounds == [(0.0, 90.6)] and spoken[1].start == spoken[0].end
+    assert short_spans(spoken, bounds, [Short("one a", "h")])[0].end == 30.0

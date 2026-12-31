@@ -76,6 +76,9 @@ class Dash:
     def __init__(self):
         self.said = []
 
+    def _call(self, *a, **k):
+        return {}
+
     def report(self, run_id, **k):
         self.said.append(k)
 
