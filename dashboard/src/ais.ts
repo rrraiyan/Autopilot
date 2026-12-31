@@ -60,7 +60,7 @@ export const EXPLAINER_JOBS: Job[] = [
   { id: "explainer.voice", name: "Speak the script", does: "One voice reads the whole video.", usual: "gemini:gemini-3.8-flash-tts", kind: "voice" },
   { id: "explainer.timing", name: "Time the captions", does: "Hears when each word is spoken, for captions and cuts.", usual: "groq:whisper-large-v3-turbo", kind: "timing" },
   { id: "explainer.music", name: "Make the music", does: "Without a pick, a free track is found for the video's mood.", usual: "", kind: "music" }];
-/** Used only on a finished video's Improve shots page, where every price is shown before anything is paid. */
+/** Used only on a finished video's Fix scenes page, where every price is shown before anything is paid. */
 export const IMPROVE_JOBS: Job[] = [
   { id: "explainer.video", name: "Make moving shots", does: "Without a pick, the video AI you have a key for is used.", usual: "", kind: "video" },
   { id: "explainer.edit", name: "Change a picture", does: "Without a pick, the picture AI you have a key for is used.", usual: "", kind: "edit" }];
@@ -170,11 +170,11 @@ export async function handleAis(request: Request, env: Env, who: string): Promis
   const known = keys ? `Keys your last run reported ${esc(when(keys.seen))}, Dhaka time: ${named(keys.services) || "none yet"}.` : "None of your runs has reported its keys yet, so every AI is shown as ready. Start any video or episode and this fills in.";
   const steps = (title: string, rows: Job[]) => `<optgroup label="${title}">${rows.filter((j) => j.kind && OPEN.some(([n]) => takes(j, n))).map((j) => `<option value="${j.id}">${esc(j.name)}</option>`).join("")}</optgroup>`;
   return page("AIs", "/ais", `${aiTabs("/ais")}${state}${reset}<p class="muted">${known} <a href="/ais/keys">Add a key</a></p>
-    <form method="post" action="/ais">${section("Explainers", EXPLAINER_JOBS, true)}${section("Shows", SHOW_JOBS)}${section("Improve shots", IMPROVE_JOBS)}
+    <form method="post" action="/ais">${section("Explainers", EXPLAINER_JOBS, true)}${section("Shows", SHOW_JOBS)}${section("Fix scenes", IMPROVE_JOBS)}
     <button class="big">Save</button></form>
     <details class="card fold"><summary>Advanced: use a model that isn't listed</summary>
       <p class="muted">For a model you found on a service's own site. Pick the step it should do, then copy the model's name exactly as the service writes it.</p>
-      <form method="post" action="/ais"><div class="cols"><label>Step<select name="step">${steps("Explainers", EXPLAINER_JOBS)}${steps("Shows", SHOW_JOBS)}${steps("Improve shots", IMPROVE_JOBS)}</select></label>
+      <form method="post" action="/ais"><div class="cols"><label>Step<select name="step">${steps("Explainers", EXPLAINER_JOBS)}${steps("Shows", SHOW_JOBS)}${steps("Fix scenes", IMPROVE_JOBS)}</select></label>
       <label>Service<select name="service">${OPEN.map(([n, p]) => `<option value="${n}"${n === "openrouter" ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
       <label>Model name<input type="text" name="model" required maxlength="120" placeholder="vendor/model"></label></div><button>Use this model</button></form></details>
     <p class="muted"><small>Claude on a plan is used only for work its own person asked for. Characters and places in shows are painted by the one free AI that keeps a face the same from picture to picture. The free AIs have daily limits, and their makers may use what they are sent to improve them.${last ? ` Last changed ${esc(when(last))}, Dhaka time.` : ""}</small></p>`, { msg: url.searchParams.get("msg") ?? "" });

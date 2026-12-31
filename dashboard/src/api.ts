@@ -38,7 +38,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     await sweepStuck(env);
     return state(env);
   }
-  if (request.method === "GET" && path === "/api/due") return due(env, url.searchParams.get("slot") ?? "");
+  if (request.method === "GET" && path === "/api/due") return due(env, url.searchParams.get("slot") ?? "", url.searchParams.get("fixes") === "1");
   let im: RegExpExecArray | null;
   if (request.method === "GET" && (im = /^\/api\/improve\/(\d+)$/.exec(path))) return engineImprovement(env, Number(im[1]));
   if (request.method !== "POST") return json({ error: "not found" }, 404);

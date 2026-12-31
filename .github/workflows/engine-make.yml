@@ -3,7 +3,7 @@ name: Engine make video
 on:
   schedule:
     - cron: "17 1 * * *"  # early morning in Dhaka, since GitHub starts it up to 10 hours late: the day's explainer, on the days chosen on the dashboard
-    - cron: "23 1-23/3 * * *"  # explainers asked for by hand that could not be started at once
+    - cron: "23 1-23/3 * * *"  # explainers and scene fixes asked for by hand that could not be started at once
   workflow_dispatch:
     inputs:
       topic_id:
@@ -28,6 +28,7 @@ jobs:
       topic_id: ${{ inputs.topic_id || steps.due.outputs.topic_id }}
       person: ${{ inputs.person || steps.due.outputs.person || vars.DEFAULT_PERSON || 'raiyan' }}
       subject: ${{ steps.due.outputs.subject }}
+      improve_video: ${{ inputs.improve_video || steps.due.outputs.improve_video }}
     steps:
       - if: github.event_name == 'schedule'
         uses: actions/checkout@v4
@@ -47,7 +48,7 @@ jobs:
     timeout-minutes: 300
     concurrency:
       # an improvement waits only for the same video's, so it never cancels or delays a video being made
-      group: engine-make-${{ needs.look.outputs.person }}${{ inputs.improve_video && format('-improve-{0}', inputs.improve_video) || '' }}
+      group: engine-make-${{ needs.look.outputs.person }}${{ needs.look.outputs.improve_video && format('-improve-{0}', needs.look.outputs.improve_video) || '' }}
       cancel-in-progress: false
     steps:
       - name: Whose keys
@@ -111,7 +112,7 @@ jobs:
         env:
           TOPIC_ID: ${{ needs.look.outputs.topic_id }}
           SUBJECT: ${{ needs.look.outputs.subject }}
-          IMPROVE_VIDEO: ${{ inputs.improve_video }}
+          IMPROVE_VIDEO: ${{ needs.look.outputs.improve_video }}
           DASHBOARD_PERSON: ${{ needs.look.outputs.person != 'owner' && needs.look.outputs.person || '' }}  # whose free allowance this uses
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
           ENGINE_TOKEN: ${{ secrets.ENGINE_TOKEN }}

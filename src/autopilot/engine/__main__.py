@@ -54,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     with httpx.Client(timeout=60, follow_redirects=True) as client:
         api = Api(env["DASHBOARD_URL"], env["ENGINE_TOKEN"], client, env.get("DASHBOARD_PERSON", ""))
-        if job == "improve":  # the moving shots and picture changes asked for on the Improve shots page
+        if job == "improve":  # the moving shots and picture changes asked for on the Fix scenes page
             return run_job(job, api, lambda: improve_video(api, env, video_id))
         if job == "make":  # the video maker is a separate process and reads GEMINI_API_KEY itself
             return run_job(job, api, lambda: make(api, env, topic_id, subject=subject))

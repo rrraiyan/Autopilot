@@ -1,5 +1,6 @@
 // What explainers are about and when they are made: the owner's own subjects beside the built-in ones, and the days.
 import { Env, getSettings, now, setSetting } from "./db";
+import { nextWaiting } from "./improve";
 import { runnerName } from "./runners";
 import { slugify } from "./shows";
 import { esc, form, page, redirect } from "./ui";
@@ -43,11 +44,15 @@ export function planWords(settings: Record<string, string>, name: (slug: string)
 export const lookFor = (settings: Record<string, string>): string[] => [...new Set([settings.active_profile, ...Object.values(planOf(settings)).filter((s) => s !== "any")])];
 
 /** GET /api/due: what the explainer job should make now. "day": the day's own. "ask": one asked for by hand, first asked first. */
-export async function due(env: Env, slot: string): Promise<Response> {
+export async function due(env: Env, slot: string, fixes = false): Promise<Response> {
   const none = { make: false, topic_id: null, person: "", subject: "" };
   if (slot === "day") {
     const subject = planOf(await getSettings(env))[dhaka().day];
     return Response.json(subject ? { ...none, make: true, subject: subject === "any" ? "" : subject } : none);
+  }
+  if (fixes) {  // scenes to change in a finished explainer; only an engine that knows about them asks for these
+    const fix = await nextWaiting(env);
+    if (fix) return Response.json({ ...none, make: true, person: fix.person, improve_video: fix.id });
   }
   // someone whose keys were never heard from is passed over, so their request can't hold up the others
   const t = await env.DB.prepare(`SELECT id, make_now_by FROM topics WHERE status = 'approved' AND make_now_by IS NOT NULL

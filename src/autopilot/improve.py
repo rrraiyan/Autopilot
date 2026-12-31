@@ -1,4 +1,4 @@
-"""Improve shots: after the free video is made, a person picks shots on the dashboard to make move, or describes a change to a
+"""Fix scenes: after the free video is made, a person picks shots on the dashboard to make move, or describes a change to a
 picture ("replace the tree with a red car"). This makes exactly those, judges every result, and renders the long video again
 from the kit the free run saved (autopilot.rebuild), so only the chosen shots change. Anything that fails keeps its picture.
 
@@ -22,7 +22,7 @@ from pathlib import Path
 
 import httpx
 
-from autopilot import catalog, choices, media, rebuild, trace, videoshots
+from autopilot import catalog, choices, media, rebuild, swap, trace, videoshots
 
 PARALLEL = 3
 EDITORS = ("openai:gpt-image-2.6-sunburst", "fal:openai/gpt-image-2.6/flare/edit")  # the first with a key, unless one is picked
@@ -229,6 +229,10 @@ class Made:
         path = self.cache / part["file"]
         return (path, part["outcome"]) if path.is_file() else None
 
+    def outcomes(self, kind: str, i: int) -> list[dict]:
+        """What every part of this kind made for this shot was, whatever was asked for."""
+        return [p["outcome"] for k, p in self.parts.items() if json.loads(k)[:2] == [kind, i]]
+
     def put(self, kind: str, i: int, change: str, path: Path, outcome: dict) -> Path:
         if outcome.get("status") not in GOOD:
             return path
@@ -254,8 +258,12 @@ def missing(store: "Made", asks: list[dict], kept: list[dict]) -> list[int]:
     for k in kept or []:
         i, change = int(k.get("i", -1)), str(k.get("change") or "").strip()
         ask = next((a for a in asks if int(a.get("i", -2)) == i and str(a.get("change") or "").strip() == change), None)
-        if ask is None:
+        if ask is None or swap.clean(k.get("swap")) != swap.clean(ask.get("swap")):
             continue  # no longer asked for: nothing would be paid for it
+        if swap.clean(k.get("swap")):  # a picture someone has already seen must not turn into another one
+            if store.get("swap", i, swap.ident(k["swap"])) is None and k["swap"]["kind"] == "find":
+                lost.append(i)
+            continue
         move_back = bool(k.get("move") and ask.get("move"))
         if move_back and store.get("move", i, change) is None:
             lost.append(i)
@@ -265,9 +273,11 @@ def missing(store: "Made", asks: list[dict], kept: list[dict]) -> list[int]:
 
 
 def run(folder: Path, asks: list[dict], out: Path, env, client, see=None, jobs=None, mover=None, editor=None, cache: Path | None = None,
-        kept: list[dict] | None = None) -> dict:
+        kept: list[dict] | None = None, finder=None, own=lambda key: None, room: int = 5000) -> dict:
     """Make the asked moves and changes and render the long video again. `asks` is every improvement the video should have,
-    earlier rounds included: what was made before comes back from `cache` at no cost. Returns the result written to
+    earlier rounds included: what was made before comes back from `cache` at no cost. An ask with a "swap" shows another picture,
+    free (autopilot.swap); `finder` searches for it, `own(key)` gives an uploaded file, and `room` is how long the credits may
+    be. Returns the result written to
     <out>/result.json."""
     kit = rebuild.load_kit(folder)
     plan = json.loads((folder / "plan.json").read_text(encoding="utf-8"))
@@ -300,6 +310,10 @@ def run(folder: Path, asks: list[dict], out: Path, env, client, see=None, jobs=N
         if row is None or i >= len(shots):
             return i, None, {"i": i, "status": "failed", "note": "this shot can't be improved"}
         s = shots[i]
+        if i in how:  # a swapped picture is shown as it is: a move or change was priced for the one it replaces
+            return i, swapped.get(i), {"i": i, "swap": how[i]}
+        if s.clip is None:
+            return i, None, {"i": i, "status": "failed", "note": "this scene has no picture to work from"}
         said = row.get("said", "")
         outcome = {"i": i}
         change = str(ask.get("change") or "").strip()
@@ -349,6 +363,8 @@ def run(folder: Path, asks: list[dict], out: Path, env, client, see=None, jobs=N
                     new = replace(s, clip=clip, crop=None, offset=0.0, kind="video")
         return i, new, outcome
 
+    # the free swaps first, one at a time, so no two shots are given the same picture
+    swapped, how = swap.make(kit, asks, rows, store, finder, own, cache / "own")
     with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
         done = list(pool.map(one, asks))
     changed = {i: new for i, new, _ in done if new is not None}
@@ -364,6 +380,10 @@ def run(folder: Path, asks: list[dict], out: Path, env, client, see=None, jobs=N
             final = out / "video.mp4"
             video.replace(final)
             result["video"] = final.name
+            made = {i: o for i, o in how.items() if i in swapped}
+            if made:
+                result["credits"] = swap.credits(kit, made, room)
+            result["thumbs"] = [i for i, s in changed.items() if swap.thumb(s, out / "thumbs" / f"{i}.jpg")]
     (out / "result.json").write_text(json.dumps(result, indent=1, ensure_ascii=False), encoding="utf-8")
     return result
 
@@ -376,18 +396,36 @@ def main(argv=None) -> int:
     parser.add_argument("--profile", help="profile folder under profiles/ (its AIs direct and judge)")
     parser.add_argument("--cache", type=Path, help="where paid results are kept between runs, so nothing is paid twice (default: <out>/cache)")
     args = parser.parse_args(argv)
-    from autopilot.__main__ import build_kit
+    from autopilot import __main__ as maker, captions, pipeline
     from autopilot.profile import load_profile
     asked = json.loads(args.asks.read_text(encoding="utf-8"))
-    asks, kept = asked.get("shots", []), asked.get("kept", [])
-    kit = build_kit(load_profile(args.profile))
-    see = getattr(kit.judge, "llm", None) if kit.judge is not None else None
-    with httpx.Client(timeout=120) as client:
-        result = run(args.kit, asks, args.out, os.environ, client, see=see, cache=args.cache, kept=kept)
+    asks, kept, uploads = asked.get("shots", []), asked.get("kept", []), asked.get("uploads", {})
+    profile = load_profile(args.profile)
+    pipeline.configure_channel(profile.bank_padding, profile.picture_rules)
+    captions.set_look(profile.caption_look)  # the captions are drawn again: in the channel's look, as in the first video
+    kinds = [(swap.clean(a.get("swap")) or {}).get("kind") for a in asks]
+    judge = None
+    if any(k != "own" for k in kinds):  # the owner's own pictures need no AI at all
+        try:
+            judge = maker.build_kit(profile).judge
+        except maker.RunStopped as e:
+            args.out.mkdir(parents=True, exist_ok=True)
+            (args.out / "result.json").write_text(json.dumps({"asked": len(asks), "changed": [], "shots": [], "video": "",
+                "failed": f"{str(e)[:200]}; nothing was made and nothing was paid, so try again later"}, ensure_ascii=False), encoding="utf-8")
+            print(e)
+            return 1
+    see = getattr(judge, "llm", None)
+    files = Path("cache")
+    with httpx.Client(timeout=120) as client, httpx.Client(timeout=60, follow_redirects=True) as web:
+        finder = swap.Finder(
+            maker.choose_finder(os.environ, files, web), maker.image_finder(files, web, profile, os.environ),
+            maker.ai_finder(os.environ, files, web, profile.max_ai_images, profile.ai_style or None), judge) if "find" in kinds else None
+        result = run(args.kit, asks, args.out, os.environ, client, see=see, cache=args.cache, kept=kept, finder=finder,
+                     own=lambda key: Path(uploads[key]) if key in uploads else None, room=int(asked.get("room") or 5000))
     if result.get("failed"):
         print(result["failed"])
         return 1
-    made = sum(1 for o in result["shots"] if any((o.get(k) or {}).get("status") in ("made", "unchecked") for k in ("move", "change")))
+    made = sum(1 for o in result["shots"] if any((o.get(k) or {}).get("status") in ("made", "unchecked") for k in ("move", "change", "swap")))
     print(f"Improved {made} of {len(asks)} shots" + (f"; new video: {args.out / result['video']}" if result["video"] else "; the video is unchanged"))
     return 0 if result["video"] or not asks else 1
 

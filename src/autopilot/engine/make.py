@@ -92,8 +92,13 @@ def _signal(send: Callable[[], None]):
 
 def run_maker(topic: dict, notes_file: Path, out: Path, run=subprocess.run, report=lambda step: None) -> tuple[Path | None, int, list[dict]]:
     # shortcut: the learned notes travel inside the topic dict (key "learned_notes"), because the signature has no other way in
-    notes_file.write_text(f"{topic.get('learned_notes', '')}\n\n{topic.get('note', '')}".strip() + "\n", encoding="utf-8")
-    urls = [line.strip() for line in topic.get("detail", "").splitlines() if line.strip().startswith("http")]
+    detail = topic.get("detail") or ""
+    urls = list(dict.fromkeys(u.rstrip(".,;") for u in re.findall(r"https?://[^\s<>\"]+", detail)))
+    # only what a person typed under their own topic goes to the writer: the detail of a suggestion is the AI's reason for it, or a viewer's words
+    typed = detail if topic.get("source") == "manual" else ""
+    asked = "\n".join(x.strip() for x in (str(topic.get("note") or ""), typed) if x.strip())
+    wanted = f"## What the owner asked for in this video (follow it, within the rules above)\n{asked}" if asked else ""
+    notes_file.write_text(f"{topic.get('learned_notes', '')}\n\n{wanted}".strip() + "\n", encoding="utf-8")
     cmd = [sys.executable, "-m", "autopilot", "--profile", topic["profile"], "--notes", str(notes_file), "--out", str(out)]
     for u in urls:
         cmd += ["--url", u]
@@ -136,7 +141,7 @@ def _sub_env(env: Mapping[str, str]) -> dict:
 
 
 def improve_files(package: Path, run=subprocess.run) -> tuple[list[dict], dict | None]:
-    """What the Improve shots page needs from this package, to upload beside it: the kit packed into one file and the folder of
+    """What the Fix scenes page needs from this package, to upload beside it: the kit packed into one file and the folder of
     small pictures; and the offer (plan.json), which goes into the video's metadata. ([], None) when the run saved no kit."""
     folder = package / "improve"
     plan = _read(folder / "plan.json")
@@ -145,7 +150,7 @@ def improve_files(package: Path, run=subprocess.run) -> tuple[list[dict], dict |
     code = run(["tar", "-cf", str(package / "improve.tar"), "-C", str(package), "--exclude", "improve/thumbs", "--exclude", "improve/.cache", "improve"],
                check=False).returncode
     if code != 0:
-        print(f"Improve shots kit not packed (tar exit {code}): the page will not offer improvements")
+        print(f"Fix scenes kit not packed (tar exit {code}): the page will not offer improvements")
         return [], None
     files = [{"file": "improve.tar", "role": "kit"}]
     if (folder / "thumbs").is_dir():
@@ -214,9 +219,9 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
                 files = upload(package, metadata.get("outputs", []), video, env, run, extra) if metadata else []
             except UploadFailed as e:
                 files = e.files
-                if e.file in {f["file"] for f in extra}:  # only the Improve shots kit is missing: the video itself is fine
+                if e.file in {f["file"] for f in extra}:  # only the Fix scenes kit is missing: the video itself is fine
                     metadata = {k: v for k, v in metadata.items() if k != "improve"}
-                    print(f"Improve shots kit not uploaded ({e.file}): the page will not offer improvements")
+                    print(f"Fix scenes kit not uploaded ({e.file}): the page will not offer improvements")
                 else:
                     issues = [*issues, {"check": "media", "detail": f"upload failed: {e.file}"}]
             status = "needs_attention" if issues else "awaiting_approval"

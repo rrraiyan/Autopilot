@@ -42,7 +42,7 @@ export async function dispatch(env: Env, ref: string, topicId: number, who: stri
   }
 }
 
-/** Starts the cloud job that makes the shots asked for on a video's Improve shots page, on the asker's own keys. */
+/** Starts the cloud job that makes the shots asked for on a video's Fix scenes page, on the asker's own keys. */
 export async function dispatchImprove(env: Env, ref: string, videoId: number, who: string): Promise<DispatchResult> {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return { ok: false, message: "GitHub is not connected to the dashboard, so the cloud can't be started from here." };
   try {

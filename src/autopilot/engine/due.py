@@ -10,7 +10,7 @@ import re
 import sys
 from pathlib import Path
 
-PLAIN = {"topic_id": r"\d+", "person": r"[\w .-]{1,60}", "subject": r"[a-z0-9-]{1,80}"}
+PLAIN = {"topic_id": r"\d+", "person": r"[\w .-]{1,60}", "subject": r"[a-z0-9-]{1,80}", "improve_video": r"\d+"}
 
 
 def main(argv: list[str], dash=None, out: Path | None = None) -> int:
@@ -20,7 +20,7 @@ def main(argv: list[str], dash=None, out: Path | None = None) -> int:
     if dash is None:
         from autopilot.sitcom.dashboard import Dashboard
         dash = Dashboard()
-    answer = dash._call(f"/api/due?slot={argv[0]}")
+    answer = dash._call(f"/api/due?slot={argv[0]}&fixes=1")  # fixes=1: this engine can also be handed a waiting scene fix
     if answer is None or "make" not in answer:
         print("The dashboard did not answer, or it needs its update first.")
         return 1

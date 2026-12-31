@@ -75,11 +75,11 @@ def test_the_check_tells_the_job_what_to_make(tmp_path):
     out = tmp_path / "out"
     dash = Dash({"make": True, "topic_id": 7, "person": "rai", "subject": ""})
     assert due.main(["ask"], dash, out) == 0
-    assert dash.path == "/api/due?slot=ask" and out.read_text().splitlines() == ["make=true", "topic_id=7", "person=rai", "subject="]
+    assert dash.path == "/api/due?slot=ask&fixes=1" and out.read_text().splitlines() == ["make=true", "topic_id=7", "person=rai", "subject=", "improve_video="]
 
 
 def test_the_check_writes_only_plain_values_and_fails_when_the_dashboard_is_silent(tmp_path):
     out = tmp_path / "out"
     due.main(["day"], Dash({"make": True, "topic_id": "7\nx=1", "person": "a;b", "subject": "own-food"}), out)
-    assert out.read_text().splitlines() == ["make=true", "topic_id=", "person=", "subject=own-food"]
+    assert out.read_text().splitlines() == ["make=true", "topic_id=", "person=", "subject=own-food", "improve_video="]
     assert due.main(["day"], Dash(None), out) == 1

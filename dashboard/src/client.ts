@@ -86,24 +86,62 @@ export const APP_JS = `(() => {
     done();
   });
   const improve = document.querySelector("form[data-improve]");
-  if (improve) {  // Improve shots: the running total and the quick picks; the server still repeats the total before anything starts
-    const total = improve.querySelector("[data-total]");
+  if (improve) {  // Fix scenes: what is chosen so far, uploads, the marks on good scenes; the server checks it all again
+    const total = improve.querySelector("[data-total]"), all = (q) => [...improve.querySelectorAll(q)], put = "/videos/" + improve.dataset.improve + "/improve/";
+    const some = (n, one, many) => n ? n + " " + (n === 1 ? one : many) : "";
     const sum = () => {
-      let usd = 0, moves = 0, changes = 0;
-      improve.querySelectorAll("input[data-usd]").forEach((b) => { if (b.checked) { usd += Number(b.dataset.usd); moves++; } });
-      improve.querySelectorAll("textarea[data-usd]").forEach((t) => { if (t.value.trim()) { usd += Number(t.dataset.usd); changes++; } });
-      const what = [moves ? moves + (moves === 1 ? " moving shot" : " moving shots") : "", changes ? changes + (changes === 1 ? " change" : " changes") : ""].filter(Boolean).join(" and ");
-      if (total) total.textContent = what ? what + ", about $" + (Math.ceil(usd * 100 - 1e-9) / 100).toFixed(2) : "Tick shots or describe a change to see the total.";
+      let usd = 0, moves = 0, changes = 0, swaps = 0;
+      all("[data-swap]").forEach((d) => {
+        const on = d.querySelector("input[type=radio]:checked"), v = on ? on.value : "", now = d.querySelector("input[value=now]");
+        if (now ? v !== "now" : v) swaps++;
+        d.querySelector(".iffind input").required = v === "find" && d.querySelector(".iffind input").dataset.must !== undefined;
+        d.querySelector(".iffind input").disabled = v !== "find";
+        d.querySelector(".ifown input[type=text]").required = v === "own";
+        const file = d.querySelector("input[type=file]"), key = d.querySelector(".ifown input[type=hidden]");
+        file.setCustomValidity(v === "own" && !key.value ? (d.dataset.busy ? "Wait until the upload has finished." : "Choose a picture or a clip first.") : "");
+        d.closest(".shot").querySelectorAll("[data-usd]").forEach((x) => { x.disabled = v !== ""; });  // a swapped picture is shown as it is
+      });
+      all("input[data-usd]").forEach((b) => { if (b.checked && !b.disabled) { usd += Number(b.dataset.usd); moves++; } });
+      all("textarea[data-usd]").forEach((t) => { if (t.value.trim() && !t.disabled) { usd += Number(t.dataset.usd); changes++; } });
+      const what = [swaps ? some(swaps, "scene", "scenes") + " to change, free" : "", some(moves, "moving shot", "moving shots"), some(changes, "described change", "described changes")].filter(Boolean).join(", ");
+      if (total) total.textContent = what ? what + (moves || changes ? ". Paid part about $" + (Math.ceil(usd * 100 - 1e-9) / 100).toFixed(2) : "") : "Nothing is chosen yet.";
     };
     improve.addEventListener("input", (e) => {
       const box = e.target.closest && e.target.closest("details");
       if (box && e.target.tagName === "TEXTAREA" && e.target.value.trim()) { box.open = true; box.querySelector("summary").textContent = "Change added"; }
       sum();
     });
-    improve.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => {
-      improve.querySelectorAll("input[data-can]").forEach((c) => { c.checked = b.dataset.pick === "all" || (b.dataset.pick === "key" && c.dataset.key !== undefined); });
+    improve.addEventListener("invalid", (e) => { const d = e.target.closest("details"); if (d) d.open = true; }, true);  // what is missing must be in sight
+    all("input[type=file]").forEach((file) => file.addEventListener("change", async () => {
+      const d = file.closest("[data-swap]"), key = d.querySelector(".ifown input[type=hidden]"), note = d.querySelector("[role=status]"), f = file.files[0];
+      note.dataset.hint = note.dataset.hint || note.textContent;
+      const say = (text, bad) => { note.textContent = text; note.className = bad ? "bad" : "muted"; };
+      key.value = "";
+      const turn = d.dataset.busy = String(Math.random());  // a second file chosen meanwhile wins
+      if (!f) { delete d.dataset.busy; say(note.dataset.hint); sum(); return; }
+      sum();
+      if (f.size > Number(file.dataset.mb) * 1e6) { delete d.dataset.busy; file.value = ""; say("That file is too large. The most is " + file.dataset.mb + " MB.", true); sum(); return; }
+      say("Uploading " + f.name);
+      let got = {};
+      try { got = await (await fetch(file.dataset.upload, { method: "POST", headers: { "content-type": f.type }, body: f })).json(); } catch { got = { error: "The upload did not go through. Try again." }; }
+      if (d.dataset.busy !== turn) return;
+      delete d.dataset.busy;
+      if (got.key) { key.value = got.key; say("Ready: " + f.name); } else { file.value = ""; say(got.error || "The upload did not go through. Try again.", true); }
       sum();
     }));
+    const review = improve.querySelector("[data-review]"), hide = improve.querySelector("[data-hide]"), marks = all("[data-good]");
+    const tally = () => { const n = marks.filter((m) => m.checked).length; review.hidden = !n; review.querySelector("[data-count]").textContent = n + " of " + marks.length + " scenes marked good"; if (!n) { improve.classList.remove("hidegood"); hide.setAttribute("aria-pressed", "false"); hide.textContent = "Hide the good ones"; } };
+    marks.forEach((m) => m.addEventListener("change", async () => {
+      const show = () => { m.closest(".shot").classList.toggle("good", m.checked); tally(); };
+      show();
+      try { if (!(await fetch(put + "good", { method: "POST", body: new URLSearchParams({ i: m.dataset.good, on: m.checked ? "1" : "" }) })).ok) throw 0; } catch { m.checked = !m.checked; show(); }
+    }));
+    hide.addEventListener("click", () => { const on = improve.classList.toggle("hidegood"); hide.setAttribute("aria-pressed", String(on)); hide.textContent = on ? "Show them all" : "Hide the good ones"; });
+    improve.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => {
+      all("input[data-can]").forEach((c) => { if (!c.disabled) c.checked = b.dataset.pick === "all" || (b.dataset.pick === "key" && c.dataset.key !== undefined); });
+      sum();
+    }));
+    tally();
     sum();
   }
   // a length box that isn't showing must not hold up its form
