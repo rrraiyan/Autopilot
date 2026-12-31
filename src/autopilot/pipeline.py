@@ -1285,9 +1285,10 @@ def _render_reels(
         narrated = narrate(voice, texts, folder, voice_cache)  # the voice slot puts a blank line between reels: a clear pause
     narration = folder / "narration.wav"
     voice_issues = [Issue("media", m) for m in narrated.issues]
-    join_wavs([p for ps in narrated.paths for p in ps], [g for gs in tl.gaps_after(narrated.lengths) for g in gs], narration)
+    gaps = narrated.gaps(tl.GAP_SENTENCE, tl.GAP_SECTION)
+    join_wavs([p for ps in narrated.paths for p in ps], [g for gs in gaps for g in gs], narration)
     narration, _ = _finish_audio(narration, folder, music)
-    spoken, bounds = tl.layout(narrated.lengths, texts, narrated.words)
+    spoken, bounds = tl.layout(narrated.lengths, texts, narrated.words, gaps)
     bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
     calllog.step("Reels: choosing pictures and judging them")
     footage = _Footage(find, find_image, find_map, find_ai, bank, vertical=True, avoid=avoid)
@@ -1383,9 +1384,10 @@ def render_package(
         lengths = narrated.lengths
         voice_issues = [Issue("media", m) for m in narrated.issues]  # sentences the recording lacks
         narration = work / "narration.wav"
-        join_wavs([p for ps in narrated.paths for p in ps], [g for gs in tl.gaps_after(lengths) for g in gs], narration)
+        gaps = narrated.gaps(tl.GAP_SENTENCE, tl.GAP_SECTION)
+        join_wavs([p for ps in narrated.paths for p in ps], [g for gs in gaps for g in gs], narration)
         narration, used_music = _finish_audio(narration, work, music)
-        spoken, bounds = tl.layout(lengths, texts, narrated.words)
+        spoken, bounds = tl.layout(lengths, texts, narrated.words, gaps)
         bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
 
         # 2. Shots and on-screen text for the whole video

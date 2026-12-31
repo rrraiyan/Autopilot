@@ -8,7 +8,7 @@ import pytest
 from autopilot.align import Alignment, SentenceTimes, Word, spread_words
 from autopilot import calllog, voice as voice_module
 from autopilot.align import align_words
-from autopilot.voice import CHUNK_WORDS, Narration, even_pace, GeminiVoice, quiet_point, VoiceError, VoiceSlot, cache_key, chunk_text, make_chunks, voice_sentences, wav_seconds
+from autopilot.voice import CHUNK_WORDS, Narration, even_pace, GeminiVoice, join_wavs, VoiceError, VoiceSlot, cache_key, chunk_text, make_chunks, voice_sentences, wav_seconds
 
 
 def write_wav(path, seconds):
@@ -324,12 +324,102 @@ def test_punctuation_only_tokens_are_not_words():
     assert [w.text for w in out.sentences[0].words] == ["Rome", "fell."] and out.matched == [[True, True]]
 
 
-def test_cuts_fall_at_the_quietest_moment_between_sentences():
-    rate = 24000
-    loud = array_of(rate, 1.0, 8000) + array_of(rate, 0.3, 40) + array_of(rate, 0.7, 8000)  # a faint breath inside the gap
-    cut = quiet_point(loud, rate, 0.9, 1.9)  # whisper said sentence 1 ended at 0.9 and 2 began at 1.9
-    assert 1.0 <= cut <= 1.3  # inside the quiet part, not at the 0.9 s end or the middle of the gap
-    assert quiet_point(bytes(48000), rate, 0.2, 0.4) == pytest.approx(0.3, abs=0.01)  # all silence: the middle
+# ---- cutting a recording into sentences: never inside a word (31 Dec: last letters cut off, pauses in the middle of a word) ----
+
+def recording(tmp_path, *parts, rate=24000):
+    """A recording from (seconds, amplitude) parts; the sound is a tone, silence is a faint hiss."""
+    import numpy as np
+
+    noise = np.random.default_rng(3)
+    pcm = [amp * np.sin(np.arange(round(sec * rate)) * 0.05) + noise.normal(0, 4, round(sec * rate)) for sec, amp in parts]
+    path = tmp_path / "take.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(np.concatenate(pcm).astype("<i2").tobytes())
+    return path
+
+
+def sliced(tmp_path, path, *heard, sections=None):
+    """The recording cut into sentences that were heard at these (start, end) times; `sections`: the section of each."""
+    sections = sections or [0] * len(heard)
+    chunk = [(n, sections[:k].count(n), f"line {k}") for k, n in enumerate(sections)]
+    out = Narration(*[[[] for _ in set(sections)] for _ in range(3)], pauses=[[] for _ in set(sections)])
+    times = [SentenceTimes(a, b, [Word("line", a, (a + b) / 2), Word(str(k), (a + b) / 2, b)]) for k, (a, b) in enumerate(heard)]
+    VoiceSlot._slice(path, Alignment(1.0, times), chunk, tmp_path, out)
+    return out
+
+
+def loudest(path, start, end):
+    import numpy as np
+
+    with wave.open(str(path)) as w:
+        pcm = np.frombuffer(w.readframes(w.getnframes()), "<i2")
+        return int(np.abs(pcm[round(start * w.getframerate()) : round(end * w.getframerate())]).max())
+
+
+def test_a_sentence_heard_to_end_too_early_keeps_its_last_word(tmp_path):
+    # the voice speaks to 2.0, pauses, goes on at 2.4; the listener says the first ends and the second starts at 1.7
+    path = recording(tmp_path, (0.2, 0), (1.8, 8000), (0.4, 0), (1.6, 8000), (0.3, 0))
+    out = sliced(tmp_path, path, (0.2, 1.7), (1.7, 4.0))
+    end = 0.1 + out.lengths[0][0]  # the first piece starts 0.1 s before the first sound
+    assert 2.05 < end < 2.35
+    assert loudest(out.paths[0][0], out.lengths[0][0] - 0.05, 99) < 100 and loudest(out.paths[0][1], 0, 0.05) < 100
+    assert out.pauses[0][0] == pytest.approx(0.4, abs=0.03)
+
+
+def test_no_silence_goes_where_the_voice_ran_on(tmp_path):
+    path = recording(tmp_path, (0.2, 0), (4.0, 8000), (0.3, 0))
+    out = sliced(tmp_path, path, (0.2, 2.0), (2.0, 4.2))
+    assert out.pauses[0][0] is None and out.gaps(0.25, 0.6)[0][0] == 0.0
+    joined = tmp_path / "joined.wav"
+    join_wavs(out.paths[0], [0.0, 0.0], joined)
+    with wave.open(str(path)) as a, wave.open(str(joined)) as b:  # joined again it is the recording, sample for sample
+        assert b.readframes(b.getnframes()) in a.readframes(a.getnframes())
+
+
+def test_a_short_dip_inside_a_word_is_not_a_pause(tmp_path):
+    path = recording(tmp_path, (0.2, 0), (1.5, 8000), (0.1, 0), (0.4, 8000), (0.3, 0), (1.5, 8000), (0.3, 0))
+    out = sliced(tmp_path, path, (0.2, 1.75), (1.75, 4.0))  # heard right at the closed lips of a "p"
+    assert 2.25 < 0.1 + out.lengths[0][0] < 2.45
+
+
+def test_the_first_and_last_sound_are_kept_whole(tmp_path):
+    path = recording(tmp_path, (0.5, 0), (3.0, 8000), (0.5, 0))
+    out = sliced(tmp_path, path, (0.9, 2.8))  # heard to start 0.4 s late and end 0.7 s early
+    assert 3.2 < out.lengths[0][0] < 3.4 and loudest(out.paths[0][0], 0, 0.05) < 100
+    assert loudest(out.paths[0][0], out.lengths[0][0] - 0.1, 99) < 100
+
+
+def test_the_voice_own_pause_counts_towards_the_silence_added():
+    out = Narration(lengths=[[1, 1, 1, 1], [1]], pauses=[[0.2, 0.4, 0.9, 0.5], [0.3]])
+    assert out.gaps(0.25, 0.6) == [pytest.approx([0.25, 0.1, 0.0, 0.35]), pytest.approx([0.55])]
+    assert Narration(lengths=[[1, 1], [1]]).gaps(0.25, 0.6) == [[0.25, 0.6], [0.6]]  # sentences recorded one by one: as always
+
+
+def test_words_stay_inside_the_sound_of_their_sentence(tmp_path):
+    path = recording(tmp_path, (0.2, 0), (1.8, 8000), (0.4, 0), (1.6, 8000), (0.3, 0))
+    out = sliced(tmp_path, path, (0.2, 1.7), (1.7, 4.0))
+    first = out.words[0][1][0]
+    assert first.start == pytest.approx(0.2, abs=0.03)  # half of the pause comes before the word, not the word itself
+
+
+def test_the_pace_change_leaves_no_edge_between_sentences(tmp_path):
+    out = pace_narration(tmp_path, [(100, 10.0), (100, 10.0)])
+    path = recording(tmp_path, (12.0, 8000))
+    slow = sliced(tmp_path, path, (0.0, 6.0), (6.0, 12.0))
+    out.paths.append([p.rename(tmp_path / f"s2_{j}.wav") for j, p in enumerate(slow.paths[0])])
+    out.lengths.append(slow.lengths[0])
+    out.words.append([spread_words(" ".join(["w"] * 50), 0.0, x) for x in slow.lengths[0]])
+    out.pauses = [[0.5], [0.5], slow.pauses[0]]
+    before = sum(out.lengths[2])
+    even_pace(out)
+    assert sum(out.lengths[2]) == pytest.approx(before / 1.12, abs=0.1)
+    a, b = out.paths[2]
+    assert out.lengths[2] == [wav_seconds(a), wav_seconds(b)]
+    assert loudest(a, out.lengths[2][0] - 0.01, 99) > 7000 and loudest(b, 0, 0.01) > 7000  # the tone runs through the join
+    assert not list(tmp_path.glob("*_whole.wav")) and not list(tmp_path.glob("*_pace.wav"))
 
 
 def array_of(rate, seconds, amplitude):
