@@ -252,7 +252,7 @@ def render_shots(shots: list[dict], work: Path, scale: int, step: int, engine: s
                  samples: int = 16, jobs: int = 1) -> list[Path]:
     """Render every shot (one Blender run per shot) and encode each as a clip of exactly its length.
 
-    Blender can crash on this laptop's graphics driver; a crash loses only the frame in progress: the shot is run
+    Blender can crash on some graphics drivers; a crash loses only the frame in progress: the shot is run
     again, keeping the frames already on disk.
     """
     frames_dir = work / "frames"

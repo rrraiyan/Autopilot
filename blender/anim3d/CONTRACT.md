@@ -49,16 +49,16 @@ Every module imports shared helpers from `core.py` and must not change `core.py`
   - Keys a camera for `shot["camera"]`: move, framing, angle, subject. Frames 9:16 or 16:9 from `shot["size"]`.
   - Depth of field focused on the subject's head. Never inside a wall: stays within `set_info.radius - 0.3` of the centre. Smooth, with no jitter except for `handheld`.
 
-## render_shot.py — the entry point (owned by the camera module's builder)
+## render_shot.py — the entry point
 
 1. Read the spec. Run `spec.validate(shot, {n: list(m) for n, m in MARKS.items()}, CHARACTERS)`; stop with the problems listed if there are any.
 2. `core.reset_scene()`, then `build_set`, `build_character` for each cast member, `animate` each character in cast order, `set_info.ambient` plus `key_event` for each event, then `setup_camera`.
-3. Render settings: EEVEE (or Cycles with `--engine cycles`), AgX, the given scale and samples. Render each frame as its own still: Blender's animation render left early frames dark here.
+3. Render settings: EEVEE (or Cycles with `--engine cycles`), AgX, the given scale and samples. Render each frame as its own still: Blender's animation render left early frames dark.
 4. Write `frame_%04d.png` into `--out`.
 
-## cloud/blender_app.py — rendering on Modal (owned by the camera module's builder)
+## cloud/blender_app.py — rendering on Modal
 
 - A Modal app with Blender installed in the container image (the official Linux build).
 - One function renders a range of frames for a spec. A `main` splits a shot's frames across many containers, collects the PNGs and encodes an mp4 with FFmpeg.
 - Modal has no GPU here: default to Cycles on CPU, with an option to try EEVEE.
-- It can't be run on Prangon's laptop (no Modal sign-in), so keep it small and readable, and say what is untested.
+- Needs a Modal sign-in, so keep it small and readable.

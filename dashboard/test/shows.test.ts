@@ -19,7 +19,7 @@ beforeEach(async () => {
 });
 
 describe("shows", () => {
-  it("lists series projects and Raiyan's explainers as a project; old /shows links redirect", async () => {
+  it("lists series projects and the explainers as a project; old /shows links redirect", async () => {
     await env.DB.prepare("INSERT INTO shows (slug, name, genre, status, created_at, updated_at, kind) VALUES ('explainers','Explainers','explainer','ready','x','x','explainers')").run();
     await engine("/api/shows/night-guard", { name: "Night Guard", genre: "horror", status: "ready" });
     const html = await get("/projects");

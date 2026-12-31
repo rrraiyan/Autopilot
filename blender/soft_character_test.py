@@ -694,7 +694,7 @@ else:
     for f in frames:
         scene.frame_set(f)
         scene.render.filepath = str(out / f"frame_{f:04d}.png")
-        # On this laptop's graphics chip a frame sometimes renders with the lights missing (nearly black).
+        # On some graphics chips a frame now and then renders with the lights missing (nearly black).
         # Check each frame's brightness and render it again, up to 4 tries.
         for attempt in range(4):
             bpy.ops.render.render(write_still=True)

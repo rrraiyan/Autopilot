@@ -4,8 +4,8 @@
         --out out/shot1 [--first N --last N --scale 50 --samples 16 --still N --engine eevee|cycles --time-limit 20]
 
 Writes frame_0001.png, frame_0002.png ... into --out. Each frame is rendered as its own still (Blender's animation
-render left early frames dark here). With EEVEE, a frame that comes out nearly black (this laptop's graphics chip
-sometimes drops the lights) is rendered again, up to 4 tries.
+render left early frames dark). With EEVEE, a frame that comes out nearly black (some graphics chips
+now and then drop the lights) is rendered again, up to 4 tries.
 """
 import argparse
 import json

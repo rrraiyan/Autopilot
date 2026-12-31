@@ -142,7 +142,7 @@ def run_case(name, out, scale, samples):
     scene.frame_start, scene.frame_end = 1, total
     scene.frame_set(frame)
     scene.render.filepath = str(out / f"{name}_f{frame:03d}.png")
-    for attempt in range(4):  # EEVEE on this laptop sometimes drops the lights: render again if dark
+    for attempt in range(4):  # EEVEE on some graphics chips drops the lights: render again if dark
         bpy.ops.render.render(write_still=True)
         img = bpy.data.images.load(scene.render.filepath, check_existing=False)
         px = img.pixels[:]

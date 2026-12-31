@@ -10,13 +10,13 @@ Screen names marked (*) were not checked on a live Google screen, so the wording
 4. Do the same for **YouTube Analytics API**.
 5. Open https://console.cloud.google.com/auth/overview/personal and set the app up as **Personal** (*).
    Personal means only you use it. The sign-in then doesn't run out every 7 days, and Google shows no "unverified app" warning.
-   This choice can't be changed later for that project. When clients arrive, we make a second project for them.
+   This choice can't be changed later for that project. Use a second project for channels that belong to someone else.
 6. Open https://console.developers.google.com/auth/clients and click **Create client**.
 7. Choose **Desktop app**, give it a name and click **Create**.
 8. Keep the window open. Google shows the client secret only this once.
 
 ## B. Put the two values on the PC
-1. Open `C:\Claude\Projects\youtube-autopilot\.env` in Notepad.
+1. Open the `.env` file in the project folder.
 2. Add these two lines, with your own values after the equals signs:
    ```
    YOUTUBE_CLIENT_ID=
@@ -37,7 +37,7 @@ From then on, approved videos upload by themselves. The app can upload videos an
 ## Good to know
 - Videos are marked "not made for kids".
 - The AI label is left unset. YouTube asks for it on realistic content, and says non-realistic animation doesn't need it.
-- YouTube allows 100 uploads a day through this route, far more than we make.
+- YouTube allows 100 uploads a day through this route, far more than one channel needs.
 - To disconnect: delete `.youtube\bangla-comedy.json`, and remove the app at https://myaccount.google.com/permissions.
 
 Sources, checked 23 December 2026:

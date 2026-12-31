@@ -1,5 +1,5 @@
 // The front of the dashboard: Home (what needs you, what is being made, what goes out next), Create (start an episode or
-// an explainer in one step) and Library (everything made). Explainer data and actions are Raiyan's, reused as they are.
+// an explainer in one step) and Library (everything made). Explainer data and actions are reused as they are.
 import { Activity, did, roadCard } from "./activity";
 import { Env, decide, getSettings, now } from "./db";
 import { ART, artOf, budgetHtml, spendHtml, engineNote, EpisodeRow, engineWords, pcStatus, runCard, STATUS_WORDS } from "./episodes";

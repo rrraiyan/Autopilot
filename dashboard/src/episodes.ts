@@ -1,5 +1,5 @@
 // Sitcom episodes: owner pages under /episodes and engine API under /api/episodes.
-// Added next to Raiyan's explainer pages; it reads and writes only the episodes table (plus a row in
+// Added next to the explainer pages; it reads and writes only the episodes table (plus a row in
 // decisions when the owner approves or rejects), so nothing of the explainer side changes.
 import { Activity, activityOf, answer, commentText, did, EPISODE_STEPS, isQuestion, lasted, noteStatement, panel, reached, roadCard, talk, Where } from "./activity";
 import { Env, now } from "./db";

@@ -25,7 +25,7 @@ image = (
     .pip_install("torch", "torchvision", index_url="https://download.pytorch.org/whl/cpu", extra_index_url="https://pypi.org/simple")
     .pip_install(*DEPS)
     .env({"PYTHONPATH": f"{APP}/src", "PYTHONUNBUFFERED": "1", "HF_HOME": "/vol/cache/hf", "TORCH_HOME": "/vol/cache/torch",
-          "AUTOPILOT_MUSIC": "/vol/cache/music"})  # the owner's tracks, <profile>/ inside: see HANDOVER.md "Run it in the cloud"
+          "AUTOPILOT_MUSIC": "/vol/cache/music"})  # the owner's tracks, <profile>/ inside: see cloud/README.md
     # local code is mounted at start-up, so editing src/ does not rebuild the image
     .add_local_dir(ROOT / "src", f"{APP}/src", ignore=["**/__pycache__", "**/*.pyc"])
     .add_local_dir(ROOT / "profiles", f"{APP}/profiles")

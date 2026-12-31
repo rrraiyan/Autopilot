@@ -1,42 +1,31 @@
-# Story mode: continue here
+# Story mode
 
-For anyone picking up story mode with their own keys. Written 26 November 2026.
+Short animated episodes with recurring characters. The included series is "Lighthouse Tales": two keepers, Elias and Tom, as carved and painted wooden figurines. An episode runs about 60 to 75 seconds, with a hook, a twist and a two-choice ending ("A or B? Comment below") that the next part follows.
 
-## Where it stands
+The code is in `src/autopilot/story.py` (writer, series bible, shots, voice, captions, render) and `src/autopilot/story_images.py` (picture client and checks). The series lives in `profiles/lighthouse-tales/`.
 
-- Code and tests are done: `src/autopilot/story.py` (writer, series bible, shots, voice, captions, render), `src/autopilot/story_images.py` (Cloudflare FLUX client, Gemini vision check, re-roll), `profiles/lighthouse-tales/` (profile, playbook, series bible), `tests/test_story.py` (22 tests).
-- A trial run with stand-in pictures worked: real writer and voice, a 74-second episode, about 5 minutes on a laptop.
-- **No real episode exists yet.** Cloudflare's free daily image allowance was used up on 26 November, so the two character reference pictures were never made (`profiles/lighthouse-tales/refs/` is empty).
-- The series: "Lighthouse Tales", two keepers (Elias and Tom) as carved, painted wooden figurines. Each episode is about 60 to 75 seconds: hook, twist, and a two-choice ending ("A or B? Comment below"). Part 2 follows the comments.
+## Set up
 
-## Set up (once)
+1. Install `uv`, then run `uv sync --extra voice`.
+2. Copy `.env.example` to `.env` and fill in at least `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN`. `GROQ_API_KEY` is optional.
+3. Check: `uv run pytest -q tests/test_story.py` should pass.
 
-1. Get access to the GitHub repository from Raiyan, then: `git clone` it and stay on `main`.
-2. Install `uv`, then `uv sync --extra voice`.
-3. Copy `.env.example` to `.env` and fill in at least `GEMINI_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN` (your own). `GROQ_API_KEY` is optional.
-4. Check: `uv run pytest -q tests/test_story.py` should pass.
+## Make an episode
 
-## Steps left, in order
+1. **Character pictures (once per series):** `uv run --env-file .env python -m autopilot.story --refs-only`
+   They are saved in `profiles/lighthouse-tales/refs/`. Check them against the descriptions in `series.toml`; delete one and run again to redraw it. Every later episode reuses them, so commit the pair you keep.
+2. **Episode:** `uv run --env-file .env python -m autopilot.story --premise "the lighthouse lamp lights itself at dusk though both keepers are downstairs"`
+   The package lands in `out/story/ep1-.../`: `episode.mp4`, `contact.jpg` (one frame per shot), `script.json` and `metadata.json`.
+3. **Check** `contact.jpg` and the `checks` in `metadata.json`: the right number of figures, the right outfits, a sensible size, and no stray figures.
+4. **Log it in the series bible:** `uv run python -m autopilot.story --log out/story/<episode folder>/script.json`, or add `--update-bible` to step 2.
+5. **Next part:** `--continue-with A` or `--continue-with B`.
 
-1. **Make the two character pictures** (about 2 to 4 image calls):
-   `uv run python -m autopilot.story --refs-only`
-   They are saved in `profiles/lighthouse-tales/refs/`. Open them and check: one wooden figurine each, outfits as described in `series.toml`, no human skin, small painted dot eyes, no cartoon face. If one is wrong, delete it and run again.
-   **Commit the two pictures** once they look right. Every later episode reuses them, so everyone must share the same pair.
-2. **Make one episode:**
-   `uv run python -m autopilot.story --premise "the lighthouse lamp lights itself at dusk though both keepers are downstairs"`
-   The package lands in `out/story/ep1-.../`: `episode.mp4`, `contact.jpg` (one frame per shot), `script.json`, `metadata.json`.
-3. **Check every shot** in `contact.jpg` and `metadata.json` (`checks`, `shots`): right number of figures, right outfits, human-sized (not tiny, not standing on a table), no stray figures. Write down how many failed and why. The owner's complaint about the hand-made pilot was "animation too basic and inconsistent" (the keeper shrank and stood on a table, stray mannequins appeared), so these are the things to look for.
-4. **Fix the "ghost head"**: on the trial run the layered character motion (`src/autopilot/motion.py`) showed a faint second head. Reproduce it on a real episode, then fix it or fall back to a plain slow zoom for that shot.
-5. **Log the episode** in the series bible: `uv run python -m autopilot.story --log out/story/<episode folder>/script.json` (or add `--update-bible` to step 2). Part 2: `--continue-with A` or `B`.
-6. **Optional, cloud:** `PYTHONUTF8=1 uv run --with modal modal run --detach cloud/modal_app.py --profile lighthouse-tales --story --topic "<premise>"` with your own Modal account and its secret `autopilot-keys` (see `cloud/README.md`). The Modal image may lack `transformers` and `opencv` for layered motion; add them to `DEPS` in `cloud/modal_app.py` if it fails.
+To run it on Modal: `PYTHONUTF8=1 uv run --with modal modal run --detach cloud/modal_app.py --profile lighthouse-tales --story --topic "<premise>"` (see [cloud/README.md](../cloud/README.md)).
 
-## Limits to know
+For the version with 3D characters, see `src/autopilot/story3d.py` and `blender/`.
 
-- **Cloudflare free tier:** 10,000 "neurons" a day. One episode needs about 20 to 35 pictures; the code stops at 35 image calls per run (`--max-images` changes it). Cloudflare's pricing page says the allowance resets at 00:00 UTC; on 26 November it still refused after that, cause unknown.
-- Pictures are cached in `cache/story/`, so a rerun of the same shot costs nothing.
-- Models: pictures `@cf/black-forest-labs/flux-2-klein-4b`, picture check `gemini-flash-latest`, voice `gemini-3.8-flash-tts` (falls back to Kokoro).
-- Whether Cloudflare moved the FLUX models to its paid plan (some Workers AI models moved on 28 July 2026) is not confirmed.
+## Limits
 
-## When you're done
-
-Push to your own branch, open a pull request into `main`, add a row to the "Video ledger" in `HANDOVER.md`, and share `episode.mp4` with Raiyan (videos are not in git).
+- One episode needs about 20 to 35 pictures. A run stops at 35 picture calls (`--max-images` changes it), and Cloudflare's free allowance covers about one episode a day.
+- Pictures are cached in `cache/story/`, so running the same shot again costs nothing.
+- Layered character motion can show a faint double edge around a head. A plain slow zoom avoids it.

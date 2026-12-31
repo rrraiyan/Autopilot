@@ -18,7 +18,7 @@ const login = (password: string, origin = ORIGIN) =>
 const cookieFrom = (res: Response) => (res.headers.get("set-cookie") ?? "").split(";")[0];
 
 describe("optional password sign-in", () => {
-  it("is off without the secret: Raiyan's behaviour is unchanged", async () => {
+  it("is off without the secret: Cloudflare Access works as before", async () => {
     expect((await call(new Request(`${ORIGIN}/`), env)).status).toBe(403);
     expect((await call(new Request(`${ORIGIN}/login`), env)).status).toBe(403);
   });

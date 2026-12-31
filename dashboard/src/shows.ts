@@ -1,6 +1,6 @@
 // Shows: one folder per series, grouped by genre. Anyone signed in can start a new show from a name, a genre, a premise
 // and a few lines about the characters; the engine builds it (Claude writes the bible and cast, the painter draws everyone)
-// and sends back small preview pictures. Explainers are Raiyan's and stay on his pages.
+// and sends back small preview pictures. Explainers have pages of their own.
 import { Activity, activityOf, answer, commentText, did, isQuestion, noteStatement, panel, reached, SHOW_STEPS, talk, Where } from "./activity";
 import { Env, now } from "./db";
 import { logPanel } from "./log";

@@ -1,7 +1,7 @@
 # Keys
 
 Every key is a GitHub secret (Settings, Secrets and variables, Actions). Each person adds their own with their name on
-the end, for example `GROQ_API_KEY_RAIYAN`. The name matches the person's dashboard name in capitals, with anything
+the end, for example `GROQ_API_KEY_ALEX`. The name matches the person's dashboard name in capitals, with anything
 other than letters and digits turned into `_`. A new person needs only new secrets and a dashboard invite; for shows,
 also an entry in the `SHOWS_PEOPLE` variable.
 
