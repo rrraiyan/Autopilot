@@ -72,7 +72,7 @@ async function state(env: Env): Promise<Response> {
     db
       // an approved topic is made whatever subject is chosen now: the subject only steers new suggestions. One asked for by
       // someone who was removed since is in line like any other
-      .prepare("SELECT t.*, CASE WHEN make_now_by LIKE 'invite:%' AND NOT EXISTS (SELECT 1 FROM invites i WHERE 'invite:' || i.name = make_now_by AND i.revoked = 0) THEN NULL ELSE make_now_by END AS make_now_by FROM topics t WHERE status = 'approved' OR (status = 'proposed' AND profile IN (SELECT value FROM json_each(?))) ORDER BY priority DESC, score DESC, id")
+      .prepare("SELECT t.*, (make_now_by LIKE 'invite:%' AND NOT EXISTS (SELECT 1 FROM invites i WHERE 'invite:' || i.name = make_now_by AND i.revoked = 0)) AS asker_gone FROM topics t WHERE status = 'approved' OR (status = 'proposed' AND profile IN (SELECT value FROM json_each(?))) ORDER BY priority DESC, score DESC, id")
       .bind(JSON.stringify(look)),
     db.prepare("SELECT id, youtube_url FROM videos WHERE youtube_url != '' AND updated_at >= ?").bind(cutoff),
     db.prepare(
@@ -89,7 +89,7 @@ async function state(env: Env): Promise<Response> {
     settings,
     look_for: look,
     subjects: await engineSubjects(env),
-    topics: topics.results,
+    topics: (topics.results as any[]).map(({ asker_gone, ...t }) => (asker_gone ? { ...t, make_now_by: null } : t)),
     videos: videos.results,
     replies: replies.results,
     known_comment_ids: (known.results as { id: string }[]).map((r) => r.id),

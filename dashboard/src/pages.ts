@@ -206,7 +206,7 @@ export async function attention(env: Env): Promise<{ review: string; problems: s
   const card = (inner: string) => `<div class="card">${inner}</div>`;
   let review = "", problems = "";
   for (const v of waiting.results as unknown as VideoRow[]) {
-    review += card(`<h3><a href="/videos/${v.id}">${esc(videoTitle(v))}</a></h3><small>Explainer, waiting for your approval</small><div class="row"><a class="btn main" href="/videos/${v.id}">Watch first</a>${button(`/videos/${v.id}/approve`, "Approve")}</div>`);
+    review += card(`<h3><a href="/videos/${v.id}">${esc(videoTitle(v))}</a></h3><small>Explainer, waiting for your approval</small><div class="row"><a class="btn main" href="/videos/${v.id}">Watch first</a><form method="post" action="/videos/${v.id}/approve"><input type="hidden" name="version" value="${esc(versionOf(jsonOr<FileEntry[]>(v.files, [])))}"><button>Approve</button></form></div>`);
   }
   const all = replies.results as any[];
   for (const c of all.slice(0, 5)) {
@@ -364,7 +364,7 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
     // the page may be older than the picture credits, which change with the scenes: an untouched description is left as it is now
     const seen = f.has("description_was") ? lines(field(f, "description_was")) : before.description;
     if (next.description.trim() === seen.trim()) next.description = before.description;
-    else if (seen.trim() !== lines(before.description).trim()) return page("Not saved", "/videos", `<p class="lead">The description changed since you opened the page, because the scenes did. Copy your words from here into the newest one.</p><label>What you wrote<textarea readonly rows="12">${esc(next.description)}</textarea></label><a class="btn main" href="${back}">Open the newest one</a>`, { back: [back, "The video"] });
+    else if (seen.trim() !== lines(before.description).trim()) return page("Not saved", "/videos", `<p class="lead">The description changed since you opened the page. Copy what you wrote from here into the newest one.</p><label>Title<input type="text" readonly value="${esc(next.title)}"></label><label>Tags<input type="text" readonly value="${esc(next.tags.join(", "))}"></label><label>Description<textarea readonly rows="12">${esc(next.description)}</textarea></label><a class="btn main" href="${back}">Open the newest one</a>`, { back: [back, "The video"] });
     const after: Record<string, string> = { title: next.title, description: next.description, tags: next.tags.join(", ") };
     const changed = Object.keys(after).filter((k) => after[k] !== before[k]);
     if (!changed.length) return redirect(back, "Nothing changed.");

@@ -150,7 +150,7 @@ export const APP_JS = `(() => {
       if (e.persisted) return;  // kept whole by the browser; the page is loaded again and comes back here
       const was = store(kept);
       store(kept, null);
-      if (!was || !(["back_forward", "reload"].includes(kind) || /\/improve(\/price)?$/.test(document.referrer))) return;
+      if (!was || !(["back_forward", "reload"].includes(kind) || /[/]improve([/]price)?$/.test(document.referrer))) return;
       all("input[type=checkbox][name]").forEach((c) => { c.checked = was.some(([k]) => k === c.name); });
       was.forEach(([k, v]) => all('[name="' + k + '"]').forEach((x) => {
         if (x.type === "radio") x.checked = x.value === v; else if (x.type !== "checkbox") x.value = v;
