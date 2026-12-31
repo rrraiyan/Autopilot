@@ -46,6 +46,24 @@ def _grouped(credits: list[str]) -> list[str]:
     return [n + (f" x{names.count(n)}" if names.count(n) > 1 else "") for n in seen]
 
 
+def credit_lines(clips: list[Clip | None]) -> list[str]:
+    """One credit line per picture, in order of appearance, the shared ones last. Credits the licence does not ask for (stock
+    sites, public domain, CC0) share one line each kind, so the description stays under YouTube's limit; every licence that needs
+    a credit keeps its own line. A picture with no page (the owner's own upload) is credited as they wrote it."""
+    lines = [_shared_credit(c) or (f"{_short_author(c.author)} - {c.page_url}" if c.page_url else c.author) for c in clips if c]
+    credits = sorted({x for x in lines if x}, key=lines.index)
+    return [x for x in credits if x not in SHARED] + [x for x in SHARED if x in credits]
+
+
+def footage_block(credits: list[str], room: int = DESCRIPTION_LIMIT) -> str:
+    """The credits as the description shows them: every link when that fits in `room` characters, else one line per creator and
+    licence. "" when there is nothing to credit."""
+    if not credits:
+        return ""
+    full = "Footage:\n" + "\n".join(credits)
+    return full if len(full) <= room else "Footage (links to every picture in the pinned comment):\n" + "\n".join(_grouped(credits))
+
+
 def _write_json(path: Path, data) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -76,18 +94,13 @@ def write_package(
     for n, source in enumerate(sources):
         (out_dir / "sources" / f"{n}.txt").write_text(f"{source.url}\n\n{source.text}", encoding="utf-8")
     cited = {c.source_url for section in script.sections for c in section.claims}
-    # credits the licence does not ask for (stock sites, public domain, CC0) share one line each kind, so the
-    # description stays under YouTube's limit; every licence that needs a credit keeps its own line
-    lines = [_shared_credit(c) or f"{_short_author(c.author)} - {c.page_url}" for c in clips if c]
-    credits = sorted(set(lines), key=lines.index)
-    credits = [x for x in credits if x not in SHARED] + [x for x in SHARED if x in credits]
+    credits = credit_lines(clips)
     head = f"{script.description}\n\nSources:\n" + "\n".join(s.url for s in sources if s.url in cited)
     tail = (f"\n\nMusic: {music}" if "(CC" in music else f"\n\nMusic: {Path(music).stem}") if music else ""  # the owner adds the real credit here if the track's licence needs one
-    description = head + ("\n\nFootage:\n" + "\n".join(credits) if credits else "") + tail
+    block = footage_block(credits, DESCRIPTION_LIMIT - len(head) - len(tail) - 2)
+    description = head + (f"\n\n{block}" if block else "") + tail
     if credits:  # every credit with its link, for a pinned comment when the description has no room for them
         (out_dir / "credits.txt").write_text("Footage:\n" + "\n".join(credits) + tail + "\n", encoding="utf-8")
-    if len(description) > DESCRIPTION_LIMIT:  # one line per creator and licence, the links moved to the pinned comment
-        description = head + "\n\nFootage (links to every picture in the pinned comment):\n" + "\n".join(_grouped(credits)) + tail
     if len(description) > DESCRIPTION_LIMIT:  # YouTube rejects longer ones; the caller's list is what the run reports
         issues.append(Issue("limits", f"description is {len(description)} characters, YouTube allows {DESCRIPTION_LIMIT}"))
     _write_json(out_dir / "script.json", script.to_dict())

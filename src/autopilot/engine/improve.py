@@ -1,4 +1,4 @@
-"""The cloud job behind the Improve shots page: makes the moving shots and picture changes a person asked for on one video, then
+"""The cloud job behind the Fix scenes page: makes the moving shots and picture changes a person asked for on one video, then
 uploads the rebuilt long video beside the original, which is kept, so the change can be undone on the page.
 
 Every paid result is kept between runs in the video's own store (improve-cache.tar), so a second round, a rerun after a failure
@@ -7,6 +7,7 @@ or a crash never pays again for what was already made. Whatever happens, the pag
     python -m autopilot.engine improve --video 12
 """
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from pathlib import Path
 from autopilot import trace
 from autopilot.engine.api import Api
 from autopilot.engine.make import S3_KEYS, _sub_env
+from autopilot.profile import install
 
 
 def _s3(env: Mapping[str, str], key: str) -> str:
@@ -92,10 +94,17 @@ def _improve(api: Api, env: Mapping[str, str], video_id: int, run) -> str:
         if not got and (kept or _exists(run, env, sub, cache_key)):
             api.report_improvement(video_id, "failed", {"note": "the results of earlier rounds could not be read back, so nothing was made and nothing was paid; try again"})
             return f"Video {video_id}: earlier results unreadable"
-        (tmp / "asks.json").write_text(json.dumps({"shots": asks, "kept": kept}), encoding="utf-8")
+        uploads = {}  # the owner's own pictures and clips, by the key they were uploaded under: only this video's
+        for n, key in enumerate(sorted({(a.get("swap") or {}).get("key") or "" for a in asks} - {""})):
+            here = tmp / "uploads" / f"{n}{Path(key).suffix.lower()}"
+            here.parent.mkdir(exist_ok=True)
+            if re.fullmatch(rf"videos/{video_id}/own/[a-z0-9-]+\.[a-z0-9]+", key) and aws(_s3(env, key), str(here)):
+                uploads[key] = str(here)
+        (tmp / "asks.json").write_text(json.dumps({"shots": asks, "kept": kept, "uploads": uploads, "room": job.get("credits_room") or 5000}), encoding="utf-8")
         out = tmp / "out"
         cmd = [sys.executable, "-m", "autopilot.improve", "--kit", str(tmp / "improve"), "--asks", str(tmp / "asks.json"), "--out", str(out), "--cache", str(cache)]
         if job.get("profile"):
+            install(job.get("subjects") or [])
             cmd += ["--profile", job["profile"]]
         saved = False
         try:
@@ -120,5 +129,10 @@ def _improve(api: Api, env: Mapping[str, str], video_id: int, run) -> str:
         if not aws(str(out / result["video"]), _s3(env, key)):
             api.report_improvement(video_id, "failed", {**result, "note": "the new video could not be uploaded"})
             return f"Video {video_id}: upload failed"
-        api.report_improvement(video_id, "done", {**result, "key": key})
+        thumbs = {}  # a small picture of every changed scene; one that is missing only means the page shows none
+        for i in result.pop("thumbs", None) or []:
+            small = f"videos/{video_id}/improve/new/{job.get('round', 1)}-{i}.jpg"
+            if aws(str(out / "thumbs" / f"{i}.jpg"), _s3(env, small)):
+                thumbs[str(i)] = small
+        api.report_improvement(video_id, "done", {**result, "key": key, "thumbs": thumbs})
     return f"Video {video_id}: {len(result.get('changed', []))} of {len(asks)} shots improved"

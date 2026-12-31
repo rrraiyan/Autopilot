@@ -14,7 +14,8 @@ export const live = (id: string, html: string, v?: string): string => `<div id="
 
 /** A whole page. `poll`: look for changes every so many seconds. `path` marks the menu; `heading: false` leaves the h1 to the body. */
 export function page(title: string, path: string, body: string, o: PageOptions = {}): Response {
-  const back = o.back ? `<a class="back" href="${esc(o.back[0])}">‹ ${esc(o.back[1])}</a>` : "";
+  // where it leads without the script; the script sends it to the page the person came from (client.ts)
+  const [to, name] = o.back ?? ["/", "Home"], back = path === "/" ? "" : `<a class="back" href="${esc(to)}">‹ <span>${esc(name)}</span></a>`;
   return new Response(doc(title, `${masthead(path)}<main${o.poll ? ` data-poll="${o.poll}"` : ""}>${o.msg ? `<p class="msg" role="status">${esc(o.msg)}</p>` : ""}${back}${o.heading === false ? "" : `<h1>${esc(title)}</h1>${o.back ? "" : sectionTabs(path)}`}${body}</main>`, true), { status: o.status ?? 200, headers: HEADERS });
 }
 
@@ -28,6 +29,16 @@ export const notFound = (back = "/", label = "Go to Home"): Response =>
 
 export const redirect = (path: string, msg = "", hash = ""): Response =>
   new Response(null, { status: 303, headers: { location: `${path}${msg ? `${path.includes("?") ? "&" : "?"}msg=${encodeURIComponent(msg)}` : ""}${hash}`, "cache-control": "no-store" } });
+
+/** The page of this site a button was pressed on, so a tap in a list leads back to that list. `not`: a page that is no use to return to. */
+export function cameFrom(request: Request, fallback: string, not = ""): string {
+  const from = request.headers.get("Referer") ?? "";
+  if (!URL.canParse(from)) return fallback;
+  const url = new URL(from);
+  if (url.origin !== new URL(request.url).origin || url.pathname === not) return fallback;
+  url.searchParams.delete("msg");
+  return url.pathname + url.search;
+}
 
 export const form = (action: string, label: string, cls = ""): string =>
   `<form method="post" action="${esc(action)}"><button${cls ? ` class="${cls}"` : ""}>${esc(label)}</button></form>`;

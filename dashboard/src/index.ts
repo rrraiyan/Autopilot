@@ -9,6 +9,7 @@ import { handlePages } from "./pages";
 import { handleJoin, handleLogin } from "./password";
 import { handleTeam } from "./team";
 import { handleStudio } from "./studio";
+import { handleSubjects } from "./subjects";
 import { handleShortPages, handleShortsApi } from "./shorts";
 import { handleCalendar, handlePostsApi } from "./posts";
 import { handleShowPages, handleShowsApi } from "./shows";
@@ -41,6 +42,6 @@ export default {
     if (who instanceof Response) return who;
     const ais = (await handleAis(request, env, who)) ?? (await handleLog(request, env));
     if (ais) return ais;
-    return (await handleChannelPages(request, env, who)) ?? (await handleShowPages(request, env, who)) ?? (await handleStudio(request, env, who)) ?? (await handleTeam(request, env, who)) ?? (await handleCalendar(request, env, who)) ?? (await handleShortPages(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env, who);
+    return (await handleChannelPages(request, env, who)) ?? (await handleShowPages(request, env, who)) ?? (await handleStudio(request, env, who)) ?? (await handleSubjects(request, env)) ?? (await handleTeam(request, env, who)) ?? (await handleCalendar(request, env, who)) ?? (await handleShortPages(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env, who);
   },
 };

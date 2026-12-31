@@ -69,20 +69,23 @@ class Spoken:
 
 def layout(
     durations: list[list[float]], texts: list[list[str]], words: list[list[list[Word]]] | None = None,
+    gaps: list[list[float]] | None = None,
 ) -> tuple[list[Spoken], list[tuple[float, float]]]:
     """Place every sentence on one timeline. Returns sentences and (start, end) per section.
 
     `words` holds each sentence's word times from the start of its own recording; they move onto the timeline.
+    `gaps` is the silence joined in after each sentence, the same as the sound was joined with (default: gaps_after).
 
     Sections tile the timeline exactly; a section ends after the silence that follows its last sentence.
     """
     spoken, bounds, t = [], [], 0.0
+    gaps = gaps or gaps_after(durations)
     for n, (lengths, lines) in enumerate(zip(durations, texts)):
         start = t
         for i, (length, line) in enumerate(zip(lengths, lines)):
             mine = [Word(w.text, t + w.start, t + w.end) for w in words[n][i]] if words else []
             spoken.append(Spoken(n, line, t, t + length, mine))
-            t += length + (GAP_SECTION if i == len(lengths) - 1 else GAP_SENTENCE)
+            t += length + gaps[n][i]
         bounds.append((start, t))
     return spoken, bounds
 
@@ -253,15 +256,17 @@ class Span:
 def _whole_sentences(sentences: list[Spoken], start: float) -> tuple[float, float] | None:
     """(start, end) of whole sentences from start, at most SHORT_MAX with the end card; None when under SHORT_MIN."""
     end = None
-    for s in sentences:
+    for i, s in enumerate(sentences):
         if s.start < start:
             continue
         if s.end - start + END_CARD > SHORT_MAX:
             break
+        # a breath after the last word, but never the start of the next sentence
         end = s.end
+        stop = min(end + 0.15, sentences[i + 1].start) if i + 1 < len(sentences) else end + 0.15
     if end is None or end - start + END_CARD < SHORT_MIN:
         return None
-    return snap(start), snap(end + 0.15)
+    return snap(start), snap(stop)
 
 
 def short_spans(sentences: list[Spoken], bounds: list[tuple[float, float]], shorts: list[Short]) -> list[Span]:

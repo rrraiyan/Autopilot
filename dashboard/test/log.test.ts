@@ -146,14 +146,14 @@ describe("choosing the AIs", () => {
     const page = await text("/ais");
     expect(page).toContain('<optgroup label="Ready to use">');
     expect(page).toContain("ElevenLabs v4 · paid</option>");
-    expect(page).toContain("ElevenLabs v4: $0.08 per 1,000 characters");  // the exact price, in the prices list
+    expect(await text("/ais/keys")).toContain("<tr><td>ElevenLabs v4</td><td>$0.08</td><td>per 1,000 characters</td></tr>");  // the exact price
     expect(page).toContain('name="explainer.video"');
-    expect(to(await post("/ais", { "explainer.write": "", "explainer.write.typed": "openrouter:some-lab/new-model" }))).toContain("Saved.");
+    expect(to(await post("/ais", { step: "explainer.write", service: "openrouter", model: "some-lab/new-model" }))).toContain("Saved.");
     expect(await choices()).toEqual({ "explainer.write": "openrouter:some-lab/new-model" });
     expect(await text("/ais")).toContain('<optgroup label="Typed by you"><option value="openrouter:some-lab/new-model" selected>');
     expect(to(await post("/ais", { "explainer.write": "elevenlabs:eleven_v4" }))).toContain("Not saved");
-    expect(to(await post("/ais", { "show.voice": "", "show.voice.typed": "elevenlabs:eleven_v4" }))).toContain("Not saved"); // the cast speaks in Gemini voices
-    expect(to(await post("/ais", { "explainer.write": "", "explainer.write.typed": "openrouter:bad model;drop" }))).toContain("Not saved");
+    expect(to(await post("/ais", { "show.voice": "elevenlabs:eleven_v4" }))).toContain("Not saved"); // the cast speaks in Gemini voices
+    expect(to(await post("/ais", { step: "explainer.write", service: "openrouter", model: "bad model;drop" }))).toContain("Not saved");
   });
 
   it("marks the AIs a person's engine has no key for, from the services it reports", async () => {

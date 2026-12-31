@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 
 from autopilot.engine.api import Api, Conflict
-from autopilot.profile import available, load_profile
+from autopilot.profile import available, install, load_profile
 from autopilot.llm import LLM
 
 THREADS_URL = "https://www.googleapis.com/youtube/v3/commentThreads"
@@ -203,6 +203,7 @@ def run_comments(api: Api, llm: LLM, client: httpx.Client, env: Mapping[str, str
         fresh = sorted(fresh, key=lambda c: c["published_at"], reverse=True)[:MAX_NEW]
         if fresh:
             profile = settings["active_profile"]
+            install(state.get("subjects") or [])
             brief = load_profile(profile if profile in available() else None).brief()
             sorted_ = classify(fresh, brief, settings.get("learned_notes", ""), llm)
             added = api.add_comments([

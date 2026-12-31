@@ -100,7 +100,7 @@ describe("Improve shots", () => {
     let files = JSON.parse((await row(id)).files);
     expect(files.filter((f: any) => f.role === "long").map((f: any) => f.key)).toEqual([`videos/${id}/improved-1.mp4`]);
     expect(files.find((f: any) => f.role === "original").key).toBe(`videos/${id}/video.mp4`);
-    expect(await text(`/videos/${id}`)).toContain("1 shot improved");
+    expect(await text(`/videos/${id}`)).toContain("1 scene changed");
     await post(`/videos/${id}/improve/undo`);
     files = JSON.parse((await row(id)).files);
     expect(files.find((f: any) => f.role === "long").key).toBe(`videos/${id}/video.mp4`);
@@ -225,7 +225,9 @@ describe("Improve shots", () => {
     const html = await text(`/videos/${id}/improve`);
     expect(html).toContain('name="move_0" value="1" data-usd="0.35" data-key checked');
     expect(html).not.toContain('name="move_1" value="1" data-usd="0.35" checked');
-    expect(to(await post(`/videos/${id}/improve`, { move_0: "1", move_1: "1" }))).toContain("Nothing new is ticked");  // ticking shot 1 again costs nothing
+    expect(to(await post(`/videos/${id}/improve`, { move_0: "1" }))).toContain("Nothing new is chosen");
+    expect(to(await post(`/videos/${id}/improve`, { move_0: "1", move_1: "1" }))).toContain("Started");  // ticking shot 1 again brings it back, and costs nothing
+    expect(JSON.parse((await row(id)).improve).usd).toBe(0);
   });
 
   it("prices again, and asks again, for kept parts the engine could not find", async () => {
@@ -241,14 +243,14 @@ describe("Improve shots", () => {
   it("refuses rejecting a video while its shots are being made", async () => {
     const id = await video();
     await post(`/videos/${id}/improve`, { move_0: "1", confirm: "1" });
-    expect(to(await post(`/videos/${id}/reject`, { note: "not good" }))).toContain("still being improved");
+    expect(to(await post(`/videos/${id}/reject`, { note: "not good" }))).toContain("still being changed");
     expect((await env.DB.prepare("SELECT status FROM videos WHERE id = ?").bind(id).first<any>()).status).toBe("awaiting_approval");
   });
 
   it("refuses improving an approved video, and approving while shots are being made", async () => {
     const id = await video();
     await post(`/videos/${id}/improve`, { move_0: "1", confirm: "1" });
-    expect(to(await post(`/videos/${id}/approve`, {}))).toContain("still being improved");
+    expect(to(await post(`/videos/${id}/approve`, {}))).toContain("still being changed");
     await engine(`/api/improve/${id}`, { status: "failed", result: { note: "x" } });
     await env.DB.prepare("UPDATE videos SET status = 'approved' WHERE id = ?").bind(id).run();
     expect(to(await post(`/videos/${id}/improve`, { move_0: "1", confirm: "1" }))).toContain("only before the video is approved");

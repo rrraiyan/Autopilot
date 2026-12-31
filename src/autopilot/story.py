@@ -238,12 +238,13 @@ def ensure_refs(series: dict, folder: Path, gen, checker, style: str, fallback_d
 def timeline(narr, beats: list[dict]) -> tuple[list[Spoken], list[float], list[Path], list[float], float]:
     """Sentences on one timeline: (spoken, start of each beat, wav pieces, gap after each piece, end of the last word)."""
     spoken, starts, paths, gaps, t = [], [], [], [], 0.0
+    after = narr.gaps(GAP_SENTENCE, GAP_BEAT)
     for n in range(len(beats)):
         starts.append(t)
         for j, line in enumerate(split_sentences(beats[n]["narration"])):
             length = narr.lengths[n][j]
             spoken.append(Spoken(n, line, t, t + length, [Word(w.text, t + w.start, t + w.end) for w in narr.words[n][j]]))
-            gap = GAP_BEAT if j == len(narr.lengths[n]) - 1 else GAP_SENTENCE
+            gap = after[n][j]
             paths.append(narr.paths[n][j])
             gaps.append(gap)
             t += length + gap

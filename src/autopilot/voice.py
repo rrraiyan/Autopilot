@@ -5,7 +5,6 @@ import shutil
 import subprocess
 import time
 import wave
-from array import array
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol
@@ -24,6 +23,12 @@ PACE_CLAMP = (0.88, 1.12)  # the most a section is sped up or slowed down
 PACE_MAX_WPM = 155  # issue 6 (21 Dec): a lively take read at the median pace felt rushed; the even pace never goes above this
 MIN_SENTENCE_HEARD = 0.6  # a sentence with fewer of its words heard than this counts as missing from the recording
 TAIL_WORDS = 5  # the last words of a chunk must all be heard: a voice that stops early loses the end
+# how a long recording is cut into sentences: a cut goes into a pause that can be heard, never where the word times alone say
+PAUSE_MIN = 0.08  # seconds: a shorter dip is a sound inside a word (the closed lips of a "p"), not a pause
+PAUSE_REAL = 0.15  # silence is added only inside a pause at least this long; a shorter one is left as it was spoken
+PAUSE_OWN = 0.25  # a pause the voice made itself counts towards the added silence once it is longer than this
+PAUSE_BACK, PAUSE_ON = 0.4, 0.6  # how far before and after the heard sentence boundary a pause may be (Whisper is mostly early)
+HOP = 0.01  # seconds per step when looking for pauses
 RETRY_CAP = 30.0  # seconds: the longest a 429/5xx answer may ask us to wait before the one retry
 RETRY_DEFAULT = 5.0
 VOICE_RETRY_WAIT = 30.0  # seconds before a chunk that failed is asked once more of the same Gemini voice model
@@ -70,6 +75,14 @@ class KokoroVoice:
 def wav_seconds(path: Path) -> float:
     with wave.open(str(path), "rb") as w:
         return w.getnframes() / w.getframerate()
+
+
+def _write_wav(path: Path, frames: bytes, rate: int) -> None:
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(frames)
 
 
 def join_wavs(paths: list[Path], gaps: list[float], out_path: Path) -> None:
@@ -237,6 +250,23 @@ class Narration:
     note: str = ""  # e.g. word times were estimated because no aligner could load
     issues: list[str] = field(default_factory=list)  # sentences the recording lacks: the caller reports each as Issue("media", ...)
     pace: dict = field(default_factory=dict)  # {"target_wpm", "before": {section: wpm}, "after": {section: wpm}} from even_pace
+    # per sentence: the seconds of real silence at the cut after it, None when the voice ran on without a pause. Empty: every
+    # sentence was recorded on its own, so the usual silence goes after each
+    pauses: list[list[float | None]] = field(default_factory=list)
+
+    def gaps(self, sentence: float, section: float, apart: bool = False) -> list[list[float]]:
+        """Seconds of silence to add after each sentence (`section` after the last of a section). What the voice already
+        paused counts, and where it ran on nothing is added: silence there would land inside a word.
+        `apart`: every section is a video of its own (reels), so its end always gets silence."""
+        out = []
+        for n, lengths in enumerate(self.lengths):
+            row = [section if j == len(lengths) - 1 else sentence for j in range(len(lengths))]
+            if self.pauses:
+                row = [0.0 if own is None else min(gap, max(0.0, gap + PAUSE_OWN - own)) for gap, own in zip(row, self.pauses[n])]
+                if apart and row and self.pauses[n][-1] is None:
+                    row[-1] = section
+            out.append(row)
+        return out
 
     def info(self) -> dict:
         return {"engine": self.engine, "voice": self.voice, "calls": self.calls, **({"note": self.note} if self.note else {}),
@@ -264,8 +294,29 @@ def _stretch_wav(src: Path, dst: Path, factor: float) -> None:
         raise RuntimeError((r.stderr or "ffmpeg failed").strip().splitlines()[-1][:120] if (r.stderr or "").strip() else "ffmpeg failed")
 
 
+def _cut_again(stretched: Path, out: "Narration", n: int) -> None:
+    """Cut a stretched section back into its sentences at the same moments, and move the word times and pauses with them."""
+    with wave.open(str(stretched), "rb") as w:
+        rate, frames, width = w.getframerate(), w.readframes(w.getnframes()), w.getsampwidth() * w.getnchannels()
+    old = out.lengths[n]
+    # the stretched file's real length (atempo misses length/factor by 10-20 ms), so the timeline matches the sound
+    ratio = sum(old) / (len(frames) // width / rate)
+    edges, t = [0], 0.0
+    for length in old:
+        t += length
+        edges.append(round(t / ratio * rate))
+    for j, path in enumerate(out.paths[n]):
+        _write_wav(path, frames[edges[j] * width : edges[j + 1] * width], rate)
+        old[j] = wav_seconds(path)
+        if j < len(out.words[n]):
+            for w in out.words[n][j]:
+                w.start, w.end = w.start / ratio, w.end / ratio
+    if out.pauses:
+        out.pauses[n] = [p and p / ratio for p in out.pauses[n]]
+
+
 def even_pace(out: "Narration", max_wpm: float | None = None) -> "Narration":
-    """Give every section the narration's median pace (at most `max_wpm`) by time-stretching its sentence WAVs (pitch kept).
+    """Give every section the narration's median pace (at most `max_wpm`) by time-stretching its sound (pitch kept).
     A section is never sped up past the pace it was read at when that pace is already above `max_wpm`. Never raises."""
     paces = {n: _section_pace(out, n) for n in range(len(out.paths))}
     paces = {n: p for n, p in paces.items() if p}
@@ -281,27 +332,18 @@ def even_pace(out: "Narration", max_wpm: float | None = None) -> "Narration":
         if abs(pace - target) / target <= PACE_TOLERANCE:
             continue
         factor = min(max(target / pace, PACE_CLAMP[0]), PACE_CLAMP[1])
-        temps = []
-        try:
-            for path in out.paths[n]:
-                tmp = path.with_name(path.stem + "_pace.wav")
-                _stretch_wav(path, tmp, factor)
-                temps.append((path, tmp))
+        whole, tmp = out.paths[n][0].with_name(f"s{n}_whole.wav"), out.paths[n][0].with_name(f"s{n}_pace.wav")
+        try:  # the section is stretched in one piece: done sentence by sentence, every join would get an audible edge
+            join_wavs(out.paths[n], [0.0] * len(out.paths[n]), whole)
+            _stretch_wav(whole, tmp, factor)
+            _cut_again(tmp, out, n)
         except Exception as e:  # ffmpeg missing, a bad file, a timeout: keep the section as it was
             print(f"Voice pace: section {n} left as is ({str(e) or type(e).__name__})")
             calllog.degrade("voice_pace", f"section {n} could not be sped up or slowed to the median pace ({str(e) or type(e).__name__}); it keeps its own pace")
-            for _, tmp in temps:
-                tmp.unlink(missing_ok=True)
             continue
-        for j, (path, tmp) in enumerate(temps):
-            os.replace(tmp, path)
-            # the stretched file's real length (atempo misses length/factor by 10-20 ms), so the timeline matches the sound
-            new = wav_seconds(path)
-            ratio = (out.lengths[n][j] / new) if new > 0 else factor
-            out.lengths[n][j] = new
-            if j < len(out.words[n]):
-                for w in out.words[n][j]:
-                    w.start, w.end = w.start / ratio, w.end / ratio
+        finally:
+            whole.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
         after[n] = pace * factor
         changed.append((n, factor))
     out.pace = {"target_wpm": round(target * 60), "before": {n: round(p * 60) for n, p in paces.items()},
@@ -443,24 +485,56 @@ def missing_sentences(alignment: Alignment, lines: list[str]) -> list[int]:
     return sorted(bad)
 
 
-def quiet_point(frames: bytes, rate: int, start: float, end: float, window: float = 0.01) -> float:
-    """The time between start and end where the sound is quietest (RMS over 10 ms windows); the middle of the quietest stretch."""
-    if end <= start:
-        return max(0.0, (start + end) / 2)
-    samples = array("h")
-    samples.frombytes(frames[: len(frames) // 2 * 2])
-    size = max(1, round(window * rate))
-    lo, hi = max(0, round(start * rate)), min(len(samples), round(end * rate))
-    energies = []
-    for a in range(lo, max(lo + 1, hi - size + 1), size):
-        piece = samples[a : a + size]
-        if piece:
-            energies.append((sum(x * x for x in piece) / len(piece), (a + len(piece) / 2) / rate))
-    if not energies:
-        return (start + end) / 2
-    floor = min(e for e, _ in energies) * 1.05 + 1.0
-    middle = (start + end) / 2
-    return min((t for e, t in energies if e <= floor), key=lambda t: abs(t - middle))
+class Quiet:
+    """Where a recording is silent, found in the sound itself."""
+
+    def __init__(self, frames: bytes, rate: int):
+        import numpy as np
+
+        pcm = np.frombuffer(frames[: len(frames) // 2 * 2], np.int16).astype(np.float32)
+        self.hop, self.total = max(1, round(HOP * rate)) / rate, len(pcm) / rate
+        size = max(1, round(HOP * rate))
+        n = len(pcm) // size
+        self.loud = np.sqrt(np.mean(pcm[: n * size].reshape(n, size) ** 2, axis=1)) if n else np.zeros(0)
+        speech, floor = (np.percentile(self.loud, 95), np.percentile(self.loud, 5)) if n else (0.0, 0.0)
+        # quiet is far below the speech; a recording with some hiss gets a higher line, but never one that soft speech is under
+        self.line = min(max(40.0, speech * 0.02, floor * 2), max(40.0, speech * 0.06))
+        self.pauses, start = [], None  # (start, end) in seconds
+        for k in range(n + 1):
+            if k < n and self.loud[k] < self.line:
+                start = k if start is None else start
+            elif start is not None:
+                if PAUSE_MIN <= (k - start) * self.hop and k - start < n:  # a recording that is all silence has no pauses
+                    self.pauses.append((start * self.hop, k * self.hop))
+                start = None
+
+    def between(self, end: float, start: float, lo: float, hi: float) -> tuple[float, float] | None:
+        """The pause between a sentence heard to end at `end` and one heard to start at `start`, looked for from `lo` to `hi`.
+        A long pause wins over a short one, and a near one over one further away. None when the voice ran on."""
+        a, b = min(end, start), max(end, start)
+
+        def score(p):
+            away = max(0.0, p[0] - b, a - p[1])
+            short = 0.2 if p[1] - p[0] < PAUSE_REAL else 0.0  # perhaps only the closed lips of a "p"
+            return min(p[1] - p[0], 0.6) - short - 0.8 * away
+
+        near = [p for p in self.pauses if lo < (p[0] + p[1]) / 2 < hi and p[1] > a - PAUSE_BACK and p[0] < b + PAUSE_ON]
+        # a real pause right where the boundary was heard wins: "But, ..." has a longer one after its first word
+        there = [p for p in near if p[1] - p[0] >= PAUSE_REAL and p[1] > a and p[0] < b]
+        return max(there, key=lambda p: p[1] - p[0]) if there else max(near, key=score, default=None)
+
+    def quietest(self, a: float, b: float) -> float:
+        """The quietest moment from a to b (seconds), the one nearest the middle when several are as quiet."""
+        lo, hi = max(0, int(a / self.hop)), min(len(self.loud), int(b / self.hop) + 1)
+        if hi <= lo:
+            return min(max(a, 0.0), self.total)
+        middle = (lo + hi - 1) / 2
+        return (min(range(lo, hi), key=lambda k: (self.loud[k], abs(k - middle))) + 0.5) * self.hop
+
+    def speech(self) -> tuple[float, float]:
+        """When the first sound starts and the last one ends."""
+        voiced = (self.loud >= self.line).nonzero()[0]
+        return (voiced[0] * self.hop, (voiced[-1] + 1) * self.hop) if len(voiced) else (0.0, self.total)
 
 
 class VoiceSlot:
@@ -518,7 +592,8 @@ class VoiceSlot:
 
     def _gemini_script(self, v: GeminiVoice, texts: list[list[str]], work: Path, cache: Path | None,
                        last_resort: bool = False) -> Narration:
-        out = Narration(paths=[[] for _ in texts], lengths=[[] for _ in texts], words=[[] for _ in texts])
+        out = Narration(paths=[[] for _ in texts], lengths=[[] for _ in texts], words=[[] for _ in texts],
+                        pauses=[[] for _ in texts])
         for number, chunk in enumerate(make_chunks(texts, self._cap)):
             text, lines = chunk_text(chunk), [t for _, _, t in chunk]
             try:
@@ -575,24 +650,41 @@ class VoiceSlot:
 
     @staticmethod
     def _slice(path: Path, alignment: Alignment, chunk, work: Path, out: Narration) -> None:
-        """Cut the chunk's recording into one WAV per sentence, each cut at the quietest moment between two sentences."""
+        """Cut the chunk's recording into one WAV per sentence, each cut in the middle of the pause between two sentences.
+
+        The word times only say where to look: they are often a few tenths of a second off, and a cut placed by them alone
+        lands inside a word. The pieces follow each other without loss, so where no pause is found the cut cannot be heard."""
         with wave.open(str(path), "rb") as w:
-            rate, frames, width = w.getframerate(), w.readframes(w.getnframes()), w.getsampwidth() * w.getnchannels()
-        total = len(frames) // width / rate
-        times = alignment.sentences
-        cuts = [quiet_point(frames, rate, times[k].end, times[k + 1].start) for k in range(len(times) - 1)]
+            rate, frames = w.getframerate(), w.readframes(w.getnframes())
+        width, times = 2, alignment.sentences
+        sound = Quiet(frames, rate)
+        first, last = sound.speech()
+        # all of the first and last word: the sound is followed, but not to a stray noise far from the speech
+        head = max(0.0, max(min(first, times[0].start), times[0].start - 1.0) - 0.1)
+        tail = min(sound.total, min(max(last, times[-1].end), times[-1].end + 1.5) + 0.2)
+        cuts, silent = [head], [(head, max(head, min(first, times[0].start + 1.0)))]
+        for k in range(len(times) - 1):
+            before, after = times[k], times[k + 1]
+            lo = max(cuts[-1], min(before.start, before.end - 0.05))
+            hi = max(after.end, after.start + 0.05) if k + 2 < len(times) else tail
+            pause = sound.between(before.end, after.start, lo, hi)
+            cut = sum(pause) / 2 if pause else sound.quietest(max(lo, min(before.end, after.start) - 0.1), max(before.end, after.start) + 0.1)
+            cut = min(max(cut, cuts[-1] + 0.05), max(tail - 0.05, cuts[-1] + 0.05))
+            cuts.append(cut)
+            silent.append(pause or (cut, cut))
+        cuts.append(max(tail, cuts[-1] + 0.05))
+        silent.append((max(min(last, tail), cuts[-2]), cuts[-1]))
         for k, ((n, j, _), t) in enumerate(zip(chunk, times)):
-            lo = cuts[k - 1] if k else max(0.0, t.start - 0.1)
-            hi = cuts[k] if k < len(cuts) else min(total, t.end + 0.3)
-            lo, hi = min(max(0.0, lo), total), min(max(0.0, hi), total)
-            if hi - lo < 0.1:
-                hi = min(total, lo + 0.1)
+            lo, hi = cuts[k], cuts[k + 1]
             piece = work / f"s{n}_{j}.wav"
-            with wave.open(str(piece), "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(rate)
-                w.writeframes(frames[round(lo * rate) * width : round(hi * rate) * width])
+            _write_wav(piece, frames[round(lo * rate) * width : round(hi * rate) * width], rate)
+            length = wav_seconds(piece)
+            spoken = max(0.0, silent[k][1] - lo), min(length, silent[k + 1][0] - lo)  # no word is said in the silence at either end
+            if spoken[1] <= spoken[0]:
+                spoken = 0.0, length
+            own = silent[k + 1][1] - silent[k + 1][0]
             out.paths[n].append(piece)
-            out.lengths[n].append(wav_seconds(piece))
-            out.words[n].append([Word(x.text, max(0.0, x.start - lo), max(0.0, x.end - lo)) for x in t.words])
+            out.lengths[n].append(length)
+            # after the last sentence comes another recording, so silence can always be added there
+            out.pauses[n].append(own if own >= PAUSE_REAL or k + 1 == len(times) else None)
+            out.words[n].append([Word(x.text, *(min(max(v - lo, spoken[0]), spoken[1]) for v in (x.start, x.end))) for x in t.words])

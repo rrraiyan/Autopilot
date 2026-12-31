@@ -231,7 +231,7 @@ def render_long(work: Path, narration: Path, spoken: list, bounds: list[tuple[fl
 
 
 def save_improve_kit(out_dir: Path, save) -> bool:
-    """What the Improve shots page needs to rebuild this video later with some shots changed. It never stops the video: a
+    """What the Fix scenes page needs to rebuild this video later with some shots changed. It never stops the video: a
     failure is printed, and a half-written kit is removed, so nothing offers improvements from it."""
     from autopilot import rebuild
     folder = out_dir / rebuild.FOLDER
@@ -239,7 +239,7 @@ def save_improve_kit(out_dir: Path, save) -> bool:
         save(folder)
         return True
     except Exception as e:
-        print(f"Improve shots kit not saved ({type(e).__name__}: {str(e)[:160]})")
+        print(f"Fix scenes kit not saved ({type(e).__name__}: {str(e)[:160]})")
         shutil.rmtree(folder, ignore_errors=True)
         return False
 
@@ -1285,9 +1285,10 @@ def _render_reels(
         narrated = narrate(voice, texts, folder, voice_cache)  # the voice slot puts a blank line between reels: a clear pause
     narration = folder / "narration.wav"
     voice_issues = [Issue("media", m) for m in narrated.issues]
-    join_wavs([p for ps in narrated.paths for p in ps], [g for gs in tl.gaps_after(narrated.lengths) for g in gs], narration)
+    gaps = narrated.gaps(tl.GAP_SENTENCE, tl.GAP_SECTION, apart=True)
+    join_wavs([p for ps in narrated.paths for p in ps], [g for gs in gaps for g in gs], narration)
     narration, _ = _finish_audio(narration, folder, music)
-    spoken, bounds = tl.layout(narrated.lengths, texts, narrated.words)
+    spoken, bounds = tl.layout(narrated.lengths, texts, narrated.words, gaps)
     bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
     calllog.step("Reels: choosing pictures and judging them")
     footage = _Footage(find, find_image, find_map, find_ai, bank, vertical=True, avoid=avoid)
@@ -1383,9 +1384,10 @@ def render_package(
         lengths = narrated.lengths
         voice_issues = [Issue("media", m) for m in narrated.issues]  # sentences the recording lacks
         narration = work / "narration.wav"
-        join_wavs([p for ps in narrated.paths for p in ps], [g for gs in tl.gaps_after(lengths) for g in gs], narration)
+        gaps = narrated.gaps(tl.GAP_SENTENCE, tl.GAP_SECTION)
+        join_wavs([p for ps in narrated.paths for p in ps], [g for gs in gaps for g in gs], narration)
         narration, used_music = _finish_audio(narration, work, music)
-        spoken, bounds = tl.layout(lengths, texts, narrated.words)
+        spoken, bounds = tl.layout(lengths, texts, narrated.words, gaps)
         bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
 
         # 2. Shots and on-screen text for the whole video
@@ -1444,7 +1446,7 @@ def render_package(
         render_long(work, narration, spoken, bounds, shots, overlays, text_overlays)
         from autopilot import rebuild
         save_improve_kit(out_dir, lambda folder: rebuild.save_kit(
-            folder, narration, spoken, bounds, shots, overlays, text_overlays, footage.log, script.topic, long_moves(work, shots, bounds)))
+            folder, narration, spoken, bounds, shots, overlays, text_overlays, footage.log, script.topic, long_moves(work, shots, bounds), footage.credited()))
         _move_out(work, "video.mp4", out_dir)
         outputs = [{"file": "video.mp4", "role": "long"}]
         shot_log = {"video.mp4": shots_json(_tile(shots))}
@@ -1531,6 +1533,14 @@ def render_package(
         out_dir, script, sources, clips, issues, count_calls() if count_calls else llm_calls, outputs, used_music, fallbacks, {**relevance.STATS, **relevance.status()},
         voice=voice_info, extra=extra, shots=shot_log,
     )
+    try:  # the credits may be written again after a shot is swapped; never worth failing a finished video
+        shown = [s.clip.name for s in shots if s.clip]
+        elsewhere = {c.path.name for c in clips} if any(o["role"] == "short" for o in outputs) else {c.path.name for c in (made.clips if made else [])}
+        # a picture used more often than the shots show it is also behind a data scene
+        elsewhere |= {n for n, times in footage.uses.items() if times > shown.count(n)}
+        rebuild.save_credits(out_dir / rebuild.FOLDER, clips, elsewhere)
+    except Exception as e:
+        print(f"Credits for swaps not saved ({type(e).__name__})")
     (out_dir / "pictures.json").write_text(json.dumps(picture_log, indent=1, ensure_ascii=False), encoding="utf-8")
     if not defects:
         shutil.rmtree(work)

@@ -1,24 +1,31 @@
-# Improve shots and paid AIs
+# Fix scenes and paid AIs
 
 Every step of the work runs on free AIs by default. A person can choose a paid AI for any step on the dashboard's **AIs** page,
 and the free one takes over again when the paid one fails. Each person's work runs on their own keys, and every AI call is
 logged with what it cost.
 
-## Improve shots (explainers)
+## Fix scenes (explainers)
 
-The free video is always made first, exactly as before. Then, on the finished video's page, **Improve shots** lists every
-shot with its picture, its time and the line said over it:
+The free video is always made first, exactly as before, and nothing changes unless someone steps in. On the finished video's
+page, **Fix scenes** lists every scene that shows a picture, with its time and the line said over it. For each one:
 
-- **Make it move**: the picture becomes a short AI video clip. The key moments are ticked by the quick pick: the opening, the
-  ending, each part's first shot and the weakest pictures.
-- **Describe a change**: for example "replace the tree with a red car". The AI writes the editor's instruction, a picture AI
-  makes the change, and a judge checks that the change is there and nothing else moved.
+- **Good** marks it as checked, so the ones left to look at stand out. It is only a mark; approving the video is separate.
+- **Find another one** (free): another picture or clip for the same line, or for words the person types. The picture judge
+  checks it, and pictures already in the video or already turned down are left out.
+- **Use my own** (free): a picture, or a clip at least as long as the scene. Its sound is not used.
+- **Make it move** and **Describe a change** (paid, only with the keys set up): see below. The total is repeated on a confirm
+  page before anything is paid.
 
-Each tick shows its price from the service's own quote or price list, and the total is repeated on a confirm page before
-anything is paid. The cloud then makes only those shots and renders the long video again from the same narration, captions and
-music. The original stays stored, so **Use the original video** undoes it.
+Only the chosen scenes change. The long video is rendered again from the same narration, captions and music; a scene whose
+swap fails keeps its picture and says why. The picture credits in the description follow the version in use. The original
+stays stored, so **Use the original video** undoes it.
 
-How each shot is made (src/autopilot/videoshots.py, src/autopilot/improve.py):
+What can't be changed on its own: the words and the voice (voice and music are one recording and every scene is timed to it),
+scenes drawn from facts (maps, charts), and the Reels and Shorts, which keep their own pictures.
+
+How a free swap is made: src/autopilot/swap.py. The dashboard side: dashboard/src/improve.ts and credits.ts.
+
+How each paid shot is made (src/autopilot/videoshots.py, src/autopilot/improve.py):
 
 1. The first frame is the picture as the video shows it, cropped and framed to 16:9.
 2. A director looks at the frame, the line, the shot's role and the shots either side, and writes one motion and one camera move
@@ -36,8 +43,8 @@ the shots and their files, the on-screen text and a small picture per shot. The 
 `improve/thumbs/`. Nothing about the free video itself changes.
 
 Keys: a video AI (Higgsfield, `HIGGSFIELD_API_KEY_<NAME>`) for moving shots, and a picture AI (OpenAI `OPENAI_API_KEY_<NAME>`
-or fal.ai `FAL_KEY_<NAME>`) for changes. The file store (S3_*) and the dashboard's GitHub connection are needed to rebuild in
-the cloud. Locally: `python -m autopilot.improve --kit out/<video>/improve --asks asks.json --out out/improved`.
+or fal.ai `FAL_KEY_<NAME>`) for changes. The file store (S3_*) must be set in GitHub and on the
+dashboard. With the dashboard's GitHub connection a fix starts at once; without it, at the cloud's next timed check. Locally: `python -m autopilot.improve --kit out/<video>/improve --asks asks.json --out out/improved`.
 
 Not yet checked against the paid services themselves: the code is tested against stand-ins of their APIs. Before relying on
 it, make one video, improve two or three shots, and watch the result.

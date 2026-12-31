@@ -57,7 +57,8 @@ An earlier pass already fixed these holes; check the fixes worked and did not op
 """
 
 
-def check_answer(ep: dict, answer, names: list[str]) -> list[str]:
+def check_answer(ep: dict, answer, names: list[str], kept: bool = False) -> list[str]:
+    """kept: the changes are only suggestions, so the script they would make is not checked."""
     if not isinstance(answer, dict):
         return ["the answer is not a JSON object"]
     p = []
@@ -79,7 +80,7 @@ def check_answer(ep: dict, answer, names: list[str]) -> list[str]:
             p.append(f"line {i}: the fix is too long ({len(c['text'].split())} words, the line had "
                      f"{len(lines[i]['text'].split())}); keep it short and punchy")
         seen.add(i)
-    if not p:
+    if not p and not kept:
         # still a sound script; its size was settled in the writers' room, and older scripts are longer
         p += validate(apply(ep, answer), names, {"words": None})
     return p
@@ -108,6 +109,14 @@ def prompt_text(show=None) -> str:
                      "Keep the rhythm, the mood and the length about the same.")
             .replace("Write fixed lines in Dhaka colloquial Bangla in Bangla script with English words in Latin letters, as the bible says.",
                      f"Write fixed lines in {show.speech}, as the bible says."))
+
+
+def report_only(llm, ep: dict, bible: str, show=None) -> dict:
+    """One look at a script whose words are the owner's: what is wrong and what could be said instead. Nothing is changed."""
+    from autopilot.writers_room import ask_json
+
+    names = cast_names(bible)
+    return ask_json(llm, prompt_text(show).format(bible=bible, script=numbered(ep), earlier=""), lambda a: check_answer(ep, a, names, kept=True))
 
 
 def fix(llm, ep: dict, bible: str, rounds: int = 3, show=None) -> tuple[dict, list[dict]]:

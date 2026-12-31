@@ -18,6 +18,7 @@ from autopilot import trace
 
 SHOW = "series/bangla-comedy"
 CUT_ERRORS = ("listener", "no pause near", "cut looks wrong", "pauses for", "came out silent", "spoken before", "not in the script")
+FOR_OWNER = 3  # main()'s answer when the script waits for the owner: nothing went wrong
 MAX_RERECORDS = 2  # a recording that keeps cutting badly will not fix itself: stop rather than spend the allowance
 
 
@@ -27,6 +28,7 @@ class Runner:
         from autopilot.sitcom.dashboard import Dashboard
         self.episode, self.out, self.extra, self._sleep = episode, out, extra, sleep
         self.show_dir, self._painter = Path(show), painter
+        self.held = False  # the script went back to the owner
         self.cast_path, self.bible_path = str(self.show_dir / "cast.json"), str(self.show_dir / "bible.md")
         self.dash = dashboard if dashboard is not None else Dashboard()
         self.voices, self.log_path, self.ready = out / "voices", out / "run.log", out / "ready.json"
@@ -59,6 +61,14 @@ class Runner:
             if code == 0:
                 return True
             if "prepare: STOPPED" in tail:
+                from autopilot.sitcom.dashboard import send_script
+                checked = json.loads((self.out / "checked.json").read_text(encoding="utf-8")) if (self.out / "checked.json").exists() else None
+                if checked and self._script().get("owner"):
+                    self.held = self.hand_over(checked, self.notes(), "The story check found a problem in your changes. Fix it, or voice the script as it is.")
+                    if self.held:
+                        return False
+                elif checked:
+                    send_script(self.dash, self.out.name, self.out, checked, self.show_dir, self.notes())
                 self.log("prepare: major story holes left; not voicing (see logic-report.md)")
                 return False
             if "Not logged in" in tail or "not found" in tail:
@@ -72,6 +82,79 @@ class Runner:
                 self._sleep(300)
         self.log("prepare: failed 5 times; stopping")
         return False
+
+    # ---- the owner reads the script first ----
+
+    def _show(self):
+        from autopilot.shows.show import load
+        return load(self.show_dir)
+
+    def _keep(self, ep: dict) -> None:
+        """The script from here on, in this run's own folder (never over a script saved with the show)."""
+        self.episode = self.out / "episode.json"
+        self.episode.write_text(json.dumps(ep, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def _script(self) -> dict:
+        return json.loads(self.episode.read_text(encoding="utf-8"))
+
+    def take_answer(self, info: dict) -> bool:
+        """Puts what the owner approved on the dashboard into the script. False when it cannot be made as it came back."""
+        from autopilot.sitcom import owner
+        sent = self.out / "for-owner.json"
+        theirs = info.get("script")
+        if not info.get("script_ok") or not isinstance(theirs, dict) or not sent.exists():
+            return True
+        kept = json.loads(sent.read_text(encoding="utf-8"))
+        if kept["v"] != theirs.get("v") or kept.get("taken") == [info["script_ok"], theirs.get("rev", 0)]:
+            return True  # an older script's answer, or one already taken in
+        cast = json.loads(Path(self.cast_path).read_text(encoding="utf-8"))
+        try:
+            ep = owner.apply(kept["episode"], theirs, cast)
+            wrong = owner.problems(ep, self.show_dir)
+        except owner.BadEdit as e:
+            ep, wrong = kept["episode"], [f"your changes could not be put in ({e}), so this is the script as it was"]
+        if wrong:
+            self.hand_over(ep, [{"lines": [], "problem": w[:1].upper() + w[1:], "major": True, "try": []} for w in wrong],
+                           "Your changes can't be drawn as they are. See the notes on the script.")
+            return False
+        ready = json.loads(self.ready.read_text(encoding="utf-8")) if self.ready.exists() else {}
+        same = owner.plain({**ready, "title": ep["title"]}) == owner.plain(ep)  # a new title alone needs no new check
+        if same:
+            self._ready(ready, ep)
+        final = same or info["script_ok"] == 2
+        self._keep({**ep, "owner": "final" if final else "edited"})
+        self.dash.report(self.out.name, title=ep["title"], episode_file=self.episode.as_posix())
+        sent.write_text(json.dumps({**kept, "taken": [info["script_ok"], theirs.get("rev", 0)]}, ensure_ascii=False, indent=1), encoding="utf-8")
+        self.log("script: approved on the dashboard" + ("" if final else "; checking the changes"))
+        return True
+
+    def _ready(self, ready: dict, ep: dict) -> None:
+        """Marks the checked and directed script as made from `ep`, so that it is not checked again."""
+        from autopilot.sitcom.prepare import stamp_of
+        ready |= {"title": ep.get("title", ""), "prepared_from": stamp_of(ep, Path(self.bible_path).read_text(encoding="utf-8"), self._show())}
+        self.ready.write_text(json.dumps(ready, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def hand_over(self, ep: dict, notes: list[dict], detail: str) -> bool:
+        from autopilot.sitcom.dashboard import send_script
+        with self.log_path.open("a", encoding="utf-8") as f:
+            f.write(f"[{datetime.now():%d %b %H:%M}] script: waits for the owner\n")
+        return send_script(self.dash, self.out.name, self.out, ep, self.show_dir, notes, title=ep.get("title"), stage="logic", status="script_ready",
+                           detail=detail, episode_file=self.episode.as_posix(), log_append="script: waits for the owner")
+
+    def notes(self) -> list[dict]:
+        f = self.out / "script-notes.json"
+        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
+
+    def hold(self) -> bool:
+        """After the story check: the script exactly as it would be voiced goes to the owner. False when it could not be sent."""
+        from autopilot.sitcom import owner
+        ready = json.loads(self.ready.read_text(encoding="utf-8"))
+        ep = owner.plain(ready)
+        # the checked words become the script, so that carrying on neither checks nor changes them again
+        self._keep({**ep, "read_first": True})
+        self._ready(ready, ep)
+        flags = f" It touches {', '.join(map(str, ep['flags']))}, so read it with that in mind." if ep.get("flags") else ""
+        return self.hand_over(ep, [], f"The script is ready for you to read. Nothing is voiced until you approve it.{flags}")
 
     def unfinished_recording(self) -> Path | None:
         """The recording whose lines are not all cut yet, if it was already made."""
@@ -171,8 +254,30 @@ class Runner:
             title = ""
         self.dash.report(self.out.name, title=title, series=self.show_dir.name,
                          episode_file=self.episode.as_posix())
+        info = self.dash._call(f"/api/episodes/{self.out.name}")
         self.log("run started")
-        if not self.prepare_step() or not self.voices_step():
+        if info is None and title and self._script().get("read_first"):  # it may not be voiced unread, and nobody can say it was
+            self.log("prepare: the dashboard didn't answer, so whether the script is approved isn't known; stopping")
+            return 1
+        info = info or {}
+        if not self.take_answer(info):
+            return FOR_OWNER
+        if not self.prepare_step():
+            return FOR_OWNER if self.held else 1
+        if info.get("review") and not info.get("script_ok"):
+            if self.hold():
+                return FOR_OWNER
+            self.log("prepare: the script could not be sent to the dashboard for you to read; stopping")
+            return 1
+        if not (self.out / "for-owner.json").exists():  # nobody has to read it, but they can
+            from autopilot.sitcom.dashboard import send_script
+            try:
+                send_script(self.dash, self.out.name, self.out, json.loads(self.ready.read_text(encoding="utf-8")), self.show_dir)
+            except Exception as e:  # only for reading, so it never stops an episode
+                self.log(f"script: could not be shown on the dashboard ({e})")
+        if self._script().get("owner") == "edited":  # checked now, so a later turn has nothing more to ask
+            self._keep({**self._script(), "owner": "final"})
+        if not self.voices_step():
             return 1
         if not self.paint_step():
             return 1

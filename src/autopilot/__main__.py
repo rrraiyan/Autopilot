@@ -228,7 +228,7 @@ def picked_painter(env, cache_dir: Path, client: httpx.Client, style: str | None
 
 
 def _price_improvements(out_dir: Path) -> None:
-    """Prices the Improve shots offer saved beside the package, when a paid video or picture AI's key is there. Free and
+    """Prices the Fix scenes offer saved beside the package, when a paid video or picture AI's key is there. Free and
     unasked: only prices are asked for, nothing is made. Never stops the run."""
     from autopilot import improve, rebuild
     folder = out_dir / rebuild.FOLDER
@@ -238,7 +238,7 @@ def _price_improvements(out_dir: Path) -> None:
         with httpx.Client(timeout=60) as client:
             improve.price_offer(folder, os.environ, client)
     except Exception as e:
-        print(f"Improve shots prices not checked ({type(e).__name__}: {str(e)[:160]})")
+        print(f"Fix scenes prices not checked ({type(e).__name__}: {str(e)[:160]})")
 
 
 def _as_jpeg(data: bytes) -> bytes:

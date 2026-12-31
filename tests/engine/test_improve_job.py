@@ -151,3 +151,23 @@ def test_a_store_that_cannot_be_listed_counts_as_unreadable():
         return base(cmd, env, check)
     job.improve_video(api, ENV, 5, run)
     assert api.reports[-1][0] == "failed" and not paid(seen) and not cache_upload(seen)
+
+
+def test_uploads_are_fetched_only_from_this_videos_own_folder_and_new_scenes_get_small_pictures():
+    swaps = [{"kind": "own", "key": "videos/5/own/3-ab12.jpg", "credit": "me"}, {"kind": "own", "key": "videos/6/own/3-ab12.jpg", "credit": "x"},
+             {"kind": "own", "key": "videos/5/own/../../secret", "credit": "x"}]
+    api = FakeApi({**ASKED, "credits_room": 900, "asks": {"shots": [{"i": n, "move": False, "change": "", "swap": s} for n, s in enumerate(swaps)]}})
+    base, seen = runner()
+
+    def run(cmd, env=None, check=False):
+        r = base(cmd, env, check)
+        if "autopilot.improve" in cmd:
+            out = Path(cmd[cmd.index("--out") + 1])
+            (out / "result.json").write_text(json.dumps({"changed": [0], "shots": [], "video": "video.mp4", "thumbs": [0]}))
+        return r
+    run.asks = None
+    job.improve_video(api, ENV, 5, run)
+    fetched = [c[3] for c in seen if c[:3] == ["aws", "s3", "cp"] and "/own/" in c[3]]
+    assert fetched == ["s3://b/videos/5/own/3-ab12.jpg"]
+    assert base.asks["room"] == 900 and list(base.asks["uploads"]) == ["videos/5/own/3-ab12.jpg"]
+    assert api.reports[-1][1]["thumbs"] == {"0": "videos/5/improve/new/2-0.jpg"}

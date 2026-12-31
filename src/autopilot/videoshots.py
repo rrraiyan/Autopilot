@@ -1,6 +1,6 @@
 """Moving shots: one approved picture of the long video turned into a short AI video clip, directed and judged.
 
-Used by the Improve shots page (autopilot.improve), never during the free run. For each shot:
+Used by the Fix scenes page (autopilot.improve), never during the free run. For each shot:
 1. The first frame is the picture the free video shows (or a picture changed on request), cropped as the video shows it and
    framed to 16:9, so the clip starts exactly where the still did.
 2. A director looks at that frame, what is said over it and the shots either side, and writes the shot: one motion that suits
