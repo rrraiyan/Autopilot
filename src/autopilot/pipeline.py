@@ -1285,7 +1285,7 @@ def _render_reels(
         narrated = narrate(voice, texts, folder, voice_cache)  # the voice slot puts a blank line between reels: a clear pause
     narration = folder / "narration.wav"
     voice_issues = [Issue("media", m) for m in narrated.issues]
-    gaps = narrated.gaps(tl.GAP_SENTENCE, tl.GAP_SECTION)
+    gaps = narrated.gaps(tl.GAP_SENTENCE, tl.GAP_SECTION, apart=True)
     join_wavs([p for ps in narrated.paths for p in ps], [g for gs in gaps for g in gs], narration)
     narration, _ = _finish_audio(narration, folder, music)
     spoken, bounds = tl.layout(narrated.lengths, texts, narrated.words, gaps)

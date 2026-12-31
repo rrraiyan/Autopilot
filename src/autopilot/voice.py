@@ -254,14 +254,17 @@ class Narration:
     # sentence was recorded on its own, so the usual silence goes after each
     pauses: list[list[float | None]] = field(default_factory=list)
 
-    def gaps(self, sentence: float, section: float) -> list[list[float]]:
+    def gaps(self, sentence: float, section: float, apart: bool = False) -> list[list[float]]:
         """Seconds of silence to add after each sentence (`section` after the last of a section). What the voice already
-        paused counts, and where it ran on nothing is added: silence there would land inside a word."""
+        paused counts, and where it ran on nothing is added: silence there would land inside a word.
+        `apart`: every section is a video of its own (reels), so its end always gets silence."""
         out = []
         for n, lengths in enumerate(self.lengths):
             row = [section if j == len(lengths) - 1 else sentence for j in range(len(lengths))]
             if self.pauses:
                 row = [0.0 if own is None else min(gap, max(0.0, gap + PAUSE_OWN - own)) for gap, own in zip(row, self.pauses[n])]
+                if apart and row and self.pauses[n][-1] is None:
+                    row[-1] = section
             out.append(row)
         return out
 
@@ -516,7 +519,9 @@ class Quiet:
             return min(p[1] - p[0], 0.6) - short - 0.8 * away
 
         near = [p for p in self.pauses if lo < (p[0] + p[1]) / 2 < hi and p[1] > a - PAUSE_BACK and p[0] < b + PAUSE_ON]
-        return max(near, key=score) if near else None
+        # a real pause right where the boundary was heard wins: "But, ..." has a longer one after its first word
+        there = [p for p in near if p[1] - p[0] >= PAUSE_REAL and p[1] > a and p[0] < b]
+        return max(there, key=lambda p: p[1] - p[0]) if there else max(near, key=score, default=None)
 
     def quietest(self, a: float, b: float) -> float:
         """The quietest moment from a to b (seconds), the one nearest the middle when several are as quiet."""

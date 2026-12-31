@@ -398,6 +398,19 @@ def test_the_voice_own_pause_counts_towards_the_silence_added():
     assert Narration(lengths=[[1, 1], [1]]).gaps(0.25, 0.6) == [[0.25, 0.6], [0.6]]  # sentences recorded one by one: as always
 
 
+def test_a_reel_always_ends_in_silence():
+    out = Narration(lengths=[[1, 1], [1]], pauses=[[None, None], [0.3]])
+    assert out.gaps(0.25, 0.6) == [[0.0, 0.0], [pytest.approx(0.55)]]
+    assert out.gaps(0.25, 0.6, apart=True) == [[0.0, 0.6], [pytest.approx(0.55)]]
+
+
+def test_a_short_first_word_stays_with_its_sentence(tmp_path):
+    # "..., end. But, then": the pause after "But," is longer than the one before it
+    path = recording(tmp_path, (0.2, 0), (1.8, 8000), (0.2, 0), (0.3, 8000), (0.45, 0), (1.5, 8000), (0.3, 0))
+    out = sliced(tmp_path, path, (0.2, 2.0), (2.2, 4.45))
+    assert 2.05 < 0.1 + out.lengths[0][0] < 2.15
+
+
 def test_words_stay_inside_the_sound_of_their_sentence(tmp_path):
     path = recording(tmp_path, (0.2, 0), (1.8, 8000), (0.4, 0), (1.6, 8000), (0.3, 0))
     out = sliced(tmp_path, path, (0.2, 1.7), (1.7, 4.0))
