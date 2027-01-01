@@ -102,7 +102,7 @@ def prompt_text(show=None) -> str:
     """The editor's instructions for a show; the Bangla comedy (show None or its rig cast) gets PROMPT unchanged."""
     if show is None or show.art == "rig":
         return PROMPT
-    kind = f"{show.language} {show.profile['label'].lower()} series"
+    kind = f"{show.tongue} {show.profile['label'].lower()} series"
     return (PROMPT.replace("a Bangla family sitcom (2D animated, YouTube)", f"a {kind} (2D animated, YouTube)")
             .replace(", unless that is the joke and the script says so", "")
             .replace("A punchline must still end on the joke. Keep the joke, the rhythm and the length about the same.",

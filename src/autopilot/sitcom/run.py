@@ -156,6 +156,24 @@ class Runner:
         flags = f" It touches {', '.join(map(str, ep['flags']))}, so read it with that in mind." if ep.get("flags") else ""
         return self.hand_over(ep, [], f"The script is ready for you to read. Nothing is voiced until you approve it.{flags}")
 
+    def remember_step(self, info: dict) -> None:
+        """What happens in the final script, for the writers of the next episodes. Kept with the episode on the dashboard.
+        Without it the next writers still get the episode's idea, so a failure here never stops the episode."""
+        from autopilot.sitcom.prepare import fingerprint
+        if "step" not in info:  # a dashboard without storylines
+            return
+        text, saved, mark = self.ready.read_text(encoding="utf-8"), self.out / "memory.json", self.out / "memory-of.txt"
+        stamp = fingerprint(json.dumps(json.loads(text).get("scenes"), ensure_ascii=False))
+        if not (saved.exists() and mark.exists() and mark.read_text(encoding="utf-8") == stamp):
+            code, _ = self.run(["autopilot.shows.season", "remember", "--episode", str(self.ready), "--show", str(self.show_dir),
+                                "--out", str(saved), "--story", str(self.out / "room" / "story.txt")])
+            if code != 0 or not saved.exists():
+                saved.unlink(missing_ok=True)
+                self.log("memory: what happens in this episode could not be written down; the next writers get its idea instead")
+                return
+            mark.write_text(stamp, encoding="utf-8")
+        self.dash.report(self.out.name, memory=json.loads(saved.read_text(encoding="utf-8")), log_append="memory: written down for the next episodes")
+
     def unfinished_recording(self) -> Path | None:
         """The recording whose lines are not all cut yet, if it was already made."""
         from autopilot.sitcom import voices
@@ -275,6 +293,7 @@ class Runner:
                 send_script(self.dash, self.out.name, self.out, json.loads(self.ready.read_text(encoding="utf-8")), self.show_dir)
             except Exception as e:  # only for reading, so it never stops an episode
                 self.log(f"script: could not be shown on the dashboard ({e})")
+        self.remember_step(info)
         if self._script().get("owner") == "edited":  # checked now, so a later turn has nothing more to ask
             self._keep({**self._script(), "owner": "final"})
         if not self.voices_step():

@@ -103,8 +103,8 @@ async function workOf(env: Env, ref: string): Promise<{ title: string; href: str
     return e && { title: e.title || id, href: `/episodes/${encodeURIComponent(id)}`, busy: ["queued", "running", "waiting"].includes(e.status) };
   }
   if (ref[0] === "s") {
-    const s = await env.DB.prepare("SELECT name, status, ideas_wanted FROM shows WHERE slug = ?").bind(id).first<any>();
-    return s && { title: s.name, href: `/projects/${encodeURIComponent(id)}`, busy: ["queued", "building", "painting"].includes(s.status) || Boolean(s.ideas_wanted) };
+    const s = await env.DB.prepare("SELECT name, status, ideas_wanted, season_status FROM shows WHERE slug = ?").bind(id).first<any>();
+    return s && { title: s.name, href: `/projects/${encodeURIComponent(id)}`, busy: ["queued", "building", "painting"].includes(s.status) || Boolean(s.ideas_wanted) || s.season_status === "wanted" };
   }
   const t = await env.DB.prepare("SELECT title, status FROM topics WHERE id = ?").bind(Number(id) || 0).first<any>();
   return t && { title: t.title, href: `/topics/${id}`, busy: t.status === "making" };

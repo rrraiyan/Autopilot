@@ -6,11 +6,10 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from autopilot.shows import languages
 from autopilot.shows.genres import genre
 
 SERIES = Path("series")
-LANGUAGES = {"bangla": "Dhaka colloquial Bangla in Bangla script, English words in Latin letters",
-             "english": "natural spoken English"}
 
 
 @dataclass
@@ -24,6 +23,7 @@ class Show:
     premise: str = ""
     art: str = "painted"  # "painted" (AI-painted, from characters/) or "rig" (code-drawn, Bangla comedy only)
     faces: list[str] = field(default_factory=list)
+    level: str = ""  # how good it looks: a key from looks.json, picked before the show was made; "" is what its art has always been
 
     @property
     def slug(self) -> str:
@@ -51,11 +51,16 @@ class Show:
 
     @property
     def speech(self) -> str:
-        return LANGUAGES.get(self.language, LANGUAGES["english"])
+        return languages.speech(self.language)
+
+    @property
+    def tongue(self) -> str:
+        """The language's name, as written to an AI: "Hindi"."""
+        return languages.get(self.language)["name"]
 
     def save(self) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
-        data = {k: getattr(self, k) for k in ("name", "genre", "language", "look", "lead", "premise", "art", "faces")}
+        data = {k: getattr(self, k) for k in ("name", "genre", "language", "look", "lead", "premise", "art", "faces", "level")}
         (self.dir / "show.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
 

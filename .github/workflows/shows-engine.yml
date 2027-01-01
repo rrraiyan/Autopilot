@@ -47,9 +47,9 @@ jobs:
         with:
           enable-cache: true
       - if: steps.look.outputs.work == 'true'
-        name: Install FFmpeg, the Bangla fonts and Claude
+        name: Install FFmpeg, the fonts for every language and Claude
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-cjk
           npm install -g @anthropic-ai/claude-code
           uv sync
       - if: steps.look.outputs.work == 'true'

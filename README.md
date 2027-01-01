@@ -46,7 +46,8 @@ The dashboard's web address, password and invite links are **not written here**,
 | Today | `/` | See what needs approval, what is stuck, running or posting today |
 | New | `/new` | Start an episode or an explainer |
 | Projects | `/projects` | Open a show: cast, places, episodes, ideas and settings |
-| New show | `/projects/new` | Create a series from a description |
+| New show | `/projects/new` | A short chat that becomes a show. It tells you the time, the worth and the catches before anything starts |
+| The story | `/projects/<show>/story` | Read the planned season, say yes, or ask for a change. Each episode is then its next step |
 | Calendar | `/calendar` | See or change posting times |
 | Results | `/results` | See views and watch time |
 | Library | `/library` | Everything made so far |
@@ -74,11 +75,12 @@ Other places:
 | --- | --- |
 | `dashboard/` | The website |
 | `src/autopilot/sitcom/` | Making an episode: logic check, director, voices, animation, Shorts, and the watcher |
-| `src/autopilot/shows/` | Creating shows: genres, cast, painted characters and places, ideas |
+| `src/autopilot/shows/` | Creating shows: genres, cast, painted characters and places, ideas, and the season plan with the memory of what happened (`season.py`) |
 | `src/autopilot/writers_room.py` | The AI writer and its judges |
 | `src/autopilot/youtube.py` | Posting to YouTube and reading results |
 | `src/autopilot/story3d.py` and `blender/` | 3D story episodes |
 | `series/<show>/` | One folder per show: story rules, cast, places and episodes |
+| `src/autopilot/languages.json`, `looks.json` | The languages and looks a show can have, read by the engine and the dashboard |
 | `out/` | Finished videos and run logs. Only on the PC, not on GitHub |
 
 ### Run it on the PC

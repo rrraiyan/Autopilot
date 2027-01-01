@@ -1,0 +1,10 @@
+{
+ "about": "How good a show can look, from simple to rich. The dashboard's chat (dashboard/src/catches.ts) offers the levels that are ready and tells their catches before a show starts. Times are minutes and only ever measured: null means nobody has timed it yet. setup_minutes is once per show (cast and places); episode_minutes is for an episode of 2 to 3 minutes; measured says when and in which run.",
+ "levels": [
+  {"key": "painted", "name": "Painted", "says": "Every character and place is a painted picture, in a style that fits the story. The whole figure changes with the feeling of the line.",
+   "ready": true, "setup_minutes": null, "episode_minutes": null, "measured": "",
+   "catches": ["A new show needs 15 to 41 pictures, and some are painted again when a face doesn't match. About 80 a day are free, so a big cast can take more than a day.",
+               "People stand and talk, and their mouths don't move. They can't run, fight or handle things on screen, so the story has to live in what they say and hide."],
+   "faster": ["Fewer people and places: every person needs 6 pictures, every place needs 1."]}
+ ]
+}

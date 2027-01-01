@@ -73,7 +73,7 @@ def prompt_text(show=None) -> str:
     """The director's instructions for a show; the Bangla comedy (show None or its rig cast) gets PROMPT unchanged."""
     if show is None or show.art == "rig":
         return PROMPT
-    kind = f"{show.language} {show.profile['label'].lower()} series"
+    kind = f"{show.tongue} {show.profile['label'].lower()} series"
     lead = show.lead or "the lead"
     return (PROMPT.replace("a Bangla sitcom episode", f"a {kind} episode")
             .replace("what Tahsin wants, what stands in his way", f"what {lead} wants, what stands in their way")
