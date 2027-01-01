@@ -34,6 +34,7 @@ from pathlib import Path
 from autopilot.sitcom import dashboard as pc
 
 S3_KEYS = ("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
+AWS_PATIENCE = {"AWS_RETRY_MODE": "standard", "AWS_MAX_ATTEMPTS": "8"}  # as in engine/make.py; kept here too because `check` runs before anything is installed
 RUN_ID = re.compile(r"(?!\.+$)[A-Za-z0-9._-]{1,80}")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,60}")
 HOURS = 5.0  # GitHub ends a job at six hours; the rest is for saving
@@ -83,7 +84,7 @@ class Storage:
 
     def _aws(self, *args: str) -> None:
         keys = {"AWS_ACCESS_KEY_ID": self.env["S3_ACCESS_KEY_ID"], "AWS_SECRET_ACCESS_KEY": self.env["S3_SECRET_ACCESS_KEY"],
-                "AWS_DEFAULT_REGION": self.env["S3_REGION"], "AWS_REQUEST_CHECKSUM_CALCULATION": "when_required",
+                "AWS_DEFAULT_REGION": self.env["S3_REGION"], **AWS_PATIENCE, "AWS_REQUEST_CHECKSUM_CALCULATION": "when_required",
                 "AWS_RESPONSE_CHECKSUM_VALIDATION": "when_required"}
         r = self._run(["aws", "s3", *args, "--endpoint-url", self.env["S3_ENDPOINT"], "--only-show-errors"],
                       env={**os.environ, **keys}, capture_output=True, text=True)
@@ -144,16 +145,17 @@ def next_run(run_id: str, taken: set[str]) -> str:
 
 
 def make_runner(episode: Path, out: Path, dash, show: Path, clock: Clock):
-    from autopilot.sitcom.run import Runner
+    from autopilot.sitcom.run import Runner, tail_of
 
     class CloudRunner(Runner):
         def run(self, args):
+            start = self.log_path.stat().st_size if self.log_path.exists() else 0
             with self.log_path.open("a", encoding="utf-8") as f:
                 try:
                     r = subprocess.run([sys.executable, "-m", *args], stdout=f, stderr=subprocess.STDOUT, timeout=max(1, clock.left()))
                 except subprocess.TimeoutExpired:
                     raise Paused(OUT_OF_TIME) from None
-            return r.returncode, self.log_path.read_text(encoding="utf-8")[-1500:]
+            return r.returncode, tail_of(self.log_path, start)
 
     return CloudRunner(episode, out, [], sleep=clock.sleep, dashboard=dash, show=show.as_posix())
 

@@ -8,19 +8,26 @@ Standard library only: it runs before anything is installed. The log is public, 
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 PLAIN = {"topic_id": r"\d+", "person": r"[\w .-]{1,60}", "subject": r"[a-z0-9-]{1,80}", "improve_video": r"\d+"}
 
+WAITS = (5, 15, 30, 60)  # seconds between tries
 
-def main(argv: list[str], dash=None, out: Path | None = None) -> int:
+
+def main(argv: list[str], dash=None, out: Path | None = None, sleep=time.sleep) -> int:
     if argv not in (["day"], ["ask"]):
         print(__doc__)
         return 2
     if dash is None:
         from autopilot.sitcom.dashboard import Dashboard
         dash = Dashboard()
-    answer = dash._call(f"/api/due?slot={argv[0]}&fixes=1")  # fixes=1: this engine can also be handed a waiting scene fix
+    for wait in (*WAITS, None):  # the day's explainer is asked about once a day: a moment without an answer must not cost it
+        answer = dash._call(f"/api/due?slot={argv[0]}&fixes=1")  # fixes=1: this engine can also be handed a waiting scene fix
+        if answer is not None or wait is None:
+            break
+        sleep(wait)
     if answer is None or "make" not in answer:
         print("The dashboard did not answer, or it needs its update first.")
         return 1
