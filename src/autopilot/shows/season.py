@@ -10,6 +10,7 @@ episode, so a rejected episode never happened as far as the story is concerned.
 """
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from autopilot.shows.show import Show
 
 PASS_SCORE = 8
 LEAST, MOST = 4, 16  # episodes in a season
+NEW = {"characters": 3, "places": 2}  # people and places a season may ask to have built
 FULL = 6  # the latest episodes are told in full, older ones in a sentence
 
 PLAN = """You are the head writer of "{name}", a {genre} web series for YouTube ({size}). Before any episode is written you plan
@@ -53,7 +55,7 @@ What can be made: {makeable}. On screen there are people, their faces, and only 
 banknote. Anything else can only be talked about, so a thread that must be SEEN is one of those two, or something people do.
 - People: only {people}. Anyone else may be talked about, never seen, heard or quoted.
 {places}
-Where the owner left something open, decide it yourself. Put the (at most 3) decisions that most change the story in "asks", each with
+{new}Where the owner left something open, decide it yourself. Put the (at most 3) decisions that most change the story in "asks", each with
 what you assumed, so they can say no. Put at most 2 ideas in "bolder": something they did not ask for that would make this season
 braver or stranger. Do not build them in; they choose.
 
@@ -66,7 +68,15 @@ Write in plain English, short sentences. Answer as JSON only:
                 "because": "<what in the episode before causes this one; for the very first, why today>", "changes": "<what is different for good>",
                 "feels": "<what the viewer feels at the end, a few words>", "cast": ["<everyone who appears>"], "places": ["<where>"]}}],
   "ending": "<how the season ends, and what it costs>",
-  "asks": [{{"question": "", "assumed": ""}}], "bolder": [{{"idea": "", "why": "<what it would give the story>"}}]}}"""
+  "asks": [{{"question": "", "assumed": ""}}], "bolder": [{{"idea": "", "why": "<what it would give the story>"}}]{new_shape}}}"""
+
+ASK_NEW = f"""- New people and places: the limits above can be widened, but only for what the story cannot do without. Most seasons need nobody new.
+  At most {NEW['characters']} people and {NEW['places']} places, in "new"; then use that name or key in the episodes like the others. Each must matter in the
+  episode it appears in. Write names in Latin letters.
+"""
+NEW_SHAPE = """,
+  "new": {"characters": [{"name": "", "who": "<who they are to the others>", "look": "<age, hair, clothes, one thing people remember>"}],
+          "places": [{"key": "<lowercase_words>", "look": "<what one sees there>"}]}"""
 
 BEFORE = """
 YOUR PLAN SO FAR for this season:
@@ -167,6 +177,8 @@ def plan_text(plan: dict) -> str:
     out = [f"TITLE: {plan['title']}", f"HEART: {plan['heart']}", f"QUESTION: {plan['question']}",
            f"LEAD: {lead['name']} wants {lead['wants']}; needs {lead['needs']}; wrongly believes {lead['believes']}"]
     out += [f"- {p['name']}: wants {p['wants']}; hides {p['hides']}; changes {p['changes']}" for p in plan.get("people", [])]
+    new = newcomers(plan)
+    out += [f"- New, to be built: {c['name']}, {c['who']}" for c in new["characters"]] + [f"- New place, to be built: {w['key']}, {w['look']}" for w in new["places"]]
     out += ["THREADS:"] + [f"- {t['id']}: {t['what']} (planted {t['opens']}, touched {t.get('grows') or 'never'}, paid off {t['pays']}: {t.get('how', '')})" for t in plan["threads"]]
     out += ["EPISODES:"] + [f"{e['n']}. {e['title']} ({e['when']}). Because: {e['because']} What happens: {e['pitch']} Changes for good: {e['changes']} "
                             f"(with {', '.join(e['cast'])}; {', '.join(e['places'])})" for e in plan["episodes"]]
@@ -177,6 +189,63 @@ def plan_text(plan: dict) -> str:
 
 def _said(x: dict, *keys) -> list[str]:
     return [k for k in keys if not isinstance(x.get(k), str) or not x[k].strip()]
+
+
+def builder():
+    """builders/make.py, which draws new people and places; None where this copy of the engine has none, and then nobody may be asked for."""
+    try:
+        from autopilot.builders import make
+    except ImportError:
+        return None
+    return make
+
+
+def newcomers(plan: dict) -> dict:
+    new = plan.get("new") or {}
+    return {k: list(new.get(k) or []) for k in NEW}
+
+
+def with_new(plan: dict, able: dict) -> tuple[list[str], dict]:
+    """(problems with who and what the plan asks to have built, `able` with them in it). Whoever is there already is taken off the list."""
+    new = plan.get("new") or {}
+    if not isinstance(new, dict) or any(not isinstance(new.get(k) or [], list) or not all(isinstance(x, dict) for x in new.get(k) or []) for k in NEW):
+        return ['"new" needs a list of characters and a list of places'], able
+    known = {x.lower() for k, c in (able.get("cast") or {"characters": {}})["characters"].items() for x in (k, *c.get("aliases", []))}
+    p, people, places, firsts = [], [], [], {x.split()[0] for x in known}
+    for c in new.get("characters") or []:
+        name = str(c.get("name") or "").strip()
+        if _said(c, "name", "who", "look") or not re.fullmatch(r"[A-Za-z][A-Za-z .'-]{1,40}", name):
+            p.append(f"new person '{name or '?'}' needs who, look and a name in Latin letters")
+        elif name.lower() in known:
+            continue
+        elif (first := name.split()[0].lower()) in firsts:  # people are found by their first name
+            p.append(f"new person '{name}' has the first name of someone else; give them another")
+        else:
+            people.append({**c, "name": name})
+            firsts.add(first)
+    for w in new.get("places") or []:
+        if _said(w, "key", "look") or not re.fullmatch(r"[a-z][a-z0-9_]{1,30}", w["key"]):
+            p.append(f"new place '{w.get('key') or '?'}' needs a look, and a key of lowercase words joined by _")
+        elif w["key"] not in (able.get("places") or []):
+            places.append(w)
+    for k, got in (("characters", people), ("places", places)):
+        if len(got) > NEW[k]:
+            p.append(f"at most {NEW[k]} new {k} in a season")
+    plan["new"] = {"characters": people, "places": places}
+    able = dict(able)
+    if people and able.get("cast"):
+        able["cast"] = {**able["cast"], "characters": {**able["cast"]["characters"], **{f"new {i}": {"aliases": [c["name"].strip(), c["name"].split()[0]]} for i, c in enumerate(people)}}}
+    if places and able.get("places"):
+        able["places"] = [*able["places"], *(w["key"] for w in places)]
+    return p, able
+
+
+def needed(plan: dict, n: int) -> dict:
+    """Of the new people and places in the plan, those that episode n uses."""
+    step, new = step_of(plan, n) or {"cast": [], "places": []}, newcomers(plan)
+    seen = {w.lower() for c in step["cast"] for w in (c, c.split()[0])}
+    return {"characters": [c for c in new["characters"] if {c["name"].strip().lower(), c["name"].split()[0].lower()} & seen],
+            "places": [w for w in new["places"] if w["key"] in step["places"]]}
 
 
 def check(plan, first: int, count: int, able: dict, lead: str = "", locked: list[dict] = (), was: list[dict] = ()) -> list[str]:
@@ -194,6 +263,11 @@ def check(plan, first: int, count: int, able: dict, lead: str = "", locked: list
     for x in plan["people"]:
         if _said(x, "name", "wants", "hides", "changes"):
             p.append(f"{x.get('name') or 'someone'} needs name, wants, hides and changes")
+    if able.get("new"):
+        wrong, able = with_new(plan, able)
+        p += wrong
+    else:
+        plan.pop("new", None)
     want = list(range(first, first + count))
     if [e.get("n") for e in plan["episodes"]] != want:
         return p + [f"episodes must be numbered {want[0]} to {want[-1]}, in order"]
@@ -209,6 +283,9 @@ def check(plan, first: int, count: int, able: dict, lead: str = "", locked: list
             if len(e["cast"]) > able.get("most", 99):
                 p.append(f"episode {e['n']} has {len(e['cast'])} people; at most {able['most']}")
             p += [f"episode {e['n']}: {q}" for q in not_shown({"scenes": [{"place": w, "lines": [{"who": c} for c in e["cast"]]} for w in e["places"]]}, able)]
+    if not p and plan.get("new"):
+        used = [needed(plan, n) for n in want]
+        p += [f"new {x.get('name') or x['key']} is in no episode; use them or leave them out" for k in NEW for x in plan["new"][k] if not any(x in u[k] for u in used)]
     titles = [str(e.get("title", "")).strip().lower() for e in plan["episodes"]]
     if len(set(titles)) < len(titles):
         p.append("two episodes have the same title")
@@ -330,6 +407,7 @@ def plan_season(llm, critic, show: Show, context: dict, rounds: int = 3) -> dict
         if old:
             before = f"\nTHE SEASON BEFORE ended like this: {old['ending']}\nThis one starts from what that cost. It is a new story, not a repeat.\n"
     size, can, people, places, able = makeable(show)
+    able["new"] = bool(builder())
     was = old["threads"] if locked else []
     titles = {str(e.get("title", "")).strip().lower() for e in done}
     so_far = tell(done, [e for e in local_episodes(show) if str(e["title"]).strip().lower() not in titles])
@@ -337,7 +415,8 @@ def plan_season(llm, critic, show: Show, context: dict, rounds: int = 3) -> dict
     g = show.profile
     words = dict(name=show.name, genre=g["label"].lower(), talk=talk, so_far=so_far)
     prompt = PLAN.format(size=size, number=number, count=count, first=first, last=first + count - 1, bible=show.bible.read_text(encoding="utf-8")[:12000],
-                         before=before, threads=least_threads(count), makeable=can, people=people, places=places, **words)
+                         before=before, threads=least_threads(count), makeable=can, people=people, places=places,
+                         new=ASK_NEW if able["new"] else "", new_shape=NEW_SHAPE if able["new"] else "", **words)
     ok = lambda a: check(a, first, count, able, show.lead, locked, was)  # noqa: E731
     with trace.doing("Plan the season"):
         plan = ask_json(llm, prompt, ok, tries=4)

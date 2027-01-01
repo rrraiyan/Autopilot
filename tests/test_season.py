@@ -255,3 +255,103 @@ def test_the_look_picked_in_the_chat_stays_with_the_show(show):
     show.level = "painted"
     show.save()
     assert load(show.dir).level == "painted"
+
+
+# ---- new people and places ----
+
+SHIRIN = {"name": "Shirin Khala", "who": "his aunt", "look": "old, maroon sari"}
+ROOF = {"key": "roof_top", "look": "a roof with washing lines"}
+
+
+def plan_with_new(**new):
+    p = plan()
+    p["new"] = {"characters": [dict(SHIRIN)], "places": [dict(ROOF)], **new}
+    p["episodes"][1]["cast"].append("Shirin")
+    p["episodes"][2]["places"] = ["roof_top"]
+    return p
+
+
+def test_a_season_may_ask_for_someone_new_only_where_they_can_be_built():
+    able = {**ABLE, "new": True}
+    p = plan_with_new()
+    assert season.check(p, 1, 4, able, "Rafi") == [] and ABLE["places"] == ["gate"] and len(ABLE["cast"]["characters"]) == 2
+    assert season.needed(p, 1) == {"characters": [], "places": []}
+    assert season.needed(p, 2)["characters"][0]["name"] == "Shirin Khala" and season.needed(p, 3)["places"] == [ROOF]
+    assert "to be built: Shirin Khala" in season.plan_text(p)
+    assert any("'Shirin' has no drawing" in x for x in season.check(plan_with_new(), 1, 4, ABLE, "Rafi"))
+
+
+@pytest.mark.parametrize("new,problem", [
+    ({"characters": [{**SHIRIN, "name": "শিরিন"}]}, "Latin letters"),
+    ({"characters": [SHIRIN, {**SHIRIN, "name": "Mina Begum"}]}, "first name of someone else"),
+    ({"characters": [SHIRIN, {**SHIRIN, "name": "Tuli"}]}, "Tuli is in no episode"),
+    ({"places": [ROOF, {**ROOF, "key": "Old Yard"}]}, "lowercase words"),
+    ({"places": [ROOF, {**ROOF, "key": "yard"}, {**ROOF, "key": "lane"}]}, "at most 2 new places"),
+    ({"places": "roof"}, "needs a list"),
+])
+def test_what_cannot_be_built_is_sent_back(new, problem):
+    found = season.check(plan_with_new(**new), 1, 4, {**ABLE, "new": True}, "Rafi")
+    assert any(problem in x for x in found), found
+
+
+def test_whoever_is_there_already_is_not_asked_for_again():
+    p = plan()
+    p["new"] = {"characters": [{**SHIRIN, "name": "Mina"}], "places": [{**ROOF, "key": "gate"}]}
+    assert season.check(p, 1, 4, {**ABLE, "new": True}, "Rafi") == [] and p["new"] == {"characters": [], "places": []}
+
+
+class Builder:
+    KIT_LEVELS = {"toon": "toon"}
+
+    def __init__(self, fail=""):
+        self.asked, self.fail = [], fail
+
+    def make(self, show_dir, wants, llm, log=print):
+        if self.fail:
+            raise ValueError(self.fail)
+        self.asked.append(wants)
+        return {"characters": [c["name"] for c in wants["characters"]], "places": [w["key"] for w in wants["places"]]}
+
+    def drawn_as(self, show):
+        return show.level or "painted"
+
+    def cast_and_places(self, show, llm, log=print):
+        self.asked.append("everyone")
+        return True
+
+
+def test_new_people_are_built_before_the_episode_that_needs_them_is_written(show, monkeypatch):
+    b, order = Builder(), []
+    monkeypatch.setattr(season, "builder", lambda: b)
+    monkeypatch.setattr(pc, "send_pictures", lambda *a: order.append("pictures"))
+
+    def write(cmd, **k):
+        order.append("write")
+        return subprocess.CompletedProcess(cmd, 1)
+    for n in (1, 2):
+        (Path("out") / f"n{n}").mkdir(parents=True)
+        (Path("out") / f"n{n}" / "room.log").write_text("x", encoding="utf-8")
+        pc.story(Dash({"season": plan_with_new(), "episodes": []}, {"brief": "b", "series": "gate", "step": n}), f"n{n}", run=write)
+    assert order == ["write", "pictures", "write"] and b.asked == [{"characters": [SHIRIN], "places": []}]
+    monkeypatch.setattr(season, "builder", lambda: Builder("no Blender"))
+    dash = Dash({"season": plan_with_new(), "episodes": []}, {"brief": "b", "series": "gate", "step": 2})
+    assert pc.story(dash, "n3", run=write) == 1 and order[-1] == "write" and len(order) == 3
+    assert "could not be built" in dash.reports[-1]["detail"] and "no Blender" in dash.reports[-1]["log_append"]
+
+
+def test_the_planner_hears_about_new_people_only_when_there_is_a_builder(show, monkeypatch):
+    for b, said in ((None, False), (Builder(), True)):
+        monkeypatch.setattr(season, "builder", lambda: b)
+        llm = FakeLLM(plan())
+        season.plan_season(llm, FakeLLM(verdict(9)), show, {"talk": "t", "season_length": 4, "episodes": []})
+        assert ("New people and places" in llm.prompts[0]) == said and ('"new": {' in llm.prompts[0]) == said
+
+
+def test_a_show_in_a_built_level_is_never_painted(show, monkeypatch):
+    b = Builder()
+    monkeypatch.setattr(season, "builder", lambda: b)
+    show.level = "toon"
+    show.save()
+    dash = Dash({}, {"shows": [{"slug": "gate", "name": "Gate", "genre": "drama", "premise": "p"}]})
+    assert pc.build_show(dash, "gate", llm=FakeLLM(), painter=object()) == 0
+    assert b.asked == ["everyone"] and dash.sent[-1][1]["status"] == "ready"

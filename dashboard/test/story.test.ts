@@ -163,6 +163,17 @@ describe("the season", () => {
     expect((await show("rafi")).season_note).toContain("Mina finds out later");
   });
 
+  it("shows who and where is new before the yes, and refuses half a person", async () => {
+    await ready();
+    const fresh = { characters: [{ name: "Shirin <Khala>", who: "his aunt", look: "maroon sari" }], places: [{ key: "roof_top", look: "washing lines" }] };
+    expect(seasonFromEngine({ ...season(), new: { characters: [{ name: "Shirin" }] } })).toBeNull();
+    await env.DB.prepare("UPDATE shows SET season = ?, season_status = 'draft' WHERE slug = 'rafi'").bind(seasonFromEngine({ ...season(), new: fresh })).run();
+    const page = await get("/projects/rafi/story");
+    for (const words of ["New in this season", "Shirin &lt;Khala&gt;", "his aunt", "roof top"]) expect(page).toContain(words);
+    await env.DB.prepare("UPDATE shows SET season = ? WHERE slug = 'rafi'").bind(JSON.stringify(season())).run();
+    expect(await get("/projects/rafi/story")).not.toContain("New in this season");
+  });
+
   it("is planned on the keys of whoever asked", async () => {
     await ready();
     await env.DB.prepare("INSERT INTO invites (name, key_hash, created_at) VALUES ('Mitu', 'h', 'x')").run();

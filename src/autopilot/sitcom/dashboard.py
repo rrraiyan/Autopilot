@@ -143,11 +143,35 @@ def story_so_far(dash: "Dashboard", run_id: str, step: int, show: Path, saved: P
     context = dash._call(f"/api/shows/{show.name}/context") or {}
     if step and not season.step_of(context.get("season"), step):
         raise LookupError("the storyline could not be read")
+    if step:
+        build_new(dash, run_id, show, season.needed(context["season"], step))
     text = season.for_writer(context, step, load(show), run_id)
     if not text:
         return None
     saved.write_text(text, encoding="utf-8")
     return saved
+
+
+class NotBuilt(Exception):
+    pass
+
+
+def build_new(dash: "Dashboard", run_id: str, show: Path, wants: dict) -> None:
+    """The new people and places an approved storyline needs in this episode, built before its script is written. Free when they are there."""
+    from autopilot.shows import season
+    make = season.builder()
+    if not make or not any(wants.values()):
+        return
+    from autopilot import choices
+    dash.report(run_id, detail="Building the new people and places this episode needs.")
+    try:
+        got = make.make(show, wants, choices.chain("show.create"), log=lambda m: None)
+    except Exception as e:
+        raise NotBuilt(str(e)[:300]) from e
+    if any(got.values()):
+        dash.report(run_id, log_append="new in the show: " + ", ".join([*got["characters"], *got["places"]]))
+        send_pictures(dash, show)
+    dash.report(run_id, detail="The writers' room is writing and judging the script.")
 
 
 def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resume: bool = False) -> int:
@@ -184,6 +208,9 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
             so_far = story_so_far(dash, run_id, int(info.get("step") or 0), show, room / "story.txt")
         except LookupError as e:
             dash.report(run_id, status="failed", detail="The storyline could not be read, and an episode written without it would break the story. Tap Continue.", log_append=f"writers' room: {e}")
+            return 1
+        except NotBuilt as e:
+            dash.report(run_id, status="failed", detail="Someone or somewhere new in this episode could not be built. Tap Continue to try again.", log_append=f"build: {e}")
             return 1
         facts = look_up(dash, run_id, brief, show, room / "facts.json") if info.get("research") else None
         with (out / "room.log").open("a", encoding="utf-8") as log:
@@ -266,7 +293,7 @@ def sync_shows(dash: "Dashboard") -> None:
 def build_show(dash: "Dashboard", slug: str, llm=None, painter=None, sleep=time.sleep) -> int:
     """A show started from the dashboard: Claude writes the bible and cast, the painter draws everyone."""
     from autopilot import trace
-    from autopilot.shows import create, paint
+    from autopilot.shows import create, paint, season
     from autopilot.shows.show import load
     trace.start(f"s:{slug}")
     info = next((s for s in (dash._call("/api/shows") or {}).get("shows", []) if s.get("slug") == slug), None)
@@ -291,6 +318,16 @@ def build_show(dash: "Dashboard", slug: str, llm=None, painter=None, sleep=time.
     show = load(d)
     from autopilot.sitcom.run import places_in_bible
     places = places_in_bible(show.bible.read_text(encoding="utf-8"))
+    if (make := season.builder()) and make.drawn_as(show) in make.KIT_LEVELS.values():
+        dash._call(f"/api/shows/{slug}", {"status": "painting", "look": show.look, "detail": "Building every character and place."})
+        try:
+            make.cast_and_places(show, llm, log=lambda m: None)
+        except Exception as e:
+            dash._call(f"/api/shows/{slug}", {"status": "failed", "detail": f"Building the cast failed: {str(e)[:300]}"})
+            return 1
+        send_pictures(dash, d)
+        dash._call(f"/api/shows/{slug}", {"status": "ready", "detail": f"{len(json.loads(show.cast.read_text(encoding='utf-8'))['characters'])} characters built."})
+        return 0
     painter = painter or paint.Painter()
     for attempt in range(1, 48):
         dash._call(f"/api/shows/{slug}", {"status": "painting", "look": show.look,
