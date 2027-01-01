@@ -15,9 +15,10 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from autopilot import trace
-from autopilot.engine.api import Api, Failed
+from autopilot.engine.api import Api
 from autopilot.engine.make import S3_KEYS, _sub_env
 from autopilot.profile import install
+from autopilot.engine.api import Failed
 
 
 def _s3(env: Mapping[str, str], key: str) -> str:

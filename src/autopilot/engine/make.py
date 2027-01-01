@@ -12,9 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from autopilot import choices, trace, usage
-from autopilot.engine.api import Api, Failed, annotate
+from autopilot.engine.api import Api
 from autopilot.package import slugify
 from autopilot.profile import install
+from autopilot.engine.api import Failed, annotate
 
 MAX_ATTEMPTS = 3
 MAX_AI_CALLS = 12
@@ -144,6 +145,12 @@ def _sub_env(env: Mapping[str, str]) -> dict:
     }
 
 
+def watchable(files: list[dict], env: Mapping[str, str]) -> bool:
+    """Was the long video made and, where there is a file store, did it get there?"""
+    stored = all(env.get(k) for k in S3_KEYS)
+    return any(f.get("role") == "long" and (f.get("key") or not stored) for f in files)
+
+
 def improve_files(package: Path, run=subprocess.run) -> tuple[list[dict], dict | None]:
     """What the Fix scenes page needs from this package, to upload beside it: the kit packed into one file and the folder of
     small pictures; and the offer (plan.json), which goes into the video's metadata. ([], None) when the run saved no kit."""
@@ -178,12 +185,6 @@ def upload(package: Path, outputs: list[dict], video_id: int, env: Mapping[str, 
             raise UploadFailed(f["file"], code, [*done, *rest])
         done.append({**f, "key": key})
     return done
-
-
-def watchable(files: list[dict], env: Mapping[str, str]) -> bool:
-    """Was the long video made and, where there is a file store, did it get there?"""
-    stored = all(env.get(k) for k in S3_KEYS)
-    return any(f.get("role") == "long" and (f.get("key") or not stored) for f in files)
 
 
 def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.run, now=time.monotonic, subject: str = "") -> str:

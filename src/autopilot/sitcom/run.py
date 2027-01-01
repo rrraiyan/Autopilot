@@ -20,9 +20,9 @@ from autopilot import trace
 SHOW = "series/bangla-comedy"
 CUT_ERRORS = ("listener", "no pause near", "cut looks wrong", "pauses for", "came out silent", "spoken before", "not in the script")
 FOR_OWNER = 3  # main()'s answer when the script waits for the owner: nothing went wrong
+MAX_RERECORDS = 2  # a recording that keeps cutting badly will not fix itself: stop rather than spend the allowance
 BUSY = re.compile(r"HTTP 5\d\d|imeout|request failed")  # the voice service, or the way to it, is down for a moment
 MAX_UNKNOWN = 3  # failures in a row that are neither a busy service nor a used-up allowance
-MAX_RERECORDS = 2  # a recording that keeps cutting badly will not fix itself: stop rather than spend the allowance
 
 
 def tail_of(log: Path, start: int) -> str:
