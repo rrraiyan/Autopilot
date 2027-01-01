@@ -88,7 +88,7 @@ export function talk(rows: Activity[], action: string, o: { older?: { author: st
       : `<div class="say${r.kind === "step" ? " step" : ""}">${r.kind === "reply" ? emblem(26) : ""}<div><p>${esc(r.text)}</p>${r.kind === "reply" ? "<small>Automatic answer · </small>" : r.author ? `<small>${esc(r.author)} · </small>` : ""}${time}</div></div>`;
   };
   const old = all.slice(0, -12), fresh = all.slice(-12);
-  return `<h2 id="comments">What's happening</h2><div class="card talk">${live("talk", `${old.length ? `<details><summary>Earlier (${old.length})</summary>${old.map(one).join("")}</details>` : ""}${fresh.map(one).join("") || `<p class="muted">Nothing yet. Each step shows up here as it happens.</p>`}`)}
+  return `<h2 id="comments">Updates and comments</h2><div class="card talk">${live("talk", `${old.length ? `<details><summary>Earlier (${old.length})</summary>${old.map(one).join("")}</details>` : ""}${fresh.map(one).join("") || `<p class="muted">Nothing yet. Each step shows up here as it happens.</p>`}`)}
     <form method="post" action="${esc(action)}" data-stay><label class="sr" for="say">Your comment</label><textarea id="say" name="text" required maxlength="2000" rows="2" placeholder="Ask how it's going, or leave a comment"></textarea><button class="main">Send</button></form><p class="muted"><small>${esc(o.hint)}</small></p></div>`;
 }
 

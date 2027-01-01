@@ -126,6 +126,33 @@ def test_a_change_keeps_what_is_made_and_the_next_season_goes_on_from_the_ending
     assert got["number"] == 2 and [e["n"] for e in got["episodes"]] == [5, 6, 7, 8] and "Everyone knew." in writer.prompts[0]
 
 
+def test_the_next_story_knows_every_story_before_it_and_what_the_owner_wants_in_it(show):
+    first, second = {**plan(), "number": 1, "title": "The Plate"}, {**plan(first=5), "number": 2, "title": "The Kite", "ending": "He let go."}
+    writer = FakeLLM(plan(first=9))
+    got = season.plan_season(writer, FakeLLM(verdict(9)), show, {"talk": "t", "season": second, "arcs": [first], "season_next": 1, "season_note": "A wedding", "season_length": 4,
+                                                                 "episodes": [made(n) for n in range(1, 9)]})
+    assert got["number"] == 3 and [e["n"] for e in got["episodes"]] == [9, 10, 11, 12]
+    told = writer.prompts[0]
+    assert '1. "The Plate"' in told and '2. "The Kite"' in told and "ended like this: He let go." in told and "A wedding" in told and "YOUR PLAN SO FAR" not in told
+    writer = FakeLLM(plan())  # another first story in place of one that wasn't wanted
+    assert season.plan_season(writer, FakeLLM(verdict(9)), show, {"talk": "t", "season": None, "season_next": 1, "season_note": "Lighter", "season_length": 4, "episodes": []})["number"] == 1
+    assert "Lighter" in writer.prompts[0]
+
+
+def test_what_the_owner_wrote_by_hand_is_to_be_kept(show):
+    old = plan()
+    old["episodes"][2]["own"] = True
+    writer = FakeLLM(plan())
+    season.plan_season(writer, FakeLLM(verdict(9)), show, {"talk": "t", "season": old, "season_note": "fit the rest", "episodes": []})
+    assert 'marked "own"' in writer.prompts[0]
+
+
+def test_an_episode_of_an_earlier_story_is_written_from_its_own_story():
+    context = {"season": plan(first=5), "arcs": [{**plan(), "heart": "the first heart"}], "episodes": [made(1)]}
+    told = season.for_writer(context, 2)
+    assert "the first heart" in told and "because: cause 2" in told and "runs to episode 4" in told
+
+
 # ---- what the writers are told ----
 
 def test_the_story_so_far_leaves_out_what_was_rejected_or_made_again():

@@ -66,7 +66,7 @@ export function catchesOf(p: Plan, k: Known): Catches {
   if (high > 4) faster.push(`Make episodes of 60 to 90 seconds: 3 or 4 voice requests instead of ${low} or ${high}, and less to draw.`);
   if (days.length > 3) faster.push("Make three a week instead of every day. You keep up with watching them, and the writers can learn from your comments.");
   faster.push(...(level?.faster ?? []));
-  faster.push("Say yes or no to the storyline early. Changing a plan costs minutes; changing finished episodes means making them again.");
+  faster.push("Say yes or no to the story early. Changing a plan costs minutes; changing finished episodes means making them again.");
   return { time: [how, here].filter(Boolean).join(" ") + setup, worth, good, catches, faster };
 }
 
