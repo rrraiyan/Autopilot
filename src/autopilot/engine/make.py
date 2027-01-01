@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from autopilot import choices, claude_cli, parts, trace, usage
+from autopilot import choices, claude_cli, ended, parts, trace, usage
 from autopilot.voice import FRESH_VOICE
 from autopilot.engine.api import Api
 from autopilot.engine.saver import S3_KEYS, Saver, fetch_kit
@@ -241,6 +241,7 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
             print(f"Nothing to go on from ({type(e).__name__}): starting from the beginning")
             resume = {}
     video = api.new_video(topic["id"], topic["profile"], *([resume["video"]] if resume else []))
+    ended.take("video", video, topic=topic["id"], began=time.time())
     sub_env = _sub_env(env) if all(env.get(k) for k in S3_KEYS) else None
     started, began = now(), datetime.now(timezone.utc).replace(microsecond=0)
 
@@ -295,10 +296,12 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
             api.update_video(video, slug=slugify(topic["title"]), **made, parts=saver.last(), issues=issues, ai_calls=calls, minutes=minutes,
                              status=status)
         api.set_topic(topic["id"], "failed" if issues else "made")
+        ended.done()
     except Exception as e:
         try:
             api.update_video(video, status="needs_attention", issues=[{"check": "run", "detail": f"{type(e).__name__}: {e}"}])
             api.set_topic(topic["id"], "failed")
+            ended.done()
         except Exception:  # shortcut: if the dashboard is down too, the original error is the one to show
             pass
         raise

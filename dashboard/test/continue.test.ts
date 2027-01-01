@@ -76,7 +76,7 @@ describe("continue and redo the voice", () => {
     expect(waiting).toContain("It goes on soon");
     expect(waiting).not.toContain(`/videos/${v}/continue`);
     expect((await engine("/api/state")).body.topics.find((x: any) => x.id === t).resume).toBe(topic.resume);
-    expect((await engine(`/api/videos/${v}`)).body).toEqual({ script: SCRIPT, metadata: {}, parts: PARTS });
+    expect((await engine(`/api/videos/${v}`)).body).toEqual({ status: "needs_attention", script: SCRIPT, metadata: {}, parts: PARTS });
     expect((await engine("/api/videos", { topic_id: t, profile: "geography", continue: v })).body.id).toBe(v);
     expect(await one("SELECT status, issues, script FROM videos WHERE id = ?", v)).toEqual({ status: "making", issues: "[]", script: JSON.stringify(SCRIPT) });
     expect(await one("SELECT status, resume FROM topics WHERE id = ?", t)).toEqual({ status: "making", resume: "" });

@@ -1,4 +1,5 @@
 import os
+import time
 from collections.abc import Callable
 
 import httpx
@@ -9,13 +10,30 @@ class Conflict(RuntimeError):
 
 
 class Api:
-    def __init__(self, base_url: str, token: str, client: httpx.Client, person: str = ""):
+    def __init__(self, base_url: str, token: str, client: httpx.Client, person: str = "", waits: tuple = (), sleep=time.sleep):
+        """`waits`: seconds between tries when the dashboard is down for a moment; the cloud gives them, so that never ends a video."""
+        self._waits, self._sleep = waits, sleep
         self._base = base_url.rstrip("/")
         self._headers = {"Authorization": f"Bearer {token}", **({"X-Person": person} if person else {})}
         self._client = client
 
-    def _call(self, method: str, path: str, body: dict | None = None) -> dict:
-        r = self._client.request(method, self._base + path, json=body, headers=self._headers)
+    def _ask(self, method: str, path: str, body: dict | None, once: bool) -> httpx.Response:
+        for wait in (*self._waits, None):
+            try:
+                r = self._client.request(method, self._base + path, json=body, headers=self._headers)
+                if wait is None or not (r.status_code >= 500 or r.status_code == 429) or once:
+                    return r
+                why = f"HTTP {r.status_code}"
+            except httpx.TransportError as e:
+                if wait is None or (once and not isinstance(e, httpx.ConnectError)):
+                    raise
+                why = type(e).__name__
+            print(f"The dashboard did not answer ({why}); trying again in {wait} s", flush=True)
+            self._sleep(wait)
+
+    def _call(self, method: str, path: str, body: dict | None = None, once: bool = False) -> dict:
+        """`once`: for what would be made twice if the dashboard did take it and only its answer was lost."""
+        r = self._ask(method, path, body, once)
         if r.status_code == 409:
             raise Conflict(f"dashboard API {path}: 409")
         if not r.is_success:
@@ -39,7 +57,7 @@ class Api:
 
     def new_video(self, topic_id: int, profile: str, go_on: int | None = None) -> int:
         """`go_on`: the stopped video to go on with, instead of a new one."""
-        return self._call("POST", "/api/videos", {"topic_id": topic_id, "profile": profile, **({"continue": go_on} if go_on else {})})["id"]
+        return self._call("POST", "/api/videos", {"topic_id": topic_id, "profile": profile, **({"continue": go_on} if go_on else {})}, once=True)["id"]
 
     def video(self, video_id: int) -> dict:
         """What the dashboard has of a video: {"script", "metadata", "parts"}"""

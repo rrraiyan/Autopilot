@@ -5,6 +5,7 @@ import { Env, now } from "./db";
 import { when } from "./posts";
 import { emblem } from "./theme";
 import { by, esc, live } from "./ui";
+import { plain } from "./words";
 
 export interface Step { name: string; doing: string }
 export interface Activity { id: number; ref: string; kind: string; author: string; stage: string; status: string; text: string; created_at: string }
@@ -13,12 +14,12 @@ export interface Activity { id: number; ref: string; kind: string; author: strin
 export interface Where { steps: Step[]; at: number; part?: number; mood: "go" | "wait" | "stop" | "done"; now: string }
 
 export const EPISODE_STEPS: Step[] = [
-  { name: "Sent", doing: "Your idea is saved" }, { name: "Script", doing: "The script is written and judged" }, { name: "Check", doing: "The story is checked for holes and fixed" },
+  { name: "In line", doing: "Your idea is saved and waits for its turn" }, { name: "Script", doing: "The script is written and judged" }, { name: "Check", doing: "The story is checked for holes and fixed" },
   { name: "Voices", doing: "Every line is recorded" }, { name: "Drawing", doing: "Every scene is drawn, then the Shorts are cut" }, { name: "Watch", doing: "Ready for you to watch and approve" }];
 export const SHOW_STEPS: Step[] = [
-  { name: "Sent", doing: "Your show is saved" }, { name: "Writing", doing: "The rules, cast and places are written" }, { name: "Painting", doing: "Every character and place is painted" }, { name: "Ready", doing: "Ready for its first episode" }];
+  { name: "In line", doing: "Your show is saved and waits for its turn" }, { name: "Writing", doing: "The rules, cast and places are written" }, { name: "Painting", doing: "Every character and place is painted" }, { name: "Ready", doing: "Ready for its first episode" }];
 export const EXPLAINER_STEPS: Step[] = [
-  { name: "Sent", doing: "Your topic is saved" }, { name: "Research", doing: "Sources are found and read" }, { name: "Script", doing: "The script is written and every claim checked" },
+  { name: "In line", doing: "Your topic is saved and waits for its turn" }, { name: "Research", doing: "Sources are found and read" }, { name: "Script", doing: "The script is written and every claim checked" },
   { name: "Pictures", doing: "A picture is planned for every phrase" }, { name: "Video", doing: "The voice, reels and long video are made" }, { name: "Watch", doing: "Ready for you to watch and approve" }];
 
 const wheel = (x: number) => `<circle cx="${x}" cy="35" r="9" fill="none" stroke="#17130c" stroke-width="3"/><path class="spin" d="M${x} 27v16M${x - 8} 35h16" stroke="#17130c" stroke-width="1.6"/>`;
@@ -85,10 +86,10 @@ export function talk(rows: Activity[], action: string, o: { older?: { author: st
   const one = (r: { kind: string; author: string; text: string; created_at: string }) => {
     const time = `<small>${esc(when(r.created_at))}</small>`;
     return r.kind === "comment" ? `<div class="say me"><p>${esc(r.text)}</p><small>${esc(r.author)} · </small>${time}</div>`
-      : `<div class="say${r.kind === "step" ? " step" : ""}">${r.kind === "reply" ? emblem(26) : ""}<div><p>${esc(r.text)}</p>${r.kind === "reply" ? "<small>Automatic answer · </small>" : r.author ? `<small>${esc(r.author)} · </small>` : ""}${time}</div></div>`;
+      : `<div class="say${r.kind === "step" ? " step" : ""}">${r.kind === "reply" ? emblem(26) : ""}<div><p>${esc(r.kind === "step" ? plain(r.text) : r.text)}</p>${r.kind === "reply" ? "<small>Automatic answer · </small>" : r.author ? `<small>${esc(r.author)} · </small>` : ""}${time}</div></div>`;
   };
   const old = all.slice(0, -12), fresh = all.slice(-12);
-  return `<h2 id="comments">What's happening</h2><div class="card talk">${live("talk", `${old.length ? `<details><summary>Earlier (${old.length})</summary>${old.map(one).join("")}</details>` : ""}${fresh.map(one).join("") || `<p class="muted">Nothing yet. Each step shows up here as it happens.</p>`}`)}
+  return `<h2 id="comments">Updates and comments</h2><div class="card talk">${live("talk", `${old.length ? `<details><summary>Earlier (${old.length})</summary>${old.map(one).join("")}</details>` : ""}${fresh.map(one).join("") || `<p class="muted">Nothing yet. Each step shows up here as it happens.</p>`}`)}
     <form method="post" action="${esc(action)}" data-stay><label class="sr" for="say">Your comment</label><textarea id="say" name="text" required maxlength="2000" rows="2" placeholder="Ask how it's going, or leave a comment"></textarea><button class="main">Send</button></form><p class="muted"><small>${esc(o.hint)}</small></p></div>`;
 }
 

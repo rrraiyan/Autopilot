@@ -130,7 +130,7 @@ describe("videos", () => {
     } });
     const { text } = await get(`/videos/${id}`);
     expect(text).toContain("black for 2.4 s from 0:25 &lt;b&gt;");
-    expect(text).toContain("165 of 165 pictures unjudged");
+    expect(text).toContain("165 of 165 pictures weren&#39;t checked by an AI");
     expect(text).not.toContain("longest hold");
     expect((await get(`/videos/${await addVideo("awaiting_approval")}`)).text).not.toContain("Quality notes");
   });

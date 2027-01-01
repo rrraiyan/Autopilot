@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from autopilot import parts
 
 REF = "AUTOPILOT_LOG_REF"
+STEP = "AUTOPILOT_LOG_STEP"  # the step under way; child processes inherit it
 OFF = "AUTOPILOT_LOG"  # "0" sends nothing (tests)
 TEXT_MAX = 60_000  # characters kept of one question or answer
 BATCH, BATCH_CHARS = 20, 400_000
@@ -121,6 +122,7 @@ def start(ref: str) -> None:
     """From now on this process, and those it starts, log to this piece of work."""
     os.environ[REF] = ref
     _state["step"] = ""
+    os.environ.pop(STEP, None)
 
 
 def on() -> bool:
@@ -142,7 +144,7 @@ def _add(kind: str, *, at: float | None = None, uid: str = "", **fields) -> None
         return
     try:
         entry = {"uid": uid or uuid.uuid4().hex, "at": datetime.fromtimestamp(at or time.time(), timezone.utc).isoformat(timespec="milliseconds"),
-                 "kind": kind, "step": _state["step"], **{k: clean(v) if isinstance(v, str) else v for k, v in fields.items()}}
+                 "kind": kind, "step": _state["step"] or os.environ.get(STEP, ""), **{k: clean(v) if isinstance(v, str) else v for k, v in fields.items()}}
         SENDER.add(os.environ[REF], entry)
     except Exception:  # a log must never stop a run
         pass
@@ -184,8 +186,8 @@ def note(text: str, ok: bool = True, error: str = "") -> None:
 
 
 def step(text: str) -> None:
-    """A new step of an explainer; the calls after it are listed under it."""
-    _state["step"] = text
+    """A new step of an explainer or an episode; the calls after it are listed under it."""
+    _state["step"] = os.environ[STEP] = text
     _add("step", task=text)
 
 

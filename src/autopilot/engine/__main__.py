@@ -11,6 +11,7 @@ from autopilot.engine.improve import improve_video
 from autopilot.engine.learn import learn
 from autopilot.engine.make import make
 from autopilot.engine.trends import scan
+from autopilot.sitcom.dashboard import WAITS
 from autopilot.llm import DEFAULT_CHEAP, GeminiLLM, TryEach, _names
 
 JOBS = ("trends", "comments", "make", "improve", "learn", "auth")
@@ -53,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     if missing("DASHBOARD_URL", "ENGINE_TOKEN", *(["GEMINI_API_KEY"] if job in NEEDS_AI else [])):
         return 2
     with httpx.Client(timeout=60, follow_redirects=True) as client:
-        api = Api(env["DASHBOARD_URL"], env["ENGINE_TOKEN"], client, env.get("DASHBOARD_PERSON", ""))
+        api = Api(env["DASHBOARD_URL"], env["ENGINE_TOKEN"], client, env.get("DASHBOARD_PERSON", ""), waits=WAITS)
         if job == "improve":  # the moving shots and picture changes asked for on the Fix scenes page
             return run_job(job, api, lambda: improve_video(api, env, video_id))
         if job == "make":  # the video maker is a separate process and reads GEMINI_API_KEY itself

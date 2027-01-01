@@ -31,6 +31,7 @@ def test_a_preview_that_cannot_be_kept_never_stops_a_run(kept, tmp_path, capsys)
 
 
 def test_the_page_learns_which_ai_was_chosen_which_was_used_and_why(kept, sent):  # noqa: F811
+    trace.start("t:1")
     parts.chosen({"explainer.write": choices.HAIKU, "show.write": choices.OPUS})
     trace.ai("writer", "claude", "haiku", 0.0, 1.0, False, error="claude: Failed to authenticate. API Error: 401 Invalid bearer token")
     trace.ai("writer", "gemini", "gemini-helium", 0.0, 1.0, True)
@@ -92,6 +93,7 @@ def test_a_good_key_is_found_in_whatever_was_copied_with_it(saved, monkeypatch):
 
 @pytest.mark.parametrize("key", ["hello", "second-half-of-a-key", "sk-ant-api03-x"])
 def test_something_else_saved_as_the_claude_key_is_said_at_once_without_showing_it(key, kept, sent, monkeypatch):  # noqa: F811
+    trace.start("t:1")
     monkeypatch.setenv(claude_cli.KEY, key)
     pick(monkeypatch, explainer_write=choices.HAIKU)
     lead = cli._lead("explainer.write", "writer", Says("usual", "{}"), {claude_cli.KEY: key})

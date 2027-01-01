@@ -3,13 +3,14 @@ import { decide, Env, getSettings, now, setSetting } from "./db";
 import { makeNow } from "./github";
 import { deleteImproveKeys, improveCancel, improveCard, improveGood, improvementOf, improvePage, improveSubmit, improveUpload, improveUse } from "./improve";
 import { stepsPanel } from "./log";
-import { choicesPanel, exact, Issue, issueItems, Parts, partKeys, scriptStands, stagesPanel } from "./stages";
+import { choicesPanel, exact, Issue, issueItems, Parts, partKeys, plainRun, scriptStands, stagesPanel } from "./stages";
 import { deleteKeys, signedUrl } from "./store";
 import { when } from "./posts";
 import { runnerName, runnerOf } from "./runners";
 import { ASKED, Quiet, quietExplainer, signals } from "./signal";
 import { DAY_NAMES, listed, lookFor, planOf, planWords, subjects } from "./subjects";
 import { by, cameFrom, count, esc, form as button, live, notFound, page, redirect } from "./ui";
+import { plain } from "./words";
 
 
 export const VIDEO_WORDS: Record<string, string> = {
@@ -62,23 +63,27 @@ interface VideoRow {
   note: string;
   ai_calls: number;
   minutes: number;
+  topic?: string;  // the topic's title, where the query asks for it
 }
+const WITH_TOPIC = "SELECT v.*, (SELECT title FROM topics t WHERE t.id = v.topic_id) AS topic FROM videos v";
 interface FileEntry {
   file: string;
   role: string;
   key: string;
 }
 
-const videoTitle = (v: VideoRow): string => String(jsonOr<any>(v.metadata, {}).title || v.slug || `Video ${v.id}`);
+/** Its title; before it has one, its topic, which a person recognises better than a file name. */
+export const videoTitle = (v: Pick<VideoRow, "id" | "metadata" | "slug" | "topic">): string => String(jsonOr<any>(v.metadata, {}).title || v.topic || v.slug || `Video ${v.id}`);
 /** A finished long video, Short or reel that is still in storage, so it can be watched here. */
 const watchable = (f: FileEntry): boolean => Boolean(f.key) && f.role !== "own" && /\.(mp4|webm|mov)$/i.test(f.file);
 const issuesOf = (s: string): Issue[] => { const v = jsonOr<any>(s, []); return Array.isArray(v) ? v : []; };
 const partsOf = (v: unknown): Parts => { const p = jsonOr<any>(String((v as any)?.parts ?? ""), {}); return p && typeof p === "object" && !Array.isArray(p) ? p : {}; };
 
-/** What can be done with a video that stopped, or that isn't right. Nothing while its pictures are being changed by hand. */
-function ways(v: VideoRow): { goOn: boolean; voice: boolean; again: boolean } {
+/** What can be done with a video that stopped, or that isn't right. Nothing while its pictures are being changed by hand.
+ *  `silent`: it counts as being made, but nothing was heard from it for too long, so it is treated as stopped. */
+function ways(v: VideoRow, silent = false): { goOn: boolean; voice: boolean; again: boolean } {
   const open = !(v as any).improve, script = scriptStands(jsonOr<any>(v.script, {}), issuesOf(v.issues)), parts = partsOf(v), files = jsonOr<FileEntry[]>(v.files, []);
-  const spoken = Boolean(parts.voice || parts.takes?.length || files.some(watchable)), stopped = v.status === "needs_attention";
+  const spoken = Boolean(parts.voice || parts.takes?.length || files.some(watchable)), stopped = v.status === "needs_attention" || (silent && v.status === "making");
   return { goOn: open && stopped && script, voice: open && script && spoken && (stopped || v.status === "awaiting_approval"), again: open && stopped };
 }
 /** Whether this video waits for the cloud to go on with it. */
@@ -108,7 +113,7 @@ export function whereTopic(status: string, progress = "", silent: Quiet | null =
   if (silent) return { ...whereTopic(status, progress), mood: "stop", now: silent.text };
   if (status === "making") { const p = PROGRESS.find(([re]) => re.test(progress ?? "")); return { steps, at: p?.[1] ?? 1, mood: "go", now: p?.[2] ?? (progress || "The cloud has started on it.") }; }
   if (status === "made") return { steps, at: 5, mood: "done", now: "Ready." };
-  if (status === "failed") return { steps, at: 1, mood: "stop", now: "It didn't work." };
+  if (status === "failed") return { steps, at: 1, mood: "stop", now: "It stopped before it was finished." };
   return { steps, at: 0, mood: "wait", now: "In line. The cloud hasn't started on it yet." };
 }
 
@@ -205,8 +210,8 @@ export async function attention(env: Env): Promise<{ review: string; problems: s
   const settings = await getSettings(env);
   const [attn, waiting, replies, runs, approved, empty] = await db.batch([
     // one that is being made again, or waits to be, needs nothing from anyone
-    db.prepare("SELECT * FROM videos v WHERE status = 'needs_attention' AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.id = v.topic_id AND (t.status = 'making' OR (t.status = 'approved' AND t.priority > 0))) AND NOT EXISTS (SELECT 1 FROM videos w WHERE w.topic_id = v.topic_id AND w.topic_id > 0 AND w.id > v.id) ORDER BY id DESC"),
-    db.prepare("SELECT * FROM videos WHERE status = 'awaiting_approval' ORDER BY id DESC"),
+    db.prepare(`${WITH_TOPIC} WHERE status = 'needs_attention' AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.id = v.topic_id AND (t.status = 'making' OR (t.status = 'approved' AND t.priority > 0))) AND NOT EXISTS (SELECT 1 FROM videos w WHERE w.topic_id = v.topic_id AND w.topic_id > 0 AND w.id > v.id) ORDER BY id DESC`),
+    db.prepare(`${WITH_TOPIC} WHERE status = 'awaiting_approval' ORDER BY id DESC`),
     db.prepare("SELECT * FROM comments WHERE reply_status IN ('drafted','posting','failed') ORDER BY published_at"),
     db.prepare("SELECT * FROM runs WHERE status = 'failed'"),
     db.prepare("SELECT COUNT(*) AS n FROM topics WHERE status = 'approved'"),
@@ -229,7 +234,7 @@ export async function attention(env: Env): Promise<{ review: string; problems: s
     problems += card(`<h3><a href="/videos/${v.id}">${esc(videoTitle(v))}</a></h3><small>Explainer</small> <span class="chip needs_attention">Needs a look</span><ul>${issueItems(issuesOf(v.issues))}</ul><div class="row">${ways(v).goOn && !jsonOr<FileEntry[]>(v.files, []).some(watchable) ? button(`/videos/${v.id}/continue`, "Continue", "main") : ""}<a class="btn" href="/videos/${v.id}">See what happened</a></div>`);
   }
   for (const r of runs.results as any[]) {
-    problems += card(`<h3>${esc(JOBS[r.job] ?? r.job)} didn't work</h3><small>${r.last_end ? `${esc(when(r.last_end))}, Dhaka time. ` : ""}It is tried again at its next run.</small><p>${esc(r.detail)}</p>`);
+    problems += card(`<h3>${esc(JOBS[r.job] ?? r.job)} didn't work</h3><small>${r.last_end ? `${esc(when(r.last_end))}, Dhaka time. ` : ""}It is tried again at its next run.</small><p>${esc(plainRun(String(r.detail ?? "")))}</p>${exact([{ check: "run", detail: r.detail }])}`);
   }
   const nothing = empty.results[0] as { last_end: string } | undefined;
   const days = planWords(settings, (await subjects(env)).name);
@@ -242,7 +247,7 @@ export async function attention(env: Env): Promise<{ review: string; problems: s
 // ---------- Videos ----------
 
 async function videoList(env: Env, msg: string): Promise<Response> {
-  const rows = (await env.DB.prepare("SELECT * FROM videos ORDER BY id DESC LIMIT 100").all<VideoRow>()).results;
+  const rows = (await env.DB.prepare(`${WITH_TOPIC} ORDER BY id DESC LIMIT 100`).all<VideoRow>()).results;
   const body = rows
     .map((v) => `<div class="item"><div class="body"><a class="t" href="/videos/${v.id}">${esc(videoTitle(v))}</a><br><span class="chip ${esc(v.status)}">${esc(statusWords(v.status))}</span></div></div>`)
     .join("");
@@ -264,26 +269,27 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
   }
   const open = v.status !== "published" && v.status !== "rejected", making = v.status === "making", issues = issuesOf(v.issues), parts = partsOf(v);
   const topic = await env.DB.prepare(`SELECT t.*, ${ASKED} AS asked FROM topics t WHERE id = ?`).bind(v.topic_id).first<any>(), waits = open && !making && resumes(topic, id);
-  const title = String(meta.title || topic?.title || videoTitle(v)), can = ways(v), playable = files.some(watchable);
+  const title = String(meta.title || topic?.title || videoTitle(v)), playable = files.some(watchable);
   const rows = await activityOf(env, `t:${v.topic_id}`), started = String((v as any).created_at);
-  const silent = making ? quietExplainer({ status: "making", video: id, updated_at: (v as any).updated_at }, await signals(env)) : null;
+  const silent = making ? quietExplainer({ status: "making", video: id, updated_at: (v as any).updated_at }, await signals(env)) : null, can = ways(v, Boolean(silent));
   let body = `${players || (making ? "" : open ? "" : `<p class="msg">The video files were deleted when this was closed.</p>`)}<h1>${esc(title)}</h1>
 <p>${waits ? `<span class="chip">In line to go on</span>` : silent ? `<span class="chip stopped">${silent.chip}</span>` : `<span class="chip ${esc(v.status)}">${esc(statusWords(v.status))}</span>`} <small>Explainer</small></p>`;
   if (v.note) body += `<p>Note: ${esc(v.note)}</p>`;
-  if (making) body += live("where", panel(whereTopic("making", meta.progress, silent), reached(rows, started, topicStop), silent ? "" : `<p class="muted">You can close this page. The finished video appears on Home.</p>`, false));
+  const w = whereTopic("making", meta.progress, silent);
+  if (making) body += live("where", panel(silent ? { ...w, now: `It seems to have stopped at step ${w.at + 1} of ${w.steps.length}: ${w.steps[w.at].name.toLowerCase()}.` } : w, reached(rows, started, topicStop), silent ? "" : `<p class="muted">You can close this page. The finished video appears on Home.</p>`, false));
   if (v.youtube_url) body += `<p>${youtubeId(v.youtube_url) ? `<a class="btn" href="https://youtu.be/${esc(youtubeId(v.youtube_url))}" rel="noreferrer">Open on YouTube</a>` : esc(v.youtube_url)}</p>`;
   if (waits) body += `<section class="card"><h2 style="margin-top:0">It goes on soon</h2><p>${esc(await topicWait(env, topic))}</p><div class="row">${button(`/topics/${v.topic_id}/now`, "Make now", "main")}${button(`/videos/${id}/stay`, "Call it off", "quiet")}</div></section>`;
-  else if (issues.length || v.status === "needs_attention") {
+  else if (issues.length || v.status === "needs_attention" || silent) {
     const way = (action: string, name: string, does: string, main = false) => `<form method="post" action="/videos/${id}/${action}"><button class="way${main ? " main" : ""}"><b>${name}</b><small>${does}</small></button></form>`;
-    body += `<section class="card" id="happened"><h2 style="margin-top:0">What ${playable ? "needs a look" : "happened"}</h2><ul>${issueItems(issues) || "<li>It stopped without saying why. The stages below show how far it got.</li>"}</ul>
+    body += `<section class="card" id="happened"><h2 style="margin-top:0">What ${playable ? "needs a look" : "happened"}</h2><ul>${silent ? `<li>${esc(silent.text)} No reason was given.</li>` : issueItems(issues) || "<li>It stopped without saying why. The stages below show how far it got.</li>"}</ul>
       ${can.goOn && !playable ? `<p>The script is finished and safe, so nothing before that has to be done again.</p>` : ""}${exact(issues)}
       ${open ? `${can.goOn ? way("continue", "Continue", playable ? "Keeps the script and the good recordings, and makes the video again." : "Goes on from where it stopped. Keeps the script and every recording that passed.", !playable) : ""}${can.voice ? way("voice", "Redo the voice", "Keeps the script and records it again. Pictures are chosen again to fit the new timing.") : ""}${can.again ? way("again", "Start again", "Makes a new script and a new video on the same topic. This one stays here.", !can.goOn) : ""}` : ""}</section>`;
   }
-  body += await stagesPanel(env, { id, making, script, files, issues, parts });
+  body += await stagesPanel(env, { id, making: making && !silent, script, files, issues, parts });
   body += choicesPanel(parts);
   if (can.voice && !issues.length && !waits) body += `<details><summary>The voice isn't right?</summary><p class="muted">The script stays, and it is recorded again. Pictures are chosen again to fit the new timing. This version stays until the new one is ready.</p>${button(`/videos/${id}/voice`, "Redo the voice")}</details>`;
   const notes = [...(Array.isArray(meta.qa) ? meta.qa : []).filter((q: any) => q?.check !== "qa:info"), ...(Array.isArray(meta.degraded) ? meta.degraded : [])];
-  if (notes.length) body += `<h2>Quality notes</h2><ul>${notes.map((q: any) => `<li>${esc(q?.detail)}</li>`).join("")}</ul>`;
+  if (notes.length) body += `<h2>Small things noticed</h2><p class="muted">None of these stopped the video.</p><ul>${[...new Set(notes.map((q: any) => plain(q?.detail)))].map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`;
   if (!making) body += await improveCard(env, v);
   const improving = ["asked", "running"].includes(improvementOf(v)?.status ?? "");  // approve the new version once it is here
   if (v.status === "awaiting_approval" && !improving && !waits) body += `<div class="decide"><div class="row"><form method="post" action="/videos/${id}/approve"><input type="hidden" name="version" value="${esc(versionOf(files))}"><button class="go">Approve</button></form><a class="btn" href="#reject">Reject</a></div></div>`;
@@ -296,7 +302,7 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
 <form method="post" action="/videos/${id}/publish"><label>YouTube link<input type="text" name="link" placeholder="https://youtu.be/..."></label><button class="main">Mark as published and delete the stored files</button></form>`;
   }
   if (making || rows.length) body += talk(rows, `/topics/${v.topic_id}/comment`, { hint: "Notes stay with this explainer for everyone who signs in." });
-  body += await stepsPanel(env, `t:${v.topic_id}`, making, started);
+  body += await stepsPanel(env, `t:${v.topic_id}`, making && !silent, started);
   if (open && !making) {
     body += `<details${v.status === "approved" || !playable ? "" : " open"}><summary>Title, description and tags</summary><form method="post" action="/videos/${id}/edit">
 <label>Title<input type="text" name="title" value="${esc(meta.title ?? "")}"></label>
@@ -320,9 +326,16 @@ async function goOn(env: Env, id: number, action: string, who: string): Promise<
     if (res.meta.changes) await did(env, `t:${v.topic_id}`, who, "Called it off.").run();
     return redirect(back, res.meta.changes ? "Called off. Nothing changed." : "The cloud has started on it already.");
   }
-  if (["approved", "making"].includes(t.status)) return redirect(back, "This one is already in line or being made.");
-  const can = ways(v);
+  // one that went quiet counts as stopped, as its page says
+  const gone = v.status === "making" ? quietExplainer({ status: "making", video: id, updated_at: (v as any).updated_at }, await signals(env)) : null;
+  if (t.status === "approved" || (t.status === "making" && !gone)) return redirect(back, "This one is already in line or being made.");
+  const can = ways(v, Boolean(gone));
   if (!(action === "continue" ? can.goOn : action === "voice" ? can.voice : can.again)) return redirect(back, "That can't be done with this video as it is now.");
+  if (gone) {
+    const r = await env.DB.prepare("UPDATE videos SET status = 'needs_attention', issues = ? WHERE id = ? AND status = 'making' AND updated_at = ?").bind(JSON.stringify([{ check: "run", detail: "The cloud went quiet and gave no reason." }]), id, (v as any).updated_at).run();
+    if (!r.meta.changes) return redirect(back, "It just moved on, so it isn't stopped.");
+    await noteStatement(env, `t:${t.id}`, "step", "The cloud went quiet and gave no reason, so this counts as stopped.", { status: "failed" }).run();
+  }
   if (action === "again") {
     await env.DB.prepare("UPDATE topics SET resume = '' WHERE id = ?").bind(t.id).run();
     return redirect(`/topics/${t.id}`, await startTopic(env, t, who));

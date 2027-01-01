@@ -179,13 +179,13 @@ async function newVideo(env: Env, body: any): Promise<Response> {
 
 /** What there is of a video, for an engine that goes on with it. */
 async function videoSoFar(env: Env, id: number): Promise<Response> {
-  const v = await env.DB.prepare("SELECT script, metadata, parts FROM videos WHERE id = ?").bind(id).first<Record<string, string>>();
+  const v = await env.DB.prepare("SELECT status, script, metadata, parts FROM videos WHERE id = ?").bind(id).first<Record<string, string>>();
   const read = (s: string) => { try { return JSON.parse(s) ?? {}; } catch { return {}; } };
-  return v ? json({ script: read(v.script), metadata: read(v.metadata), parts: read(v.parts) }) : json({ error: "not found" }, 404);
+  return v ? json({ status: v.status, script: read(v.script), metadata: read(v.metadata), parts: read(v.parts) }) : json({ error: "not found" }, 404);
 }
 
 async function updateVideo(env: Env, id: number, body: any): Promise<Response> {
-  const row = await env.DB.prepare("SELECT topic_id, status, issues, metadata FROM videos WHERE id = ?").bind(id).first<{ topic_id: number; status: string; issues: string; metadata: string }>();
+  const row = await env.DB.prepare("SELECT topic_id, status, issues, metadata, files FROM videos WHERE id = ?").bind(id).first<{ topic_id: number; status: string; issues: string; metadata: string; files: string }>();
   if (!row) return json({ error: "not found" }, 404);
   const sets: string[] = [];
   const vals: unknown[] = [];
@@ -214,7 +214,7 @@ async function updateVideo(env: Env, id: number, body: any): Promise<Response> {
   let before: any = {};
   try { before = JSON.parse(row.metadata) ?? {}; } catch { /* nothing yet */ }
   const to = body.metadata?.progress ? step(body.metadata.progress) : null;
-  if (ended && body.status !== "making") await noteStatement(env, `t:${row.topic_id}`, "step", body.status === "needs_attention" ? "It finished, but something needs a look before you approve it." : "It's ready to watch.", { stage: "5", status: body.status }).run();
+  if (ended && body.status !== "making") await noteStatement(env, `t:${row.topic_id}`, "step", body.status === "needs_attention" ? (Array.isArray(body.files) ? body.files : parseList(row.files)).some((f: any) => f?.key && /\.mp4$/.test(f.file ?? "")) ? "The video is made, but something needs a look before you approve it." : "It stopped before the video was finished. Its page says why, and how to go on." : "It's ready to watch.", { stage: "5", status: body.status }).run();
   else if (to && (!before.progress || step(before.progress).at !== to.at)) await noteStatement(env, `t:${row.topic_id}`, "step", to.now, { stage: String(to.at), status: "making" }).run();
   return json({ ok: true });
 }

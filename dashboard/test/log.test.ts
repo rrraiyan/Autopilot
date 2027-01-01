@@ -75,12 +75,12 @@ describe("the log", () => {
     const all = await text("/log/e:ep1");
     expect(all).toContain("Gemini 3.8 Flash took over");
     expect(all).toContain("Claude Opus was doing &quot;Write the script&quot;, but its allowance is used up.");
-    expect(all).toContain("Ordinary code, no AI, 12 minutes");
+    expect(all).toContain("Done by the computer, no AI, 12 minutes");
     expect(all).toContain('data-poll="8"');
     const one = await text(/\/log\/entry\/\d+/.exec(all)![0]);
     expect(one).toContain("Write &lt;b&gt;it&lt;/b&gt;");
     expect(one).toContain("&quot;title&quot;: &quot;Phone&quot;");
-    expect(await text("/log")).toContain("2 AI requests, 1 failed, another AI took over once");
+    expect(await text("/log")).toContain("2 AI requests, 1 failed try, another AI took over once");
   });
 
   it("shows an AI at work, then its result, and keeps an entry sent twice once", async () => {

@@ -7,7 +7,9 @@ is kept, so runs on a computer work as before. Keeping a preview must never stop
     <folder>/state.json   {"ais": ..., "chosen": ..., "voice": ..., "takes": [...], "scenes": [...], "sources": [...]}
     <folder>/files/       what the page plays and shows: voice.mp3, reels_voice.mp3, take_1.mp3, scenes/000.jpg
     <folder>/voice/       the accepted recordings under their cache names, for Continue
-"""
+
+An episode of a show keeps its AIs and the times of its stages here too; its recordings and pictures are in the run's own folder
+(sitcom/kept.py). Its steps are programs of their own, so the file is read again whenever another one has written to it."""
 import functools
 import json
 import os
@@ -15,16 +17,17 @@ import re
 import shutil
 import subprocess
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 
 FOLDER = "AUTOPILOT_PARTS"
-# which choice on the dashboard's AIs page a step's AI calls belong to
+# which choice on the dashboard's AIs page a step of an explainer belongs to; a show's steps carry their name in choices.NAMES
 JOB_OF = {"writer": "explainer.write", "checks": "explainer.check", "judge": "explainer.pictures", "Draw a picture": "explainer.draw",
           "Speak the lines": "explainer.voice", "Hear when each word is spoken": "explainer.timing", "Make the music": "explainer.music"}
 MAX_TAKES = 6
 _lock = threading.RLock()
 _state: dict = {}
-_of = ""  # the folder _state belongs to
+_of: tuple = ("", 0)  # the folder _state belongs to, and when its file was last written
 
 
 def folder() -> Path | None:
@@ -45,20 +48,53 @@ def _safe(f):
     return run
 
 
+def _written() -> int:
+    try:
+        return (folder() / "state.json").stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
 def _now() -> dict:
     global _state, _of
-    if _of != str(folder()):
-        _state, _of = {}, str(folder())
+    if _of != (str(folder()), _written()):
+        _state, _of = read(folder()), (str(folder()), _written())
     return _state
+
+
+def read(where: Path) -> dict:
+    try:
+        return json.loads((where / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def begin(where: Path) -> None:
+    """From now on this process, and those it starts, keep what they make in this folder."""
+    os.environ[FOLDER] = str(where)
+
+
+def _for_show() -> bool:
+    return os.environ.get("AUTOPILOT_LOG_REF", "")[:2] in ("e:", "s:")
+
+
+def _job(role: str) -> str | None:
+    """Which choice on the dashboard's AIs page a step's AI calls belong to."""
+    if not _for_show():
+        return JOB_OF.get(role)
+    from autopilot.choices import NAMES
+    return next((job for job, name in NAMES.items() if name == role), None)
 
 
 def _save() -> None:
     """state.json, replaced in one go so a reader never sees half of it."""
+    global _of
     out = folder()
     out.mkdir(parents=True, exist_ok=True)
     tmp = out / "state.tmp"
-    tmp.write_text(json.dumps(_now(), ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(json.dumps(_state, ensure_ascii=False), encoding="utf-8")
     tmp.replace(out / "state.json")
+    _of = (str(out), _written())
 
 
 def _mp3(src: Path, name: str) -> str:
@@ -74,14 +110,14 @@ def _mp3(src: Path, name: str) -> str:
 @_safe
 def chosen(picks: dict[str, str]) -> None:
     """The AIs picked on the dashboard for this run."""
-    _now()["chosen"] = {job: ai for job, ai in picks.items() if job.startswith("explainer.")}
+    _now()["chosen"] = {job: ai for job, ai in picks.items() if job.startswith("show." if _for_show() else "explainer.")}
     _save()
 
 
 @_safe
 def used(role: str, ai: str, ok: bool, why: str = "") -> None:
     """One question to one AI: counted under its step, with the plain reason of the last failure."""
-    job = JOB_OF.get(role)
+    job = _job(role)
     if job is None:
         return
     row = _now().setdefault("ais", {}).setdefault(job, {}).setdefault(ai, {"ok": 0, "failed": 0})
@@ -94,10 +130,29 @@ def used(role: str, ai: str, ok: bool, why: str = "") -> None:
 @_safe
 def not_used(role: str, ai: str, why: str) -> None:
     """An AI that had to hand over. One that was never asked (no key) is listed too, or its absence would go unexplained."""
-    job = JOB_OF.get(role)
+    job = _job(role)
     if job is None:
         return
     _now().setdefault("ais", {}).setdefault(job, {}).setdefault(ai, {"ok": 0, "failed": 0})["why"] = why
+    _save()
+
+
+@_safe
+def stage(key: str, done: bool = False) -> None:
+    """An episode's stage begins or is done. One that was finished in an earlier turn keeps its times."""
+    rows = _now().setdefault("stages", {})
+    if not rows.get(key, {}).get("end"):
+        at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        rows[key] = {**rows.get(key, {"start": at}), "end": at} if done else {"start": at}
+        _save()
+
+
+@_safe
+def forget(stages: list[str]) -> None:
+    """These stages are to be done again."""
+    rows = _now().setdefault("stages", {})
+    for key in stages:
+        rows.pop(key, None)
     _save()
 
 

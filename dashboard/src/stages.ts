@@ -4,6 +4,7 @@ import { lasted } from "./activity";
 import { aiName, EXPLAINER_JOBS } from "./ais";
 import { signedUrl } from "./store";
 import { count, esc, live } from "./ui";
+import { plain } from "./words";
 
 interface Used { ok: number; failed: number; why?: string }
 interface Sound { file: string; engine: string; voice?: string; seconds?: number; why?: string }
@@ -40,19 +41,21 @@ const REASONS: [RegExp, string][] = [
   [/ffmpeg|CalledProcessError/i, "Putting the picture and sound together failed."],
   [/Timeout|ConnectError|ConnectionError|HTTP 5\d\d/i, "A service it needs didn't answer in time."],
 ];
+/** The same for a job that isn't a video. */
+export const plainRun = (detail: string): string => plainIssue({ check: "run", detail });
 const WORDS: Record<string, string> = { claims: "A claim in the script isn't backed by its source", similarity: "The script is too close to its sources or to an earlier video", limits: "The script or its details are outside the limits", facts: "A fact in the script looks wrong", policy: "The script may break YouTube's rules" };
 
 /** One problem in plain words. Problems that are sentences already stay as they are. */
 export function plainIssue(i: Issue): string {
   const check = String(i?.check ?? ""), detail = String(i?.detail ?? "");
   if (WORDS[check]) return `${WORDS[check]}: ${detail}`;
-  if (check === "run" || check === "media") return REASONS.find(([re]) => re.test(detail))?.[1] ?? detail;
-  return /^qa:/.test(check) ? detail : `${check}: ${detail}`;
+  if (check === "run" || check === "media") return REASONS.find(([re]) => re.test(detail))?.[1] ?? (/^\w*(Error|Exception|Interrupt|Exit)\b/.test(detail) ? "Something in the program itself broke. It wasn't anything you did." : plain(detail));
+  return /^qa:/.test(check) ? plain(detail) : `${check}: ${detail}`;
 }
 export const issueItems = (issues: Issue[]): string => [...new Set(issues.map(plainIssue))].map((t) => `<li>${esc(t)}</li>`).join("");
 /** The exact messages behind the plain ones, for whoever looks into it. */
 export function exact(issues: Issue[]): string {
-  const hidden = issues.filter((i) => !plainIssue(i).includes(String(i?.detail ?? "")));
+  const hidden = issues.filter((i) => i?.detail && !plainIssue(i).includes(String(i.detail)));
   return hidden.length ? `<details><summary>The exact message</summary><pre>${hidden.map((i) => esc(i.detail)).join("\n")}</pre></details>` : "";
 }
 
@@ -63,7 +66,7 @@ const STAGES: [string, string, string][] = [
   ["script", "Write the script", "Writes it, then checks every claim"], ["plan", "Plan the pictures", "Describes a picture for every phrase"],
   ["voice", "Record the voice", "Reads the script aloud, then listens to check it"], ["pictures", "Choose the pictures", "Finds a picture for every scene and checks it"],
   ["video", "Put the video together", "Joins pictures, voice, captions and music"], ["reels", "Make the reels", "The short upright videos"]];
-type State = "done" | "now" | "wait" | "stop" | "none";
+export type State = "done" | "now" | "wait" | "stop" | "none";
 
 function states(m: Made): Record<string, State> {
   const p = m.parts, has = (...roles: string[]) => !m.making && m.files.some((f) => roles.includes(f.role)), sections = list<any>(m.script?.sections);
@@ -75,9 +78,9 @@ function states(m: Made): Record<string, State> {
   for (const [k] of STAGES) out[k] = done[k] ? "done" : m.making ? (p.stages?.[k]?.start ? "now" : "wait") : k === first && !has("long") ? "stop" : "none";
   return out;
 }
-const LABEL: Record<State, string> = { done: "Done", now: "Working now", wait: "Waiting", stop: "Stopped here", none: "Not made" };
-const DOT: Record<State, string> = { done: "ok", now: "now", wait: "", stop: "bad", none: "" };
-const time = (s: number): string => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+export const LABEL: Record<State, string> = { done: "Done", now: "Working now", wait: "Waiting", stop: "Stopped here", none: "Not made" };
+export const DOT: Record<State, string> = { done: "ok", now: "now", wait: "", stop: "bad", none: "" };
+export const time = (s: number): string => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const engine = (s: Sound): string => aiName(s.engine.includes(":") ? s.engine : `${s.engine === "kokoro" ? "local" : "gemini"}:${s.engine}`);
 
 async function sound(link: (f: string) => Promise<string>, s: Sound, title: string, note = ""): Promise<string> {
@@ -124,10 +127,10 @@ export async function stagesPanel(env: Parameters<typeof signedUrl>[0], m: Made)
 
 // ---------- the AIs: chosen and used ----------
 
-export function choicesPanel(parts: Parts): string {
+export function choicesPanel(parts: Pick<Parts, "ais" | "chosen">, jobs = EXPLAINER_JOBS): string {
   if (!parts.ais || !Object.keys(parts.ais).length) return "";
   const chosen = parts.chosen ?? {};
-  const rows = EXPLAINER_JOBS.filter((j) => parts.ais![j.id] || chosen[j.id]).map((j) => {
+  const rows = jobs.filter((j) => parts.ais![j.id] || chosen[j.id]).map((j) => {
     const all = Object.entries(parts.ais![j.id] ?? {}), did = all.filter(([, u]) => u.ok > 0), not = all.filter(([, u]) => u.why && (u.failed || !u.ok));
     const mine = chosen[j.id], kept = mine && did.some(([ai]) => ai === mine);
     return `<div class="idea"><b>${esc(j.name)}</b><p>${mine ? `You chose <b>${esc(aiName(mine))}</b>.` : "Automatic."} ${did.length ? `Done by ${did.sort((a, b) => b[1].ok - a[1].ok).map(([ai, u]) => `<b>${esc(aiName(ai))}</b> (${count(u.ok, "request")})`).join(", then ")}.` : "No AI has finished this step."}</p>

@@ -46,11 +46,11 @@ describe("work that has gone quiet", () => {
     await signal(RAI, "shows", 16);
     const h = await hand();
     expect(h.titles).toEqual(["Bus"]);
-    expect(h.text).toMatch(/No signal .*Last heard from .*, Dhaka time\. It may have stopped\./);
+    expect(h.text).toMatch(/Gone quiet .*Last heard from .*, Dhaka time\. It may have stopped\./);
     expect(await get("/episodes/Bus")).toContain("Last heard from");
     await signal(RAI, "shows", 0);
     expect((await hand()).titles).toEqual([]);
-    expect(await get("/episodes/Bus")).not.toContain("No signal");
+    expect(await get("/episodes/Bus")).not.toContain("Gone quiet");
   });
 
   it("goes by that person's own signal: neither the owner's cloud nor their explainer covers for it", async () => {
@@ -82,7 +82,7 @@ describe("work that has gone quiet", () => {
     await signal("", `run:${a}`, 1);
     await signal("", `run:${b}`, 20);
     expect((await hand()).titles).toEqual(["Maps"]);
-    expect(await get(`/videos/${b}`)).toMatch(/>No signal<[^]*Last heard from/);
+    expect(await get(`/videos/${b}`)).toMatch(/>Gone quiet<[^]*Last heard from/);
     expect(await ask(`/topics/${(await env.DB.prepare("SELECT topic_id FROM videos WHERE id = ?").bind(b).first<any>()).topic_id}/comment`)).toContain("Last heard from");
     expect(await get(`/videos/${a}`)).not.toContain("Last heard from");
   });
@@ -100,7 +100,7 @@ describe("work that never started", () => {
     await episode("New", "queued", 29, RAI);
     expect((await hand()).titles).toEqual([]);
     await episode("Old", "queued", 31, RAI);
-    expect((await hand()).text).toMatch(/Old .*No signal .*In line since .*the cloud hasn't started on it/);
+    expect((await hand()).text).toMatch(/Old .*Not started .*In line since .*the cloud hasn't started on it/);
     expect(await get("/episodes/Old")).toContain("Start the cloud now");
     await signal(RAI, "shows", 1);
     expect((await hand()).titles).toEqual([]);
@@ -112,7 +112,7 @@ describe("work that never started", () => {
     const h = await hand();
     expect(h.text).toContain("Keys missing");
     expect(h.text).toContain("Rai's keys aren't added yet");
-    expect(h.text).not.toContain("No signal");
+    expect(h.text).not.toContain("Gone quiet");
   });
 
   it("waits 12 hours when the dashboard cannot start the cloud", async () => {
