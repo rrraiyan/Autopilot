@@ -182,7 +182,7 @@ const untitled = (genre: string): string => `New ${GENRES.find(([k]) => k === ge
 export interface Step { n: number; title: string; pitch: string; because: string; changes: string; when?: string; feels?: string; cast?: string[]; places?: string[] }
 interface Thread { id: string; what: string; opens: number; grows?: number[]; pays: number; how?: string }
 export interface Season { title: string; heart: string; question: string; ending: string; number?: number; lead: { name: string; wants: string; needs: string; believes: string };
-  people?: { name: string; wants: string; hides: string; changes: string }[]; threads: Thread[]; episodes: Step[]; asks?: { question: string; assumed: string }[]; bolder?: { idea: string; why: string }[]; editor?: { score: number; passed: boolean; notes?: string[] } }
+  people?: { name: string; wants: string; hides: string; changes: string }[]; threads: Thread[]; episodes: Step[]; asks?: { question: string; assumed: string }[]; bolder?: { idea: string; why: string }[]; new?: { characters?: { name: string; who: string; look: string }[]; places?: { key: string; look: string }[] }; editor?: { score: number; passed: boolean; notes?: string[] } }
 export interface StoryRow { slug: string; name: string; genre: string; season: string; season_status: string; season_error: string; season_note: string; talk: string; updated_at: string; auto_days?: string }
 
 export const seasonOf = (s: { season?: string }): Season | null => (s.season ? JSON.parse(s.season) : null);
@@ -193,7 +193,7 @@ export function seasonFromEngine(x: any): string | null {
   const ok = texts(x, "title", "heart", "question", "ending") && texts(x.lead, "name", "wants", "needs", "believes") && Array.isArray(x.threads) && Array.isArray(x.episodes) && x.episodes.length > 0
     && x.episodes.every((e: any, i: number) => e?.n === x.episodes[0].n + i && Number.isInteger(e.n) && e.n > 0 && texts(e, "title", "pitch", "because", "changes"))
     && x.threads.every((t: any) => texts(t, "id", "what") && Number.isInteger(t.opens) && Number.isInteger(t.pays))
-    && (x.people ?? []).every((p: any) => texts(p, "name", "wants", "hides", "changes")) && (x.asks ?? []).every((q: any) => texts(q, "question", "assumed")) && (x.bolder ?? []).every((q: any) => texts(q, "idea", "why"));
+    && (x.people ?? []).every((p: any) => texts(p, "name", "wants", "hides", "changes")) && (x.new?.characters ?? []).every((c: any) => texts(c, "name", "who", "look")) && (x.new?.places ?? []).every((w: any) => texts(w, "key", "look")) && (x.asks ?? []).every((q: any) => texts(q, "question", "assumed")) && (x.bolder ?? []).every((q: any) => texts(q, "idea", "why"));
   const text = ok ? JSON.stringify(x) : "";
   return text && text.length <= 100_000 ? text : null;
 }
@@ -287,6 +287,7 @@ async function storyPage(env: Env, slug: string, msg: string): Promise<Response>
       ${memory ? `<p><b>What really happened:</b> ${esc(memory.happened)}</p>` : ""}${thread(e.n).length ? `<details><summary>Threads</summary><ul>${thread(e.n).map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>` : ""}</div></li>`;
   }).join("");
   const ideas = (season.bolder ?? []).map((b, i) => `<div class="idea"><p><b>${esc(b.idea)}</b><br>${esc(b.why)}</p><form method="post" action="${base}/change"><input type="hidden" name="bold" value="${i}"><button>Build this in</button></form></div>`).join("");
+  const fresh = [...(season.new?.characters ?? []).map((c) => `<p><b>${esc(c.name)}</b>, ${esc(c.who)}. ${esc(c.look)}</p>`), ...(season.new?.places ?? []).map((w) => `<p><b>${esc(w.key.replaceAll("_", " "))}</b>, a place. ${esc(w.look)}</p>`)];
   const draft = s.season_status === "draft", asks = season.asks ?? [], low = season.editor && !season.editor.passed;
   const change = s.season_status === "wanted" ? "" : `<h2 id="change">${draft ? "Something not right?" : "Change what comes next"}</h2><form method="post" action="${base}/change" class="card">
       ${draft ? asks.map((q, i) => `<label>${esc(q.question)} <small>I assumed: ${esc(q.assumed)}</small><input type="text" name="ask${i}" maxlength="400" placeholder="Leave empty if that is fine"></label>`).join("") : ""}
@@ -295,6 +296,7 @@ async function storyPage(env: Env, slug: string, msg: string): Promise<Response>
   return page(season.title, "/projects", `<h1>${esc(season.title)}</h1><p class="lead">${esc(season.question)}</p>${live("state", state || (s.season_status === "approved" ? await storyCard(env, s, false) : ""))}
     <section class="card"><p style="margin-top:0"><small>What it is really about</small><br><b>${esc(season.heart)}</b></p>
       <p><small>${esc(season.lead.name)} wants</small><br>${esc(season.lead.wants)}</p><p><small>But needs</small><br>${esc(season.lead.needs)}</p><p><small>And wrongly believes</small><br>${esc(season.lead.believes)}</p></section>
+    ${fresh.length ? `<div class="card"><p><b>New in this season</b></p>${fresh.join("")}<p><small>Each is built once, when the first episode that needs them is made.</small></p></div>` : ""}
     ${season.people?.length ? `<details class="card fold"><summary>The people around ${esc(season.lead.name)}</summary>${season.people.map((p) => `<p><b>${esc(p.name)}</b> wants ${esc(p.wants)}. Hides: ${esc(p.hides)}. Changes: ${esc(p.changes)}.</p>`).join("")}</details>` : ""}
     <h2>${count(season.episodes.length, "episode")}, one story</h2><ol class="stops story">${steps}</ol>
     <section class="card"><p style="margin:0"><small>How it ends</small><br>${esc(season.ending)}</p></section>
