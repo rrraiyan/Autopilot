@@ -236,7 +236,13 @@ def test_an_explainers_chosen_writer_leads_and_the_usual_ones_take_over(monkeypa
     usual = Says("usual", "{}")
     assert cli._lead("explainer.write", "writer", usual, {}) is usual
     pick(monkeypatch, explainer_write=choices.OPUS)
-    monkeypatch.setattr(choices, "text_ai", lambda ai, role, env: Says("opus", claude_cli.ClaudeError("claude: You've hit your limit")))
+
+    def text_ai(ai, role, env, waits=()):
+        if ai != choices.OPUS:
+            raise choices.NotConnected("not connected: no key for it")
+        return Says("opus", claude_cli.ClaudeError("claude: You've hit your limit"))
+
+    monkeypatch.setattr(choices, "text_ai", text_ai)
     lead = cli._lead("explainer.write", "writer", usual, {})
     assert lead.complete("x") == "{}" and lead.complete("x") == "{}" and lead.primary.calls == 1
     assert sent[0]["note"] == "its allowance is used up"

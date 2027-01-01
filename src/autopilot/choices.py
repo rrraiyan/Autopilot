@@ -44,6 +44,9 @@ JOBS = {
     "explainer.video": {"kind": "video", "options": _options("video"), "order": ()},
     "explainer.edit": {"kind": "edit", "options": _options("edit"), "order": ()},
 }
+# the writing AIs from the strongest down. When a chosen one fails, the next one below it takes over, so a step never drops
+# straight from a strong AI to the smallest
+STRENGTH = (OPUS, SONNET, HAIKU, HELIUM, HYDROGEN, G38, G36, NEMOTRON, GLM, LITE)
 NAMES = {"show.write": "Write the script", "show.judge": "Judge the script", "show.check": "Check the story", "show.direct": "Direct the lines",
          "show.shorts": "Pick the Shorts", "show.ideas": "Suggest episode ideas", "show.create": "Create the show", "show.season": "Plan the storyline",
          "show.voice": "Speak the lines", "show.listen": "Listen to the recordings"}
@@ -101,20 +104,29 @@ def picked(job: str) -> str:
     return picks().get(job, "")
 
 
+def below(ai: str) -> list[str]:
+    """The free AIs weaker than `ai`, strongest first. Claude is never a stand-in: it runs on a person's own plan, only when
+    they picked it. An AI that isn't in the list (a paid or typed one) is taken as the strongest."""
+    free = [a for a in STRENGTH if not a.startswith("claude:")]
+    return free if ai not in free else free[free.index(ai) + 1:]
+
+
 def order(job: str) -> list[str]:
     """The AIs for a step, best first: the chosen one, then the usual ones."""
     first = picked(job)
     return [*([first] if first else []), *(a for a in JOBS[job]["order"] if a != first)]
 
 
-def text_ai(ai: str, role: str, env=None, timeout: float = 360):
-    """The model behind "provider:model". Raises NotConnected when this engine cannot use it."""
+def text_ai(ai: str, role: str, env=None, timeout: float = 360, waits: tuple = ()):
+    """The model behind "provider:model"; `waits`: seconds before each further try of a busy one. Raises NotConnected when this engine cannot use it."""
     env = os.environ if env is None else env
     provider, _, model = ai.partition(":")
     if provider == "claude":
         if env.get(NO_CLAUDE):
             raise NotConnected("not connected: Claude is only used on work its own owner asked for")
-        from autopilot.claude_cli import ClaudeCLI, ClaudeError, find_claude
+        from autopilot.claude_cli import ClaudeCLI, ClaudeError, find_claude, key_problem
+        if key_problem(env):
+            raise NotConnected(f"not connected: {key_problem(env)}")
         try:
             find_claude()
         except ClaudeError as e:
@@ -122,12 +134,12 @@ def text_ai(ai: str, role: str, env=None, timeout: float = 360):
         return ClaudeCLI(model, role=role)
     if provider == "gemini" and env.get("GEMINI_API_KEY"):
         from autopilot.llm import GeminiLLM
-        return GeminiLLM(env["GEMINI_API_KEY"], model, role=role, timeout=timeout, waits=())
+        return GeminiLLM(env["GEMINI_API_KEY"], model, role=role, timeout=timeout, waits=waits)
     p = catalog.providers().get(provider, {})
     key = env.get(p.get("key", "")) if p.get("key") else ""
     if provider == "anthropic" and key:
         from autopilot.providers import AnthropicLLM
-        return AnthropicLLM(model, key, role=role, timeout=timeout, waits=(), base_url=p["base_url"])
+        return AnthropicLLM(model, key, role=role, timeout=timeout, waits=waits, base_url=p["base_url"])
     if provider in ("openrouter", "openai", "deepseek", "mistral", "groq", "custom") and key:
         from autopilot.providers import OpenAIStyleLLM, Provider
         base = env.get(p["base_url_key"], "") if p.get("base_url_key") else p.get("base_url", "")
@@ -138,7 +150,7 @@ def text_ai(ai: str, role: str, env=None, timeout: float = 360):
             extra = {"response_format": None}  # the free Nemotron does not take "answer in JSON" as a setting; the prompt asks for it anyway
         if provider == "openai":
             extra = {"temperature": None}  # OpenAI's thinking models take only their own temperature
-        return OpenAIStyleLLM(Provider(provider, base.rstrip("/"), model, p["key"], extra), key, role=role, timeout=timeout, waits=())
+        return OpenAIStyleLLM(Provider(provider, base.rstrip("/"), model, p["key"], extra), key, role=role, timeout=timeout, waits=waits)
     raise NotConnected(f"not connected: no key for {provider}" + (f" ({p['key']})" if p.get("key") else ""))
 
 

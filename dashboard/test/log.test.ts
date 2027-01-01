@@ -194,4 +194,12 @@ describe("the AIs page made simple", () => {
     await go("/ais", { reset: "1" });
     expect(await (await go("/ais")).text()).toContain("Everything runs on free AIs.");
   });
+
+  it("keeps the log of a teammate's second attempt at the same topic", async () => {
+    const t = (await env.DB.prepare("INSERT INTO topics (profile, title, source, status, asked_by, created_at) VALUES ('geography', 'T', 'manual', 'making', 'invite:rai', 'x')").run()).meta.last_row_id;
+    await env.DB.prepare("INSERT INTO videos (topic_id, profile, status, created_at, updated_at) VALUES (?, 'geography', 'needs_attention', 'x', 'x')").bind(t).run();
+    const res = await engine("/api/log", { ref: `t:${t}`, entries: [line()] }, KEY);
+    expect(res.status).toBe(200);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM ai_log WHERE ref = ?").bind(`t:${t}`).first<any>()).n).toBe(1);
+  });
 });

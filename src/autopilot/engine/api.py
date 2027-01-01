@@ -37,8 +37,13 @@ class Api:
     def set_topic(self, topic_id: int, status: str, note: str = "") -> None:
         self._call("POST", f"/api/topics/{topic_id}", {"status": status, **({"note": note} if note else {})})
 
-    def new_video(self, topic_id: int, profile: str) -> int:
-        return self._call("POST", "/api/videos", {"topic_id": topic_id, "profile": profile})["id"]
+    def new_video(self, topic_id: int, profile: str, go_on: int | None = None) -> int:
+        """`go_on`: the stopped video to go on with, instead of a new one."""
+        return self._call("POST", "/api/videos", {"topic_id": topic_id, "profile": profile, **({"continue": go_on} if go_on else {})})["id"]
+
+    def video(self, video_id: int) -> dict:
+        """What the dashboard has of a video: {"script", "metadata", "parts"}"""
+        return self._call("GET", f"/api/videos/{video_id}")
 
     def update_video(self, video_id: int, **fields) -> None:
         self._call("POST", f"/api/videos/{video_id}", fields)

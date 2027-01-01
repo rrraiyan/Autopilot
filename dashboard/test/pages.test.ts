@@ -74,7 +74,7 @@ describe("needs attention", () => {
     expect(text).toContain("text-c2");
     expect(text).toContain("text-c3");
     expect(text).not.toContain("text-c4");
-    expect(text).toContain("claims: no source");
+    expect(text).toContain("A claim in the script isn&#39;t backed by its source: no source");
     expect(text).toContain("waiting for your approval");
     expect(text).toContain("No topic chosen");
     await env.DB.prepare("UPDATE topics SET status = 'approved'").run();

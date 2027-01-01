@@ -536,3 +536,49 @@ def test_a_missing_aligner_is_its_own_error_not_a_voice_failure(tmp_path, monkey
     with pytest.raises(AlignerError):
         VoiceSlot([FakeTTS("a"), FakeTTS("b")], lambda: kokoro, align=deaf).voice_script(TEXTS, tmp_path, None)
     assert kokoro.calls == 0
+
+
+NAMED = [["The border is strange here.", "It runs an eighth inside Zondereigen itself."]]
+
+
+def hears(*spoken):
+    """An aligner whose listener writes down these words, one answer per recording (the last one repeats)."""
+    queue = list(spoken)
+
+    def align(path, lines):
+        text = queue.pop(0) if len(queue) > 1 else queue[0]
+        return align_words(lines, [Word(w, 0.3 * i, 0.3 * i + 0.29) for i, w in enumerate(text.split())])
+    return align
+
+
+def test_a_recording_that_stops_before_its_last_words_is_still_turned_down(tmp_path):
+    a, b = FakeTTS("model-a"), FakeTTS("model-b")
+    cut, whole = "the border is strange here it runs an eighth inside", "the border is strange here it runs an eighth inside zondereigen itself"
+    out = VoiceSlot([a, b], None, align=hears(cut, cut, whole)).voice_script(NAMED, tmp_path, None)
+    assert out.engine == "model-b" and a.calls == 2
+
+
+def test_the_last_voice_is_used_with_its_flaw_reported_when_kokoro_is_off(tmp_path, monkeypatch):
+    monkeypatch.delenv("AUTOPILOT_ALLOW_KOKORO", raising=False)
+    a = FakeTTS("model-a")
+    out = VoiceSlot([a], lambda: FakeTTS("kokoro"), align=hears("the border is strange here it runs an eighth inside")).voice_script(NAMED, tmp_path, None)
+    assert out.engine == "model-a" and out.issues
+
+
+def test_the_error_says_what_each_voice_did(tmp_path):
+    with pytest.raises(VoiceError, match="model-a: chunk 1: HTTP 429; model-b: chunk 1: HTTP 429"):
+        VoiceSlot([FakeTTS("model-a", fail=9), FakeTTS("model-b", fail=9)], None, align=fake_align()).voice_script(TEXTS, tmp_path, None)
+
+
+def test_redo_the_voice_records_again_and_keeps_the_new_recording(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    first, again, reused = FakeTTS("m"), FakeTTS("m"), FakeTTS("m")
+    VoiceSlot([first], None, align=fake_align()).voice_script(TEXTS, tmp_path, cache)
+    monkeypatch.setenv("AUTOPILOT_FRESH_VOICE", "1")
+    slot = VoiceSlot([again], None, align=fake_align())
+    slot.voice_script(TEXTS, tmp_path, cache)
+    slot.voice_script(TEXTS, tmp_path, cache)  # the same run asks once, not twice
+    assert first.calls == again.calls == 1
+    monkeypatch.delenv("AUTOPILOT_FRESH_VOICE")
+    VoiceSlot([reused], None, align=fake_align()).voice_script(TEXTS, tmp_path, cache)
+    assert reused.calls == 0

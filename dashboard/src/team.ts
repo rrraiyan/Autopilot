@@ -40,15 +40,25 @@ export async function handleTeam(request: Request, env: Env, who: string): Promi
 const OWN = "Everything runs in one shared project, on the keys of whoever starts it.";
 const PERSONAL = ["CLAUDE_CODE_OAUTH_TOKEN", "GEMINI_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_AI_TOKEN"];
 
+/** How to get the Claude key and be sure of it before it is saved. `refused`: when Claude last turned the saved one down. */
+const claudeSteps = (refused: string): string => `${refused ? `<p class="bad"><b>Claude didn't accept your saved key</b> (${esc(when(refused))}, Dhaka time). Make a new one and test it like this.</p>` : ""}<details${refused ? " open" : ""}><summary>How to make the Claude key</summary>
+      <ol><li>In PowerShell, run <code>claude setup-token</code> and finish the sign-in. If the browser shows a code, that only finishes the sign-in: it isn't the key.</li>
+      <li>Copy the key PowerShell prints at the end. It starts with <code>sk-ant-oat01-</code>. Copy all of it, even if it runs over two lines.</li>
+      <li>Test it. Run the first line, paste the key when it asks, then run the second:<pre>$env:CLAUDE_CODE_OAUTH_TOKEN = Read-Host "Paste the key"\nclaude -p "say ok"</pre></li>
+      <li>If Claude answers, run <code>Set-Clipboard $env:CLAUDE_CODE_OAUTH_TOKEN</code> and paste it into the secret on GitHub. If it shows an error, don't save that key.</li></ol></details>`;
+
 /** A teammate's own page: which keys the shared project needs from them. The keys themselves never come here. */
 async function mine(env: Env, who: string): Promise<Response> {
   const name = who.slice(7), secrets = env.GITHUB_REPO ? `https://github.com/${env.GITHUB_REPO}/settings/secrets/actions` : "";
   const seen = (await env.DB.prepare("SELECT engine_seen FROM invites WHERE name = ? AND revoked = 0").bind(name).first<{ engine_seen: string }>())?.engine_seen;
+  // the newest word from Claude on this person's key: refused, or an answer since then
+  const last = await env.DB.prepare("SELECT at, ok, error FROM ai_log WHERE person = ? AND provider = 'claude' AND kind = 'ai' AND (ok = 1 OR error LIKE '%401%') ORDER BY at DESC LIMIT 1").bind(who).first<{ at: string; ok: number; error: string }>();
+  const refused = last && !last.ok ? last.at : "";
   return page(`<p class="lead">${OWN}</p>
     <div class="card"><h3>Your keys</h3><p>${seen ? `Connected. Last used ${esc(when(seen))}, Dhaka time.` : "Not connected yet. Shows and episodes you start wait until your keys are added."}</p>
       <p>Add these to the shared project on GitHub, under exactly these names${secrets ? ` (<a href="${esc(secrets)}">open its secrets page</a>)` : ""}:</p>
       <ul>${PERSONAL.map((k) => `<li><b>${k}_${esc(name.toUpperCase().replace(/[^A-Z0-9]/g, "_"))}</b></li>`).join("")}</ul>
-      <p>For the Claude one, run <b>claude setup-token</b> on your computer and sign in to your own Claude.</p>
+      ${claudeSteps(refused)}
       <p class="muted">Keys stay on GitHub. They are never sent to this dashboard.</p></div>${signOut(who)}`);
 }
 

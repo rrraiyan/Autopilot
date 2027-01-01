@@ -50,14 +50,14 @@ export function reached(rows: Activity[], sent: string, stops: (a: Activity) => 
 }
 
 /** The big panel at the top of a page: road, what is happening now, and the list of steps with their times. */
-export function panel(w: Where, times: Map<number, string>, extra = ""): string {
+export function panel(w: Where, times: Map<number, string>, extra = "", steps = true): string {
   const t = (n: number) => { for (let i = n; i < w.steps.length; i++) if (times.has(i)) return Date.parse(times.get(i)!); return NaN; };
   const rows = w.steps.map((s, i) => {
     const state = i < w.at || w.mood === "done" ? "past" : i === w.at ? "now" : "", from = times.has(i) ? Date.parse(times.get(i)!) : NaN;
     const to = state === "past" ? t(i + 1) : Date.now(), took = i === 0 || Number.isNaN(from) || Number.isNaN(to) || i === w.steps.length - 1 ? "" : state === "past" ? `took ${lasted(to - from)}` : state === "now" ? `${lasted(to - from)} so far` : "";
     return `<li class="${state}"><span class="dot"></span><div><b>${s.name}</b>${state === "past" ? ' <span class="sr">done</span>' : ""}${took ? ` <small>${took}</small>` : ""}<br><small>${s.doing}</small></div></li>`;
   }).join("");
-  return `<section class="card track ${w.mood}">${road(w)}<p class="nowline" aria-live="polite">${esc(w.now)}</p>${extra}<details${w.mood === "done" ? "" : " open"}><summary>All the steps</summary><ol class="stops">${rows}</ol></details><p class="tick" hidden><span class="live on"></span><span>This page updates by itself</span></p></section>`;
+  return `<section class="card track ${w.mood}">${road(w)}<p class="nowline" aria-live="polite">${esc(w.now)}</p>${extra}${steps ? `<details${w.mood === "done" ? "" : " open"}><summary>All the steps</summary><ol class="stops">${rows}</ol></details>` : ""}<p class="tick" hidden><span class="live on"></span><span>This page updates by itself</span></p></section>`;
 }
 
 // ---------- the conversation ----------

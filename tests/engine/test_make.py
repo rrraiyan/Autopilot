@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+import os
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,6 +10,7 @@ import pytest
 
 from autopilot import calllog
 from autopilot.engine.make import choose_topic, make, run_maker, upload
+from autopilot.engine.saver import Saver
 from autopilot.package import slugify
 
 S3 = {
@@ -369,3 +372,188 @@ def test_a_kit_that_cannot_be_packed_is_left_out_and_the_video_is_fine():
     make(api, S3, None, run=maker)
     fields = api.updates[0][1]
     assert "improve" not in fields["metadata"] and len(fields["files"]) == 3 and fields["status"] == "awaiting_approval"
+
+
+# ---------- previews while it is made, and going on from where a run stopped ----------
+
+SCRIPT = {"topic": "Topic 1", "title": "T", "description": "d", "tags": ["a"], "thumbnail_text": "t", "shorts": [], "reels": [],
+          "sections": [{"narration": "One. Two.", "visual_query": "sea", "claims": [{"text": "x", "source_url": "https://a", "quote": "said so"}]}]}
+
+
+class Store:
+    """The maker and the aws tool together: what is uploaded is kept, and can be fetched again."""
+
+    def __init__(self, maker):
+        self.maker, self.files, self.cmds, self.env = maker, {}, [], {}
+
+    def __call__(self, cmd, **kw):
+        if cmd[0] == "aws":
+            src, dst = cmd[3], cmd[4]
+            if src.startswith("s3://"):
+                if src not in self.files:
+                    return SimpleNamespace(returncode=1)
+                Path(dst).write_bytes(self.files[src])
+            elif Path(src).is_dir():
+                for p in Path(src).rglob("*"):
+                    if p.is_file():
+                        self.files[dst + p.relative_to(src).as_posix()] = p.read_bytes()
+            else:
+                self.files[dst] = Path(src).read_bytes()
+            return SimpleNamespace(returncode=0)
+        if cmd[0] == "tar":
+            return SimpleNamespace(returncode=0)
+        self.cmds.append(cmd)
+        self.env = {k: os.environ.get(k) for k in ("AUTOPILOT_PARTS", "AUTOPILOT_FRESH_VOICE")}
+        return self.maker(cmd, Path(cmd[cmd.index("--out") + 1]) / slugify(cmd[-1]), Path(os.environ["AUTOPILOT_PARTS"]), **kw)
+
+
+def stops_at_the_voice(cmd, package, kept, **kw):
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "script.json").write_text(json.dumps(SCRIPT))
+    (package / "sources").mkdir(exist_ok=True)
+    (package / "sources" / "0.txt").write_text("https://a\n\nsaid so")
+    (package / "issues.json").write_text(json.dumps([{"check": "run", "detail": "VoiceError: no voice"}]))
+    (package / "metadata.json").write_text(json.dumps({"title": "T", "llm_calls": 5}))
+    (kept / "files").mkdir(parents=True, exist_ok=True)
+    (kept / "files" / "take_1.mp3").write_bytes(b"mp3")
+    (kept / "voice").mkdir(exist_ok=True)
+    (kept / "voice" / f"{'a' * 40}.wav").write_bytes(b"wav")
+    (kept / "state.json").write_text(json.dumps({"takes": [{"file": "take_1.mp3", "engine": "g", "why": "cut short"}]}))
+    return SimpleNamespace(returncode=1)
+
+
+def finishes(cmd, package, kept, **kw):
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "script.json").write_text(json.dumps(SCRIPT))
+    (package / "video.mp4").write_bytes(b"mp4")
+    (package / "issues.json").write_text("[]")
+    (package / "metadata.json").write_text(json.dumps({"title": "T", "llm_calls": 1, "outputs": [{"file": "video.mp4", "role": "long"}]}))
+    return SimpleNamespace(returncode=0)
+
+
+class Dashboard(FakeApi):
+    """Keeps what was sent for the video, as the real one does."""
+
+    def __init__(self, st, prior=None):
+        super().__init__(st)
+        self.row = prior or {}
+
+    def new_video(self, topic_id, profile, go_on=None):
+        self.new.append((topic_id, profile, go_on))
+        return go_on or 42
+
+    def video(self, video_id):
+        return json.loads(json.dumps(self.row))
+
+    def update_video(self, video_id, **fields):
+        super().update_video(video_id, **fields)
+        self.row.update(json.loads(json.dumps(fields)))
+
+
+@pytest.fixture
+def here(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def test_a_run_that_stops_keeps_its_script_recordings_and_previews(here):
+    api, store = Dashboard(state([topic(1)])), Store(stops_at_the_voice)
+    make(api, S3, None, run=store)
+    assert api.row["status"] == "needs_attention" and api.row["script"] == SCRIPT
+    assert api.row["parts"]["kit"] is True and api.row["parts"]["takes"][0]["why"] == "cut short"
+    assert api.row["parts"]["files"] == ["kit.tar", "take_1.mp3"]
+    assert {"s3://bkt/videos/42/parts/take_1.mp3", "s3://bkt/videos/42/parts/kit.tar"} <= set(store.files)
+    assert "AUTOPILOT_PARTS" not in os.environ
+
+
+def test_continue_starts_from_the_kept_script_and_recordings_in_the_same_video(here):
+    api, store = Dashboard(state([topic(1)])), Store(stops_at_the_voice)
+    make(api, S3, None, run=store)
+    api.st = state([topic(1, resume=json.dumps({"video": 42}))])
+    store.maker = finishes
+    make(api, S3, 1, run=store)
+    assert api.new[-1] == (1, "geography", 42) and api.row["status"] == "awaiting_approval"
+    assert "--from-package" in store.cmds[-1] and store.env["AUTOPILOT_FRESH_VOICE"] is None
+    assert (here / "cache" / "voice" / f"{'a' * 40}.wav").read_bytes() == b"wav"
+    assert "kit.tar" in api.row["parts"]["files"]  # still known, so closing the video deletes it
+
+
+def test_a_run_that_stops_twice_still_has_every_recording_and_who_wrote_the_script(here):
+    api, store = Dashboard(state([topic(1)])), Store(stops_at_the_voice)
+    make(api, S3, None, run=store)
+    api.row["parts"].update(ais={"explainer.write": {"claude:haiku": {"ok": 4, "failed": 0}}}, sources=[{"title": "A page", "url": "https://a"}])
+    api.st = state([topic(1, resume=json.dumps({"video": 42}))])
+
+    def maker(cmd, package, kept, **kw):
+        (kept / "voice").mkdir(exist_ok=True)
+        (kept / "voice" / f"{'b' * 40}.wav").write_bytes(b"new")
+        return stops_at_the_voice(cmd, package, kept)
+
+    store.maker = maker
+    make(api, S3, 1, run=store)
+    with tarfile.open(fileobj=io.BytesIO(store.files["s3://bkt/videos/42/parts/kit.tar"])) as t:
+        assert {f"voice/{'a' * 40}.wav", f"voice/{'b' * 40}.wav"} <= set(t.getnames())
+    assert "claude:haiku" in api.row["parts"]["ais"]["explainer.write"] and api.row["parts"]["sources"][0]["title"] == "A page"
+
+
+def test_redo_the_voice_asks_for_new_recordings(here):
+    api, store = Dashboard(state([topic(1, resume=json.dumps({"video": 7, "redo": "voice"}))]), {"script": SCRIPT, "metadata": {}, "parts": {}}), Store(finishes)
+    make(api, S3, 1, run=store)
+    assert store.env["AUTOPILOT_FRESH_VOICE"] == "1" and os.environ.get("AUTOPILOT_FRESH_VOICE") is None
+
+
+def test_a_video_from_before_kits_goes_on_from_the_script_the_dashboard_has(here):
+    seen = {}
+
+    def maker(cmd, package, kept, **kw):
+        kit = Path(cmd[cmd.index("--from-package") + 1])
+        seen["script"], seen["source"] = json.loads((kit / "script.json").read_text()), (kit / "sources" / "0.txt").read_text()
+        return finishes(cmd, package, kept)
+
+    api = Dashboard(state([topic(1, resume=json.dumps({"video": 2}))]), {"script": SCRIPT, "metadata": {"progress": "Long video: voicing"}, "parts": {}})
+    make(api, S3, 1, run=Store(maker))
+    assert seen["script"]["title"] == "T" and seen["source"] == "https://a\n\nsaid so"
+
+
+def test_going_on_that_fails_early_never_loses_what_was_there(here):
+    prior = {"script": SCRIPT, "metadata": {"title": "T", "description": "d", "progress": "Long video: voicing"}, "parts": {}, "files": [{"role": "long", "key": "k"}]}
+    api = Dashboard(state([topic(1, resume=json.dumps({"video": 2}))]), prior)
+    make(api, S3, 1, run=Store(lambda cmd, package, kept, **kw: SimpleNamespace(returncode=2)))
+    assert api.row["status"] == "needs_attention" and api.row["script"] == SCRIPT
+    assert api.row["metadata"] == {"title": "Topic 1", "description": "d"} and api.row["files"] == [{"role": "long", "key": "k"}]
+
+
+def test_without_a_usable_script_it_starts_from_the_beginning(here):
+    api, store = Dashboard(state([topic(1, resume=json.dumps({"video": 2}))]), {"script": {}, "metadata": {}, "parts": {}}), Store(finishes)
+    make(api, S3, 1, run=store)
+    assert "--from-package" not in store.cmds[-1] and api.row["status"] == "awaiting_approval"
+
+
+def test_a_script_that_failed_its_checks_is_not_offered_to_go_on_with(here):
+    def maker(cmd, package, kept, **kw):
+        stops_at_the_voice(cmd, package, kept)
+        (package / "issues.json").write_text(json.dumps([{"check": "facts", "detail": "wrong"}, {"check": "media", "detail": "x"}]))
+        return SimpleNamespace(returncode=1)
+
+    api = Dashboard(state([topic(1)]))
+    make(api, S3, None, run=Store(maker))
+    assert "kit" not in api.row["parts"]
+
+
+def test_the_page_is_told_each_stage_as_it_begins_and_ends(tmp_path):
+    saver = Saver(None, 1, tmp_path, tmp_path / "parts", {}, None)
+    for step in ("Checking which AI models answer", "Research: reading the sources", "Long video: voicing 9 sentences", "an unknown step"):
+        saver.step(step)
+    assert list(saver.stages) == ["ais", "sources", "voice"]
+    assert "end" in saver.stages["sources"] and "end" not in saver.stages["voice"]
+
+
+def test_a_store_or_dashboard_that_is_down_costs_only_the_previews(tmp_path, capsys):
+    def down(**kw):
+        raise RuntimeError("503")
+    saver = Saver(SimpleNamespace(update_video=lambda *a, **k: down()), 1, tmp_path, tmp_path / "parts", S3, {}, lambda *a, **k: 1 / 0)
+    (tmp_path / "parts" / "files").mkdir(parents=True)
+    (tmp_path / "parts" / "files" / "a.mp3").write_bytes(b"x")
+    saver.tick()
+    saver.keep()
+    assert saver.last()["files"] == [] and "not sent" in capsys.readouterr().out

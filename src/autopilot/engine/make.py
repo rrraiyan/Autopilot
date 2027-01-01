@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,8 +12,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from autopilot import choices, trace, usage
+from autopilot import choices, claude_cli, parts, trace, usage
+from autopilot.voice import FRESH_VOICE
 from autopilot.engine.api import Api
+from autopilot.engine.saver import S3_KEYS, Saver, fetch_kit
 from autopilot.package import slugify
 from autopilot.profile import install
 
@@ -21,7 +24,7 @@ MAX_AI_CALLS = 12
 CALLS_PER_ATTEMPT = 6  # assumed when a run left no metadata.json to count from
 STEP = re.compile(r"== \d\d:\d\d:\d\d \(\+ *[\d.]+ min\) (.+)")  # as printed by calllog.step
 SIGNAL_EVERY = 60  # seconds; the dashboard warns after 15 minutes without one
-S3_KEYS = ("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
+VOICE_CACHE = Path("cache") / "voice"  # where the maker keeps recordings (its --cache default)
 
 
 def choose_topic(state: dict, topic_id: int | None, subject: str = "") -> dict | None:
@@ -90,7 +93,9 @@ def _signal(send: Callable[[], None]):
         beat.join(5)  # a slow dashboard must not hold up the end of the run
 
 
-def run_maker(topic: dict, notes_file: Path, out: Path, run=subprocess.run, report=lambda step: None) -> tuple[Path | None, int, list[dict]]:
+def run_maker(topic: dict, notes_file: Path, out: Path, run=subprocess.run, report=lambda step: None,
+              kit: Path | None = None) -> tuple[Path | None, int, list[dict]]:
+    """`kit`: the package of a run that stopped, to go on from instead of starting over."""
     # shortcut: the learned notes travel inside the topic dict (key "learned_notes"), because the signature has no other way in
     detail = topic.get("detail") or ""
     urls = list(dict.fromkeys(u.rstrip(".,;") for u in re.findall(r"https?://[^\s<>\"]+", detail)))
@@ -100,6 +105,8 @@ def run_maker(topic: dict, notes_file: Path, out: Path, run=subprocess.run, repo
     wanted = f"## What the owner asked for in this video (follow it, within the rules above)\n{asked}" if asked else ""
     notes_file.write_text(f"{topic.get('learned_notes', '')}\n\n{wanted}".strip() + "\n", encoding="utf-8")
     cmd = [sys.executable, "-m", "autopilot", "--profile", topic["profile"], "--notes", str(notes_file), "--out", str(out)]
+    if kit is not None:
+        cmd += ["--from-package", str(kit)]
     for u in urls:
         cmd += ["--url", u]
     cmd += ["--", topic["title"]]
@@ -176,6 +183,39 @@ def upload(package: Path, outputs: list[dict], video_id: int, env: Mapping[str, 
     return done
 
 
+def _plain(metadata: dict | None) -> dict:
+    """An earlier run's details without the step it stopped at."""
+    return {k: v for k, v in (metadata or {}).items() if k != "progress"}
+
+
+def _resume(topic: dict) -> dict:
+    """What Continue or Redo the voice asked for: {"video": id, "redo": "voice" or ""}. {} for an ordinary run."""
+    try:
+        asked = json.loads(topic.get("resume") or "{}")
+        return asked if isinstance(asked.get("video"), int) else {}
+    except (ValueError, AttributeError):
+        return {}
+
+
+@contextmanager
+def _environ(values: dict[str, str]):
+    """Environment variables for the maker only; an empty value removes one."""
+    before = {k: os.environ.get(k) for k in values}
+
+    def put(wanted: dict) -> None:
+        for k, v in wanted.items():
+            if v:
+                os.environ[k] = v
+            else:
+                os.environ.pop(k, None)
+
+    put(values)
+    try:
+        yield
+    finally:
+        put(before)
+
+
 def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.run, now=time.monotonic, subject: str = "") -> str:
     state = api.state()
     install(state.get("subjects") or [])
@@ -188,10 +228,20 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
     asked_by = topic.get("asked_by")
     if isinstance(asked_by, str) and asked_by.casefold() == (f"invite:{person}" if person else "").casefold():  # any case, as on the dashboard
         os.environ.pop(choices.NO_CLAUDE, None)
+        claude_cli.tidy_key()
     else:
         os.environ[choices.NO_CLAUDE] = "1"
         os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
-    video = api.new_video(topic["id"], topic["profile"])
+    resume = _resume(topic)
+    prior = {}
+    if resume:
+        try:
+            prior = api.video(resume["video"])
+        except Exception as e:  # the video is gone, or the dashboard is older than this engine: an ordinary new run
+            print(f"Nothing to go on from ({type(e).__name__}): starting from the beginning")
+            resume = {}
+    video = api.new_video(topic["id"], topic["profile"], *([resume["video"]] if resume else []))
+    sub_env = _sub_env(env) if all(env.get(k) for k in S3_KEYS) else None
     started, began = now(), datetime.now(timezone.utc).replace(microsecond=0)
 
     def count_used() -> None:
@@ -202,12 +252,23 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
 
     try:
         with tempfile.TemporaryDirectory() as tmp, _signal(count_used):
-            out = Path(tmp) / "out"
+            out, kit = Path(tmp) / "out", None
+            package_dir = out / slugify(topic["title"])
+            if resume and fetch_kit(prior, video, Path(tmp) / "kit", env, sub_env, VOICE_CACHE, run):
+                kit = Path(tmp) / "kit"
+                if (kit / "voice").is_dir() and resume.get("redo") != "voice":  # a run that stops again still has them all
+                    shutil.copytree(kit / "voice", Path(tmp) / "parts" / "voice")
+            saver = Saver(api, video, package_dir, Path(tmp) / "parts", env, sub_env, run, prior.get("parts"))
+
+            def report(step: str) -> None:
+                saver.step(step)
+                api.update_video(video, metadata={"title": topic["title"], "progress": step})
+
             try:
-                package, calls, issues = run_maker(
-                    {**topic, "learned_notes": state["settings"].get("learned_notes", "")}, Path(tmp) / "notes.txt", out, run,
-                    lambda step: api.update_video(video, metadata={"title": topic["title"], "progress": step}),
-                )
+                with saver, _environ({parts.FOLDER: str(saver.dir), FRESH_VOICE: "1" if kit and resume.get("redo") == "voice" else ""}):
+                    package, calls, issues = run_maker(
+                        {**topic, "learned_notes": state["settings"].get("learned_notes", "")}, Path(tmp) / "notes.txt", out, run, report, kit,
+                    )
             finally:
                 count_used()
             metadata = _read(package / "metadata.json") if package else None
@@ -225,11 +286,14 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
                 else:
                     issues = [*issues, {"check": "media", "detail": f"upload failed: {e.file}"}]
             status = "needs_attention" if issues else "awaiting_approval"
+            if issues:
+                saver.keep()
             minutes = (now() - started) / 60
-            api.update_video(
-                video, slug=slugify(topic["title"]), metadata=metadata or {}, script=script or {}, files=files,
-                issues=issues, ai_calls=calls, minutes=minutes, status=status,
-            )
+            made = {"metadata": metadata or {}, "script": script or {}, "files": files}
+            if resume and not any(f.get("role") == "long" for f in files):  # the earlier run's script and video stay: this one made nothing to replace them
+                made = {"metadata": {**_plain(prior.get("metadata")), "title": topic["title"]}, **({"script": script} if script else {})}
+            api.update_video(video, slug=slugify(topic["title"]), **made, parts=saver.last(), issues=issues, ai_calls=calls, minutes=minutes,
+                             status=status)
         api.set_topic(topic["id"], "failed" if issues else "made")
     except Exception as e:
         try:

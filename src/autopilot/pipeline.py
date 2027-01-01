@@ -17,7 +17,7 @@ from typing import Callable
 
 import httpx
 
-from autopilot import calllog, captions, relevance, scenes, timeline as tl
+from autopilot import calllog, captions, parts as kept, relevance, scenes, timeline as tl, trace
 from autopilot.checks import ffmpeg_exe, trim_joined_quotes, check_claims, check_facts, check_limits, check_media, check_policy, check_similarity
 from autopilot.footage import shape_rank
 from autopilot.judge import GOOD, WEAK as WEAK_SCORE, PictureJudge, direct_pictures, set_picture_rules
@@ -87,22 +87,27 @@ def make_video(
     writer = writer or llm  # the model that writes and edits the script; None means the same one as the small checks
 
     calllog.step("Research: planning the questions")
-    questions = research_plan(topic, playbook, llm)
+    with trace.doing("Plan the research questions"):
+        questions = research_plan(topic, playbook, llm)
     calllog.step("Research: reading the sources")
     sources = fetch_sources(topic, urls, cache_dir, client, questions)
     print(f"Sources: {len(sources)}")
+    kept.sources(sources)
     plan, beats = None, []
     if concept:  # fix the hook, the open question, three reveals and the data beats before writing
         calllog.step("Script: planning the concept (writer model)")
         try:
-            plan, beats = plan_concept(topic, sources, playbook, writer, questions)
+            with trace.doing("Plan the story of the video"):
+                plan, beats = plan_concept(topic, sources, playbook, writer, questions)
         except ValueError as e:  # a failed concept is not worth losing the video over: write without one
             logging.getLogger(__name__).warning("%s; writing the script without a concept", e)
             calllog.degrade("concept", f"the concept plan failed ({e}); the script is written without a concept")
     calllog.step("Script: writing (writer model)")
-    script = write_script(topic, sources, playbook, writer, questions, concept=plan, plan=beats)
+    with trace.doing("Write the script"):
+        script = write_script(topic, sources, playbook, writer, questions, concept=plan, plan=beats)
     calllog.step("Script: edit pass (writer model)")
-    script = edit_script(script, passages(sources, questions), playbook, writer, sources)
+    with trace.doing("Edit the script"):
+        script = edit_script(script, passages(sources, questions), playbook, writer, sources)
     calllog.step("Script: checking claims, similarity, limits, facts and policy")
     trim_joined_quotes(script, sources)
     # shortcut: with providers.build_models the cheap and writer chains share models, so a shared model's calls count twice here (metadata only)
@@ -114,15 +119,16 @@ def make_video(
         *check_limits(script),
     ]
     if not issues:  # the two AI reviews run only when the free checks found nothing
-        issues = [*check_facts(script, llm), *check_policy(script, llm)]
+        issues = _review_words(script, llm)
         if issues and all(i.check == "facts" for i in issues):  # one repair by the writer, then every check again
             print(f"Fact review found {len(issues)} problem(s); the writer repairs them once")
-            script = repair_facts(script, [i.detail for i in issues], passages(sources, questions), writer, sources)
+            with trace.doing("Repair the facts that failed"):
+                script = repair_facts(script, [i.detail for i in issues], passages(sources, questions), writer, sources)
             trim_joined_quotes(script, sources)
             issues = [*check_claims(script, sources), *check_similarity(script, _earlier_narrations(out_root, out_dir)),
                       *check_limits(script)]
             if not issues:
-                issues = [*check_facts(script, llm), *check_policy(script, llm)]
+                issues = _review_words(script, llm)
     if issues:
         write_package(out_dir, script, sources, [], issues, calls())
         return out_dir, issues
@@ -146,6 +152,13 @@ def make_video(
         )
     finally:
         pool.shutdown(wait=True)  # never leave the writer running against a deleted folder
+
+
+def _review_words(script: Script, llm: LLM) -> list[Issue]:
+    with trace.doing("Check the facts"):
+        facts = check_facts(script, llm)
+    with trace.doing("Check YouTube's rules"):
+        return [*facts, *check_policy(script, llm)]
 
 
 def _add_avoid(avoid: dict[str, list[str]], more: dict[str, list[str]]) -> None:
@@ -193,7 +206,8 @@ def _direct_sections(script: Script, llm: LLM, avoid: dict[str, list[str]], miss
     for section in sections:  # one call per section: one call for ~170 phrases could outrun the checks' 60 s timeout
         group = _phrase_shots(section)
         failed: list[int] = []
-        found, more = direct_pictures(script.topic, [group], llm, failed)
+        with trace.doing(f"Describe the pictures of part {script.sections.index(section) + 1}"):
+            found, more = direct_pictures(script.topic, [group], llm, failed)
         if found and len(found[0]) == len(group[0]) and not failed:
             section.shots = list(found[0])
             directed += 1
@@ -203,10 +217,12 @@ def _direct_sections(script: Script, llm: LLM, avoid: dict[str, list[str]], miss
 
 def _write_reels(script: Script, playbook: str, writer: LLM, count: int | None, llm: LLM | None, avoid: dict[str, list[str]]) -> list[Reel]:
     """write_reels, then (with an `llm`) the picture director for the reels' shots: all reels in one call."""
-    reels = write_reels(script, playbook, writer, count)
+    with trace.doing("Write the reels"):
+        reels = write_reels(script, playbook, writer, count)
     if llm is not None:
         shown = [r for r in reels if r.shots]
-        found, more = direct_pictures(script.topic, [(tl.split_sentences(r.spoken()), r.shots) for r in shown], llm)
+        with trace.doing("Describe the pictures of the reels"):
+            found, more = direct_pictures(script.topic, [(tl.split_sentences(r.spoken()), r.shots) for r in shown], llm)
         for reel, shots in zip(shown, found):
             reel.shots = list(shots)
         _add_avoid(avoid, more)
@@ -1287,6 +1303,7 @@ def _render_reels(
     voice_issues = [Issue("media", m) for m in narrated.issues]
     gaps = narrated.gaps(tl.GAP_SENTENCE, tl.GAP_SECTION, apart=True)
     join_wavs([p for ps in narrated.paths for p in ps], [g for gs in gaps for g in gs], narration)
+    kept.voice(narration, narrated.engine, narrated.voice, wav_seconds(narration), reels=True)
     narration, _ = _finish_audio(narration, folder, music)
     spoken, bounds = tl.layout(narrated.lengths, texts, narrated.words, gaps)
     bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
@@ -1357,6 +1374,8 @@ def render_package(
                     script.reels, failure[0] = [], f"{type(e).__name__}: {e}"
             if not script.reels:
                 return None
+            if reels_future is not None:  # kept now: Continue then has the reels' words too
+                save_directed(out_dir, script, avoid or {})
             long_voiced.wait()  # the long video gets the voice first: if the quota runs out, the reels fall back, not the long video
             _check(stop)
             # a shared find_ai is then used from two threads (its limit can be exceeded by one); __main__ always passes separate finders
@@ -1386,6 +1405,7 @@ def render_package(
         narration = work / "narration.wav"
         gaps = narrated.gaps(tl.GAP_SENTENCE, tl.GAP_SECTION)
         join_wavs([p for ps in narrated.paths for p in ps], [g for gs in gaps for g in gs], narration)
+        kept.voice(narration, narrated.engine, narrated.voice, wav_seconds(narration))
         narration, used_music = _finish_audio(narration, work, music)
         spoken, bounds = tl.layout(lengths, texts, narrated.words, gaps)
         bounds = [(tl.snap(a), tl.snap(b)) for a, b in bounds]
@@ -1442,6 +1462,7 @@ def render_package(
 
         calllog.step(f"Long video: the picture judge looks at {len(footage.log)} pictures")
         shots = _judge_shots(footage, shots, judge, script.topic)  # every picture is chosen: the judge sends back the ones that do not fit
+        kept.scenes(footage.log, {str(c.path): c.author for c in footage.clips})
         # 3. The long video, one section at a time, then joined
         render_long(work, narration, spoken, bounds, shots, overlays, text_overlays)
         from autopilot import rebuild

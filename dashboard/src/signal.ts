@@ -49,7 +49,7 @@ export function quiet(w: Work, s: Signals): Quiet | null {
 
 /** SQL for when an explainer (topics t) was last asked to start at once, and by whom; null if it only waits for its day. */
 export const ASKED = `(SELECT CASE WHEN a.status = '' THEN a.created_at || '|' || a.author END FROM activity a WHERE a.ref = 't:' || t.id AND a.kind = 'step'
-  AND (a.status <> '' OR a.text IN ('Explainer started.', 'Asked to make this one now.')) ORDER BY a.id DESC LIMIT 1)`;
+  AND (a.status <> '' OR a.text IN ('Explainer started.', 'Asked to make this one now.', 'Asked to continue from where it stopped.', 'Asked to record the voice again.')) ORDER BY a.id DESC LIMIT 1)`;
 
 /** The same for an explainer: `t` is its topic's status, its video while one is being made, and ASKED. */
 export function quietExplainer(t: { status: string; video?: number | null; updated_at?: string | null; asked?: string | null }, s: Signals): Quiet | null {

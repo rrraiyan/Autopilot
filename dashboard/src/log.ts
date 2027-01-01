@@ -31,7 +31,7 @@ export async function handleLogApi(request: Request, env: Env): Promise<Response
     const id = ref.slice(2), theirs = ref[0] === "e" ? env.DB.prepare("SELECT 1 FROM episodes WHERE id = ?1 AND run_by = ?2") : ref[0] === "s" ? env.DB.prepare("SELECT 1 FROM shows WHERE slug = ?1 AND (run_by = ?2 OR ideas_by = ?2)") : null;
     const theirs2 = theirs ?? (ref[0] === "t" ? env.DB.prepare(
       // an explainer is theirs when they asked for it, or when they are improving its video's shots right now
-      "SELECT 1 FROM topics WHERE id = ?1 AND asked_by = ?2 UNION SELECT 1 FROM videos WHERE topic_id = ?1 AND json_extract(improve, '$.by') = ?2 COLLATE NOCASE AND json_extract(improve, '$.status') IN ('asked', 'running')") : null);
+      "SELECT 1 FROM topics WHERE id = ?1 AND asked_by = ?2 UNION SELECT 1 FROM videos WHERE topic_id = ?1 AND CASE WHEN json_valid(improve) THEN json_extract(improve, '$.by') = ?2 COLLATE NOCASE AND json_extract(improve, '$.status') IN ('asked', 'running') END") : null);
     if (!theirs2 || !(await theirs2.bind(id, me.runner).first())) return json({ error: "someone else's work" }, 403);
   }
   const s = (v: unknown, n: number): string => (typeof v === "string" ? v.slice(0, n) : ""), sql = [];
@@ -73,12 +73,12 @@ function row(r: LogRow): string {
 }
 const rows = (list: LogRow[]): string => `<ol class="log">${list.map(row).join("")}</ol>`;
 
-const fetchLog = async (env: Env, ref: string, n: number): Promise<LogRow[]> =>
-  (await env.DB.prepare(`SELECT ${LINE} FROM ai_log WHERE ref = ? ORDER BY at DESC, id DESC LIMIT ?`).bind(ref, n).all<LogRow>()).results.reverse();
+const fetchLog = async (env: Env, ref: string, n: number, since = ""): Promise<LogRow[]> =>
+  (await env.DB.prepare(`SELECT ${LINE} FROM ai_log WHERE ref = ? AND at >= ? ORDER BY at DESC, id DESC LIMIT ?`).bind(ref, since, n).all<LogRow>()).results.reverse();
 
 /** Who did how much, in one line for each AI. */
-async function tally(env: Env, ref: string): Promise<string> {
-  const list = (await env.DB.prepare("SELECT kind, provider, model, COUNT(*) AS n, SUM(ok = 0) AS bad, SUM(seconds) AS secs, SUM(usd) AS usd, SUM(ok = 1 AND usd IS NULL) AS unknown, MAX(estimated) AS est FROM ai_log WHERE ref = ? AND kind IN ('ai','switch') GROUP BY kind, provider, model ORDER BY n DESC").bind(ref).all<any>()).results;
+async function tally(env: Env, ref: string, since = ""): Promise<string> {
+  const list = (await env.DB.prepare("SELECT kind, provider, model, COUNT(*) AS n, SUM(ok = 0) AS bad, SUM(seconds) AS secs, SUM(usd) AS usd, SUM(ok = 1 AND usd IS NULL) AS unknown, MAX(estimated) AS est FROM ai_log WHERE ref = ? AND at >= ? AND kind IN ('ai','switch') GROUP BY kind, provider, model ORDER BY n DESC").bind(ref, since).all<any>()).results;
   const ais = list.filter((r) => r.kind === "ai"), switches = list.filter((r) => r.kind === "switch").reduce((n, r) => n + r.n, 0);
   if (!ais.length) return "";
   const total = ais.reduce((n, r) => n + (r.usd ?? 0), 0), unknown = ais.reduce((n, r) => n + (r.unknown ?? 0), 0), est = ais.some((r) => r.est && r.usd);
@@ -93,6 +93,24 @@ export async function logPanel(env: Env, ref: string, making: boolean): Promise<
   const last = list.filter((r) => r.kind !== "step");
   if (!last.length && !making) return "";
   return `<h2 id="log">Who did what</h2>${live("ailog", last.length ? `<div class="card">${sum}<h3>Latest</h3>${rows(last)}<a class="btn" href="/log/${esc(ref)}">See every step</a></div>` : `<p class="muted">Nothing yet. Every step shows here as it happens, with the AI that did it.</p>`)}`;
+}
+
+/** The log of one attempt at an explainer, folded by step: what failed in each stands beside its name. `since`: when it began. */
+export async function stepsPanel(env: Env, ref: string, making: boolean, since: string): Promise<string> {
+  const [list, sum] = await Promise.all([fetchLog(env, ref, SHOWN, since), tally(env, ref, since)]), groups: { name: string; rows: LogRow[] }[] = [];
+  for (const r of list) {
+    const name = r.kind === "step" ? r.task : r.step || groups.at(-1)?.name || "Getting ready", last = groups.find((g) => g.name === name);
+    const g = last ?? { name, rows: [] };
+    if (!last) groups.push(g);
+    if (r.kind !== "step") g.rows.push(r);
+  }
+  if (!groups.length && !making) return `<h2 id="log">Who did what</h2><p class="muted">Nothing was logged for this attempt.</p>`;
+  const fold = (g: { name: string; rows: LogRow[] }) => {
+    const bad = g.rows.filter((r) => r.ok === 0).length, over = g.rows.filter((r) => r.kind === "switch").length;
+    const note = [count(g.rows.length, "step"), bad ? `<span class="bad">${bad} failed</span>` : "", over ? `another AI took over ${over === 1 ? "once" : `${over} times`}` : ""].filter(Boolean).join(", ");
+    return g.rows.length ? `<details data-step="${esc(g.name)}"><summary>${esc(g.name.replace(/ \((writer|cheap) model\)/, ""))} <small>${note}</small></summary>${rows(g.rows)}</details>` : "";
+  };
+  return `<h2 id="log">Who did what</h2>${live("ailog", groups.length ? `<div class="card fold">${sum}${groups.map(fold).join("")}<a class="btn" href="/log/${esc(ref)}">See every step on one page</a></div>` : `<p class="muted">Nothing yet. Every step shows here as it happens, with the AI that did it.</p>`)}`;
 }
 
 /** The name and page of the work an entry belongs to, and whether it is still being made. */
