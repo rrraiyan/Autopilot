@@ -362,6 +362,10 @@ def main(argv=None) -> int:
     key = os.environ["GEMINI_API_KEY"]
     first = a.model or choices.picked("show.voice").partition(":")[2] or cast["tts_model"]
     models = [first] if a.model else list(dict.fromkeys([first, *(m.partition(":")[2] for m in choices.JOBS["show.voice"]["order"])]))
+    from autopilot.shows import languages
+    from autopilot.shows.show import load as load_show
+    if languages.get(load_show(a.cast).language).get("full_voice_only"):  # the lighter model would speak it as another language
+        models = [m for m in models if "lite" not in m] or [cast["tts_model"]]
     listen = a.listen_model or ",".join(m.partition(":")[2] for m in choices.order("show.listen"))
     arcs = ep.get("direction", {}).get("arcs", {})  # written by autopilot.sitcom.director
     voices = Voices(models, lambda model: {k: GeminiVoice(key, model, c["voice"], styled(c["style"], arcs.get(k)))

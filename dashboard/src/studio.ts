@@ -9,6 +9,7 @@ import { comingPosts, when } from "./posts";
 import { runnerOf } from "./runners";
 import { BAD_LENGTH, lengthField, lengthOf, lengthWords, reviewField, usualLength } from "./length";
 import { showWhere } from "./shows";
+import { nextStep, startStep } from "./story";
 import { ASKED, quiet, quietExplainer } from "./signal";
 import { subjects } from "./subjects";
 import { icon } from "./theme";
@@ -32,18 +33,19 @@ export async function handleStudio(request: Request, env: Env, who: string): Pro
 /** What can be chosen for one episode; what is left out is as the show's settings say. */
 export interface Choices { length?: string; review?: boolean }
 
-/** A new episode of a show, queued for the writers' room. `research`: its topic is looked up on the web first. Returns its id. */
-export async function queueEpisode(env: Env, show: string, brief: string, who: string, o: Choices & { research?: boolean; said?: string } = {}): Promise<string> {
+/** A new episode of a show, queued for the writers' room. `research`: its topic is looked up on the web first. `step`: which step of
+ *  the show's storyline it is. Returns its id. */
+export async function queueEpisode(env: Env, show: string, brief: string, who: string, o: Choices & { research?: boolean; said?: string; step?: number } = {}): Promise<string> {
   const author = by(who);
   const d = new Date();
   const stamp = d.toISOString().slice(2, 19).replace(/[-:T]/g, "").replace(/^(\d{6})(\d{6})$/, "$1-$2");
   const id = `s${stamp}-${crypto.getRandomValues(new Uint8Array(2)).reduce((a, b) => a + b.toString(16).padStart(2, "0"), "")}`;
   const t = now();
   await env.DB.batch([
-    env.DB.prepare(`INSERT INTO episodes (id, series, title, stage, status, detail, brief, created_by, run_by, research, length, review, created_at, updated_at)
-       VALUES (?, ?, ?, 'script', 'queued', 'Waiting for the writers'' room.', ?, ?, ?, ?,
+    env.DB.prepare(`INSERT INTO episodes (id, series, title, stage, status, detail, brief, created_by, run_by, research, step, length, review, created_at, updated_at)
+       VALUES (?, ?, ?, 'script', 'queued', 'Waiting for the writers'' room.', ?, ?, ?, ?, ?,
          COALESCE(?, (SELECT length FROM shows WHERE slug = ?), ''), COALESCE(?, (SELECT review FROM shows WHERE slug = ?), 0), ?, ?)`)
-      .bind(id, show, brief.split("\n")[0].slice(0, 80), brief, author, runnerOf(who), o.research ? 1 : 0, o.length ?? null, show, o.review === undefined ? null : Number(o.review), show, t, t),
+      .bind(id, show, brief.split("\n")[0].slice(0, 80), brief, author, runnerOf(who), o.research ? 1 : 0, o.step ?? 0, o.length ?? null, show, o.review === undefined ? null : Number(o.review), show, t, t),
     env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, 'note', '', 'queued', ?, ?)")
       .bind(id, `started by ${author}`, t),
     did(env, `e:${id}`, who, o.said ?? "Episode started. It's in line for the cloud.", { stage: "script", status: "queued", at: t }),
@@ -73,8 +75,9 @@ const storyFields = (length: string, review: string) => `<label class="tick"><in
     <label>Who is in it? <small>empty: the AI picks</small><input type="text" name="cast" maxlength="200" placeholder="Abbu and Rafi"></label>
     <label>Mood or style <small>empty: as the show usually is</small><input type="text" name="mood" maxlength="200" placeholder="Warmer than usual, with a twist at the end"></label>
     ${lengthField("", length)}${reviewField("", review)}`;
-/** The next episode of one show, on the show's own page. */
-export const nextEpisode = (s: { slug: string; length?: string; review?: number }): string => `<form method="post" action="/new" class="card"><input type="hidden" name="kind" value="story"><input type="hidden" name="show" value="${esc(s.slug)}">
+/** The next episode of one show, on the show's own page. `beside`: a one-off next to its storyline, so there is always an idea. */
+export const nextEpisode = (s: { slug: string; length?: string; review?: number }, beside = false): string => beside ? `<form method="post" action="/new" class="card"><input type="hidden" name="kind" value="story"><input type="hidden" name="show" value="${esc(s.slug)}"><input type="hidden" name="how" value="custom">
+    <label style="margin-top:0">Your idea or topic<textarea name="brief" rows="3" maxlength="2000" required placeholder="Eid morning, and nobody can find the keys"></textarea></label>${storyFields(`As usual: ${lengthWords(s.length || usualLength(s.slug))}`, `As usual: ${s.review ? "yes" : "no"}`)}<button>Start the one-off</button></form>` : `<form method="post" action="/new" class="card"><input type="hidden" name="kind" value="story"><input type="hidden" name="show" value="${esc(s.slug)}">
     ${howField("auto", "What should it be about?").replace("<label>", '<label style="margin-top:0">')}<p class="muted ifauto">The AI takes the first idea below, or thinks of a new one.</p>
     <div class="ifcustom"><label>Your idea or topic <small>empty: the AI picks</small><textarea name="brief" rows="3" maxlength="2000" placeholder="A trending topic, or what happens in this one"></textarea></label>${storyFields(`As usual: ${lengthWords(s.length || usualLength(s.slug))}`, `As usual: ${s.review ? "yes" : "no"}`)}</div><button class="big">Start episode</button></form>`;
 
@@ -99,7 +102,7 @@ async function newPage(env: Env, msg: string, kind: string, show: string, how: s
     <div class="pick">${opt("story", "Episode", "A new story for one of your shows")}${opt("explainer", "Explainer", "One topic, researched and explained")}</div>
     <div class="foryarn"><h2>Which show?</h2><div class="pick three">${choices}</div><a class="btn" href="/projects/new">New show</a></div>
     ${howField(how, "Who decides what it's about?")}
-    <p class="muted ifauto"><span class="foryarn">The AI takes the show's next idea, or thinks of a new one.</span><span class="forfact">The AI takes the first topic lined up, or its best suggestion.</span></p>
+    <p class="muted ifauto"><span class="foryarn">The next step of the show's story. A show without a storyline gets its next idea, or a new one.</span><span class="forfact">The AI takes the first topic lined up, or its best suggestion.</span></p>
     <div class="ifcustom"><p class="muted">Fill in what you care about. The AI decides whatever you leave empty.</p>
     <label><span class="foryarn">Your idea or topic</span><span class="forfact">What should it explain? <small>Topic on the first line, any notes or links below.</small></span>
     <textarea name="brief" rows="4" maxlength="2000" placeholder="A trending topic, or a sentence or two"></textarea></label>
@@ -132,6 +135,11 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
     const length = how === "custom" ? lengthOf(f) : "", asked = how === "custom" ? get("review") : "";
     if (length === null) return redirect(`/new?show=${encodeURIComponent(show)}&how=custom`, BAD_LENGTH);
     const choices: Choices = { ...(length ? { length } : {}), ...(asked ? { review: asked === "1" } : {}) };
+    const next = brief ? null : await nextStep(env, show); // a show with a storyline goes on with it
+    if (next) {
+      const made = await startStep(env, show, who, choices, tail);
+      return made ? redirect(`/episodes/${made}`, `Episode added. ${await engineNote(env, who)}`) : redirect(("wait" in next && next.href) || `/projects/${show}/story`, "wait" in next ? next.wait : "This season is complete. Plan the next one here.");
+    }
     const id = brief ? await queueEpisode(env, show, brief + tail, who, { ...choices, research: get("research") === "1" }) : await startIdea(env, show, who, tail, choices);
     if (id) return redirect(`/episodes/${id}`, `Episode added. ${await engineNote(env, who)}`);
     if (tail) return redirect(`/new?show=${encodeURIComponent(show)}&how=custom`, "There is no idea waiting for this show, so write one too, or choose Automatic.");
@@ -171,7 +179,7 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
 
 async function home(env: Env, msg: string): Promise<Response> {
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
-  const [mine, running, making, ideas, building, tally] = await env.DB.batch([
+  const [mine, running, making, ideas, building, tally, plans] = await env.DB.batch([
     env.DB.prepare(`SELECT e.*, ${ART("e.series", "e.id")} AS art, (SELECT name FROM shows w WHERE w.slug = e.series) AS show_name, (SELECT COUNT(*) FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval') AS shorts_waiting FROM episodes e WHERE status IN ('awaiting_approval','script_ready','stopped','failed') OR (status IN ('approved','rejected') AND EXISTS (SELECT 1 FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval')) ORDER BY CASE status WHEN 'awaiting_approval' THEN 0 ELSE 1 END, updated_at DESC`),
     env.DB.prepare(`SELECT e.*, ${ART("e.series", "e.id")} AS art, (SELECT name FROM shows w WHERE w.slug = e.series) AS show_name FROM episodes e WHERE status IN ('queued','running','waiting') ORDER BY updated_at DESC`),
     explainersOf(env),
@@ -179,6 +187,7 @@ async function home(env: Env, msg: string): Promise<Response> {
     env.DB.prepare("SELECT slug, name, status, detail, run_by, updated_at FROM shows WHERE kind = 'series' AND status <> 'ready' ORDER BY updated_at DESC"),
     env.DB.prepare(`SELECT (SELECT COUNT(*) FROM posts WHERE status IN ('scheduled','uploading') OR (status = 'uploaded' AND slot_at > ?1)) AS planned,
       (SELECT COUNT(*) FROM posts WHERE status = 'uploaded' AND slot_at <= ?1 AND slot_at > ?2) + (SELECT COUNT(*) FROM videos WHERE status = 'published' AND updated_at > ?2) AS posted`).bind(now(), since),
+    env.DB.prepare("SELECT slug, name, season, season_status, season_error FROM shows WHERE season_status IN ('draft','failed') ORDER BY season_asked DESC"),
   ]);
   const [pc, explainers, posts] = await Promise.all([pcStatus(env), attention(env), comingPosts(env)]);
   const isStuck = (e: EpisodeRow) => ["stopped", "failed"].includes(e.status);
@@ -202,17 +211,20 @@ async function home(env: Env, msg: string): Promise<Response> {
   const nReview = review.length + explainers.toReview, nMaking = moving.filter((c) => !c.failed).length;
   const { planned, posted } = tally.results[0] as { planned: number; posted: number };
 
-  const title = nReview ? `${count(nReview, "video")} ready to watch` : scripts.length ? `${count(scripts.length, "script")} to read` : nMaking ? `${count(nMaking, "thing")} in the making` : "What shall we make next?";
+  const plan = (x: any) => `<div class="card"><h3><a href="/projects/${esc(x.slug)}/story">${esc(x.name)}</a></h3>${x.season_status === "draft" ? `<p>${esc(JSON.parse(x.season).question)}</p><div class="row"><a class="btn main" href="/projects/${esc(x.slug)}/story">Read the storyline</a></div>` : `${chip("failed", "Failed")}<p>The storyline could not be planned. ${esc(x.season_error)}</p>`}</div>`;
+  const plansOf = (status: string) => (plans.results as any[]).filter((x) => x.season_status === status), drafts = plansOf("draft"), unplanned = plansOf("failed").map(plan).join("");
+
+  const title = nReview ? `${count(nReview, "video")} ready to watch` : scripts.length ? `${count(scripts.length, "script")} to read` : drafts.length ? `${count(drafts.length, "storyline")} to read` : nMaking ? `${count(nMaking, "thing")} in the making` : "What shall we make next?";
   const s = engineWords(pc);
-  const cta = nReview ? `<a class="btn" href="#review">Review ${nReview === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : scripts.length ? `<a class="btn" href="${scripts.length === 1 ? `/episodes/${encodeURIComponent(scripts[0].id)}/script` : "#scripts"}">Read ${scripts.length === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : `<a class="btn" href="/new">Create a video</a>`;
+  const cta = nReview ? `<a class="btn" href="#review">Review ${nReview === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : scripts.length ? `<a class="btn" href="${scripts.length === 1 ? `/episodes/${encodeURIComponent(scripts[0].id)}/script` : "#scripts"}">Read ${scripts.length === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : drafts.length ? `<a class="btn" href="${drafts.length === 1 ? `/projects/${esc(drafts[0].slug)}/story` : "#plans"}">Read ${drafts.length === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : `<a class="btn" href="/new">Create a video</a>`;
   const hero = `<section class="hero"><h1>${title}</h1><p><span class="live ${s.dot}"></span>${esc(s.text)}</p><div class="row">${cta}${["stuck", "soon"].includes(pc.state) && pc.button ? `<form method="post" action="/engine/start"><button class="btn alt">Start the cloud now</button></form>` : ""}</div></section>
     <div class="flow"><a href="#making"><b>${nMaking}</b>Being made</a><a href="#${nReview || !scripts.length ? "review" : "scripts"}"${nReview + scripts.length ? ' class="hot"' : ""}><b>${nReview + scripts.length}</b>To review</a><a href="/calendar"><b>${planned}</b>Scheduled</a><a href="/results"><b>${posted}</b>Posted, 30 days</a></div>`;
 
   const making2 = moving.map((c) => c.html).join("");
   const grid = (x: string) => `<div class="grid">${x}</div>`;
   return page("Home", "/", `${live("top", hero)}
-    ${live("work", `${scripts.length ? `<h2 id="scripts">Scripts to read</h2>${grid(scripts.map((e) => runCard(e, pc)).join(""))}` : ""}<h2 id="review">To review</h2>${review.length || explainers.review ? grid(review.map((e) => runCard(e, pc)).join("") + explainers.review) : `<p class="muted">Nothing waiting for approval. Finished videos land here for you to watch.</p>`}
-    ${stuck.length || silentCards || explainers.problems ? `<h2>Needs a hand</h2>${grid(stuck.map((e) => runCard(e, pc)).join("") + silentCards + explainers.problems)}` : ""}
+    ${live("work", `${drafts.length ? `<h2 id="plans">Storylines waiting for your yes</h2>${grid(drafts.map(plan).join(""))}` : ""}${scripts.length ? `<h2 id="scripts">Scripts to read</h2>${grid(scripts.map((e) => runCard(e, pc)).join(""))}` : ""}<h2 id="review">To review</h2>${review.length || explainers.review ? grid(review.map((e) => runCard(e, pc)).join("") + explainers.review) : `<p class="muted">Nothing waiting for approval. Finished videos land here for you to watch.</p>`}
+    ${stuck.length || silentCards || unplanned || explainers.problems ? `<h2>Needs a hand</h2>${grid(stuck.map((e) => runCard(e, pc)).join("") + silentCards + unplanned + explainers.problems)}` : ""}
     <h2 id="making">Being made</h2>${making2 ? grid(making2) : `<p class="muted">Nothing is being made right now.</p>`}`)}
     ${ideas.results.length ? `<h2>Ideas ready to make</h2>${ideaCards((ideas.results as any[]).slice(0, 3))}` : ""}
     <h2>Going out next</h2>${posts ? `<div class="list">${posts}</div>` : `<p class="muted">Nothing is scheduled. Approve a video and it takes the next free posting time.</p>`}

@@ -10,6 +10,7 @@ import re
 import sys
 from pathlib import Path
 
+from autopilot.shows import languages
 from autopilot.shows.genres import GENRES, genre
 from autopilot.shows.show import SERIES, Show
 
@@ -35,6 +36,9 @@ LANGUAGE OF THE DIALOGUE: {speech}
 PREMISE: {premise}
 CHARACTERS (the owner's notes): {characters}
 LOOK: {look}
+
+Write the bible itself in plain English, whatever the language of the dialogue, and every name in plain Latin letters without
+accents (the program finds people by them).
 
 Answer as JSON only:
 {{"lead": "<the main character's first name>",
@@ -83,7 +87,7 @@ def check(answer, language: str) -> list[str]:
     return p
 
 
-def create(llm, slug: str, name: str, genre_name: str, language: str, premise: str, characters: str, look: str = "") -> Show:
+def create(llm, slug: str, name: str, genre_name: str, language: str, premise: str, characters: str, look: str = "", level: str = "") -> Show:
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", slug):
         raise ValueError("slug must be lowercase letters, digits and dashes")
     d = SERIES / slug
@@ -91,7 +95,7 @@ def create(llm, slug: str, name: str, genre_name: str, language: str, premise: s
         raise ValueError(f"{d} already exists")
     g = genre(genre_name)
     show = Show(d, name=name, genre=genre_name if genre_name in GENRES else "drama", language=language, premise=premise,
-                art="painted", faces=list(g["faces"]), look=look or g["look"])
+                art="painted", faces=list(g["faces"]), look=look or g["look"], level=level)
     from autopilot.writers_room import ask_json
     answer = ask_json(llm, PROMPT.format(name=name, genre=g["label"], engine=g["engine"], speech=show.speech, premise=premise,
                                          characters=characters or "(invent them)", look=show.look,
@@ -122,7 +126,7 @@ def main(argv=None) -> int:
     ap.add_argument("--slug", required=True)
     ap.add_argument("--name", required=True)
     ap.add_argument("--genre", choices=sorted(GENRES), required=True)
-    ap.add_argument("--language", choices=["bangla", "english"], default="bangla")
+    ap.add_argument("--language", choices=sorted(languages.ALL), default="bangla")
     ap.add_argument("--premise", required=True)
     ap.add_argument("--characters", default="")
     ap.add_argument("--look", default="")

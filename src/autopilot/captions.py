@@ -1,6 +1,7 @@
 """Word-by-word (karaoke) captions as an ASS subtitle file: a few words on screen, the one being spoken in yellow."""
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,8 +34,31 @@ BANGLA_FONTS = (
 BENGALI = re.compile("[ঀ-৿]")
 
 
+# Every other alphabet the bold caption fonts have no letters for, by the name Unicode gives its letters. The same Noto package
+# holds them all but Korean (fonts-noto-cjk). Windows has one font for the Indian ones and Arial or Malgun for the rest.
+NOTO = Path("/usr/share/fonts/truetype/noto")
+INDIAN = ("DEVANAGARI", "GUJARATI", "GURMUKHI", "ORIYA", "TAMIL", "TELUGU", "KANNADA", "MALAYALAM", "SINHALA")
+SCRIPTS = {s: ((NOTO / f"NotoSans{s.title()}-Bold.ttf", f"Noto Sans {s.title()}"),
+               (WINDOWS_FONTS / "Nirmala.ttc", "Nirmala UI") if s in INDIAN else (WINDOWS_FONTS / "arialbd.ttf", "Arial"))
+           for s in (*INDIAN, "ARABIC", "HEBREW", "ARMENIAN", "GEORGIAN", "ETHIOPIC")}
+SCRIPTS |= {"HANGUL": ((Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"), "Noto Sans CJK KR"), (WINDOWS_FONTS / "malgunbd.ttf", "Malgun Gothic")),
+            **dict.fromkeys(("LATIN", "CYRILLIC", "GREEK"), ((NOTO / "NotoSans-Bold.ttf", "Noto Sans"), (WINDOWS_FONTS / "arialbd.ttf", "Arial")))}
+
+
 def is_bangla(text: str) -> bool:
     return bool(BENGALI.search(text or ""))
+
+
+def script_fonts(text: str) -> tuple:
+    """(file, name) of the fonts that have this text's letters, when the usual ones do not."""
+    if is_bangla(text):
+        return BANGLA_FONTS
+    for ch in text or "":
+        if ord(ch) > 0x17F and ch.isalpha():  # past the letters of western and central Europe
+            found = SCRIPTS.get(unicodedata.name(ch, "").split(" ")[0])
+            if found:
+                return found
+    return ()
 
 
 @dataclass(frozen=True)
@@ -77,17 +101,18 @@ def look() -> Look:
 
 
 def font(text: str = "") -> tuple[str, Path | None]:
-    """The font name to ask for and the folder to look in (None: let the system choose); a Bangla font for Bangla text."""
-    first = () if is_bangla(text) or not look().font else (tuple(look().font),)
-    for file, name in first + (BANGLA_FONTS if is_bangla(text) else ()) + FONTS:
+    """The font name to ask for and the folder to look in (None: let the system choose); one with the right letters for Bangla, Hindi and so on."""
+    own = script_fonts(text)
+    first = () if own or not look().font else (tuple(look().font),)
+    for file, name in first + own + FONTS:
         if file.exists():
             return name, file.parent
     return "Arial", None
 
 
 def font_file(text: str, candidates) -> Path | None:
-    """The font file to draw `text` with: a Bangla font when the text has Bangla letters, else the first candidate found."""
-    files = [f for f, _ in BANGLA_FONTS] if is_bangla(text) else []
+    """The font file to draw `text` with: one that has its letters (Bangla, Hindi, Arabic), else the first candidate found."""
+    files = [f for f, _ in script_fonts(text)]
     return next((f for f in [*files, *candidates] if f.exists()), None)
 
 
