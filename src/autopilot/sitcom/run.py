@@ -232,14 +232,14 @@ class Runner:
 
     def dress_step(self) -> bool:
         """The art department (builders/dress.py): hours, weather, sounds and physics shots, and the people and places of a show
-        that is built in 3D. Only such a show needs it; any other is filmed plainly when it fails."""
-        from autopilot.builders.make import drawn_as
+        that is made from recipes. Only such a show needs it; any other is filmed plainly when it fails."""
+        from autopilot.builders.make import built
         from autopilot.shows.show import load
         with trace.work("Dress the scenes") as done:
             code, tail = self.run(["autopilot.builders.dress", "--episode", str(self.ready), "--show", str(self.show_dir)])
             done.update(ok=code == 0, error="" if code == 0 else tail)
         if code != 0:
-            needed = drawn_as(load(self.show_dir)) in ("toon", "model")
+            needed = built(load(self.show_dir))
             self.log("render: FAILED, the people and places could not be built (see the lines above)" if needed else "build: the scenes stay plain")
             return not needed
         return True

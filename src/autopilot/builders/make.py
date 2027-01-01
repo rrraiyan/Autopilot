@@ -17,7 +17,7 @@ from PIL import Image
 
 from autopilot.builders import recipes, studio
 
-KIT_LEVELS = {"toon": "toon", "model": "model"}  # a show's level -> how its people and places are drawn
+KIT_LEVELS = {"flat": "flat", "toon": "toon", "model": "model"}  # a show's level -> how its people and places are drawn
 MOST = {"characters": 6, "places": 5}  # in one go
 SCHEMA = """PERSON fields (leave out what is ordinary):
 {person}
@@ -48,8 +48,13 @@ class CannotMake(Exception):
 
 
 def drawn_as(show) -> str:
-    """How a show's new people are drawn: "toon" or "model" (the 3D kit), "flat" (code-drawn, the Bangla comedy) or "painted"."""
+    """How a show's new people are drawn: "toon" or "model" (the 3D kit), "flat" (code-drawn, as the Bangla comedy is) or "painted"."""
     return KIT_LEVELS.get(getattr(show, "level", "") or "") or ("flat" if show.art == "rig" else "painted")
+
+
+def built(show) -> bool:
+    """Is the whole cast made from recipes? Not in a painted show, and not in the Bangla comedy, whose first five were drawn by hand."""
+    return getattr(show, "level", "") in KIT_LEVELS
 
 
 def schema() -> str:
@@ -198,14 +203,15 @@ def make(show_dir, wants: dict, llm=None, log=print, painter=None) -> dict:
         key = str(w.get("key", ""))
         if not re.fullmatch(r"[a-z][a-z0-9_]{1,30}", key):
             raise ValueError(f"place '{key}' must be lowercase words joined by _")
-        if not (show.places / f"{key}.jpg").exists() and not (show.places / f"{key}.json").exists():
+        known = how == "painted" and _in_bible(bible, "Places", key)  # painted when an episode first needs it
+        if not known and not (show.places / f"{key}.jpg").exists() and not (show.places / f"{key}.json").exists():
             places[key] = w
     if len(people) > MOST["characters"] or len(places) > MOST["places"]:
         raise ValueError(f"at most {MOST['characters']} people and {MOST['places']} places at a time")
     if not people and not places:
         return {"characters": [], "places": []}
     got = design(llm, {k: f"{c['name']}. {c.get('who', '')}. {c.get('look', '')}" for k, c in people.items()},
-                 {k: str(w.get("look", "")) for k, w in places.items()}, show.premise or bible[:900],
+                 {k: str(w.get("look", "")) for k, w in places.items()} if how != "painted" else {}, show.premise or bible[:900],
                  "; ".join(f"{k}: {c['look'] if c.get('look') else recipes.looks_like(c['recipe']) if c.get('recipe') else k}"[:120] for k, c in cast["characters"].items()), log)
     taken = {c.get("voice") for c in cast["characters"].values()}
     for key, c in people.items():
@@ -224,7 +230,8 @@ def make(show_dir, wants: dict, llm=None, log=print, painter=None) -> dict:
     for key, w in places.items():
         if not _in_bible(bible, "Places", key):
             bible = _bible_line(bible, "Places", f"- **{key}**: {str(w.get('look', '')).strip()}")
-        _write(show.places / f"{key}.json", got["places"][key])
+        if key in got["places"]:  # a painted place has no recipe: its one picture is re-coloured for another hour
+            _write(show.places / f"{key}.json", got["places"][key])
     if got["things"]:
         _write(show.places / "things.json", {**got["things"], **things_of(show.dir)})
     if how != "painted":
@@ -263,6 +270,7 @@ def draw_places(show, todo, painter=None, log=print, scenes: list[dict] = ()) ->
         recipe, out = _read(show.places / f"{key}.json", None), show.places / f"{key}.jpg"
         if recipe and not out.exists():
             if how == "flat" and painted(show, key, painter, log):
+                (show.places / f"{key}.json").unlink()  # so that its evening is not drawn in another style
                 continue
             jobs[out] = recipe
     for sc in scenes:
@@ -295,17 +303,17 @@ def painted(show, key: str, painter, log) -> bool:
 
 
 def ready(show, ep: dict, llm=None, log=print) -> None:
-    """Before an episode of a show that the kit draws: a recipe for everyone in the cast and every place in the script that has
+    """Before an episode of a show made from recipes: a recipe for everyone in the cast and every place in the script that has
     none yet, and the pictures of those places. A show of any other kind is left alone."""
     how = drawn_as(show)
-    if how not in ("toon", "model"):
+    if not built(show):
         return
     from autopilot.sitcom.run import places_in_bible
     cast = json.loads(show.cast.read_text(encoding="utf-8"))
     bible = show.bible.read_text(encoding="utf-8")
     people = {k: c.get("look") or c.get("style", k) for k, c in cast["characters"].items() if not c.get("recipe")}
     where, told = {sc["place"] for sc in ep["scenes"]}, places_in_bible(bible)
-    places = {k: told.get(k, k.replace("_", " ")) for k in sorted(where) if not (show.places / f"{k}.json").exists()}
+    places = {k: told.get(k, k.replace("_", " ")) for k in sorted(where) if not (show.places / f"{k}.json").exists() and not (show.places / f"{k}.jpg").exists()}
     got = design(llm, people, places, show.premise or bible[:900], "", log)
     if got["things"]:
         _write(show.places / "things.json", {**got["things"], **things_of(show.dir)})
@@ -324,9 +332,8 @@ def ready(show, ep: dict, llm=None, log=print) -> None:
 
 def cast_and_places(show, llm=None, log=print) -> bool:
     """For a new show: everyone in its cast and the places in its bible, with a picture of each for the dashboard. False when the
-    show is not drawn by the kit, so that its caller paints it instead."""
-    how = drawn_as(show)
-    if how not in ("toon", "model"):
+    show is not made from recipes, so that its caller paints it instead."""
+    if not built(show):
         return False
     from autopilot.sitcom.run import places_in_bible
     ready(show, {"scenes": [{"place": p} for p in list(places_in_bible(show.bible.read_text(encoding="utf-8")))[:5]]}, llm, log)

@@ -270,7 +270,7 @@ def extras(k, r, slim, wide, torso):
     elif e == "lanyard":
         for s in (1, -1):
             tube("strap", [(s * .062, -.03, 1.215), (s * .045, chest - .003, 1.08), (s * .008, chest - .012, .94)], [.0055] * 3, k.accent, 8)
-        o = geo.part({"shape": "box", "at": (0, chest - .014, .895), "size": (.07, .008, .095), "colour": "white", "finish": "shiny", "turn": (0, 0, 0)})
+        geo.part({"shape": "box", "at": (0, chest - .014, .895), "size": (.07, .008, .095), "colour": "white", "finish": "shiny", "turn": (0, 0, 0)})
         geo.part({"shape": "box", "at": (0, chest - .02, .905), "size": (.034, .004, .036), "colour": "sky", "finish": "plain", "turn": (0, 0, 0)})
     elif e in ("tote_bag", "backpack"):
         side = -1

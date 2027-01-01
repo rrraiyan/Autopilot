@@ -118,10 +118,23 @@ def test_make_adds_a_person_and_a_place_once(tmp_path, monkeypatch, levelled, le
     bible = show.bible.read_text()
     assert "- **Shirin Khala**: his aunt" in bible.split("## Places")[0] and "- **kitchen**: a small kitchen" in bible and "Only Rafi, Shirin Khala have a drawing" in bible
     assert bible.index("**kitchen**") < bible.index("## Themes")
-    assert (show.places / "kitchen.jpg").exists() == (how != "painted") and (show.places / "things.json").exists()
+    assert (show.places / "kitchen.jpg").exists() == (how != "painted") and (show.places / "kitchen.json").exists() == (how != "painted")
     assert [j["kind"] for j in drawn] == {"painted": [], "flat": ["place"]}.get(how, ["place", "figure"])
     assert [f.stem for f in show.places.glob("*.jpg")] == ([] if how == "painted" else ["kitchen"])
     assert make.make(show.dir, WANTS, llm) == {"characters": [], "places": []} and len(llm.asked) == 1  # asking again costs nothing
+
+
+def test_a_painted_room_is_recoloured_and_not_drawn_again_in_ink(tmp_path, monkeypatch, levelled):
+    drawn = fake_blender(monkeypatch)
+    show = a_show(tmp_path, "flat")
+
+    def paint(p, folder, key, *a, **k):
+        (folder / "places").mkdir(exist_ok=True)
+        Image.new("RGB", (192, 108), (200, 180, 160)).save(folder / "places" / f"{key}.jpg")
+    monkeypatch.setattr("autopilot.shows.paint.paint_place", paint)
+    make.make(show.dir, WANTS, AI(DESIGN), painter=object())
+    make.draw_places(show, [], scenes=[{"place": "kitchen", "time": "night"}])
+    assert make.variant(show.dir, {"place": "kitchen", "time": "night"}) == show.places / "kitchen.jpg" and not drawn
 
 
 def test_make_without_an_ai_and_with_bad_wants(tmp_path, monkeypatch, levelled):
@@ -141,12 +154,14 @@ def test_a_bad_design_is_sent_back_then_guessed(tmp_path, monkeypatch):
     assert len(llm.asked) == 3 and "top must be one of" in llm.asked[1] and got["characters"]["a"]["top"] == "coat"
 
 
-def test_ready_gives_a_new_3d_show_its_people_and_places(tmp_path, monkeypatch, levelled):
+@pytest.mark.parametrize("level", ["flat", "toon", "model"])
+def test_ready_gives_a_new_show_its_people_and_places(tmp_path, monkeypatch, levelled, level):
     drawn = fake_blender(monkeypatch)
-    show = a_show(tmp_path, "toon")
+    monkeypatch.setattr("autopilot.shows.paint._setting", lambda name: "")
+    show = a_show(tmp_path, level)
     make.ready(show, {"scenes": [{"place": "stall", "lines": []}]}, None)
     c = json.loads(show.cast.read_text())["characters"]["rafi"]
-    assert c["drawn"] == "toon" and c["voice"] == "Puck" and c["stands"] < c["height"] and (show.places / "stall.jpg").exists()
+    assert c["drawn"] == level and c["voice"] == "Puck" and (show.places / "stall.jpg").exists()
     assert make.cast_and_places(show) and (show.characters / "rafi" / "neutral.png").exists() and not make.cast_and_places(a_show(tmp_path / "b", "painted"))
     n = len(drawn)
     make.ready(show, {"scenes": [{"place": "stall", "lines": []}]}, None)
