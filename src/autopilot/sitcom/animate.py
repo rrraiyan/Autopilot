@@ -6,7 +6,8 @@ the call screen; staged slide lines show the shared slide. Mouths follow the lou
 and breathes; listeners show the reaction the script gives them, then settle.
 
 A line can be followed by a pause: the picture cuts to the people who heard it (after anyone leaving has left), or to a
-phone message or a banknote filling the screen. Doors, the phone's ding and the script's own sounds are added to the audio.
+phone message, a banknote or a short physics shot filling the screen. A scene can have an hour, weather, people passing and a
+bed of sound (builders/dress.py). Doors, the phone's ding and the script's own sounds are added to the audio.
 
     python -m autopilot.sitcom.animate --episode series/bangla-comedy/episodes/ep01.json --voices out/.../voices --out out/...
 """
@@ -21,9 +22,10 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter, ImageOps
 
 from autopilot import captions
+from autopilot.builders import air, make, recipes, studio
 from autopilot.checks import ffmpeg_exe
 from autopilot.render import Shot, render_window
 from autopilot.sitcom import rig, sounds, stage
@@ -34,6 +36,7 @@ from autopilot.voice import join_wavs
 FPS, GAP, PAN = 30, 0.3, 0.6
 HOLD = 2  # a listener keeps a look this many lines, then settles back to neutral
 CUT = 0.15  # seconds after a line before its pause cuts away
+PASSING = 62  # degrees people who pass by are turned, so that they look where they go and not at the viewer
 DEPTH = 0.9  # the room slides 90% as far as the characters: a little depth
 SHOTS = {  # view height in room pixels, per frame shape: how much of the room the camera takes in
     "landscape": {"wide": 1900, "medium": 1250, "close": 640},
@@ -54,7 +57,7 @@ class Line:
     end: float = 0.0
     pause: float = 0.0
     reactions: dict = field(default_factory=dict)  # cast key -> face
-    show: dict = field(default_factory=dict)  # {"phone": {"from", "text"}} or {"money": amount}, during the pause
+    show: dict = field(default_factory=dict)  # {"phone": {"from", "text"}}, {"money": amount} or {"moment": {"kind", "what"}}, during the pause
     sound: str = ""
     moves: tuple[bool, bool] = (False, False)  # someone comes in before this line, someone leaves after it
     offscreen: bool = False
@@ -72,6 +75,8 @@ class Line:
 def pause_of(ln: dict) -> float:
     """The script's pause, but never too short to read a phone message or see a banknote."""
     show = ln.get("show") or {}
+    if show.get("moment"):
+        return max(float(ln.get("pause") or 0), float(show["moment"].get("seconds", 2.4)))
     need = 1.2 + 0.35 * len(show["phone"]["text"].split()) if show.get("phone") else 1.5 if show else 0
     return max(float(ln.get("pause") or 0), need)
 
@@ -88,7 +93,12 @@ def load_lines(ep: dict, cast: dict) -> list[Line]:
     return out
 
 
-def join_voices(lines: list[Line], wavs: list[Path], out: Path) -> np.ndarray:
+def beds_of(ep: dict) -> dict:
+    """Which sound goes on under which scene."""
+    return {n: sc["bed"] for n, sc in enumerate(ep["scenes"]) if sc.get("bed")}
+
+
+def join_voices(lines: list[Line], wavs: list[Path], out: Path, beds: dict | None = None) -> np.ndarray:
     """One audio file with each line's gap after it; sets each line's start and end; returns per-frame loudness 0..1 of the
     voices alone, so a door never moves a mouth."""
     join_wavs(wavs, [ln.gap for ln in lines], out)
@@ -103,7 +113,7 @@ def join_voices(lines: list[Line], wavs: list[Path], out: Path) -> np.ndarray:
     step = rate // FPS
     n = len(pcm) // step
     loud = np.sqrt(np.mean(pcm[: n * step].reshape(n, step) ** 2, axis=1))
-    if sounds.add(pcm, rate, lines):
+    if sounds.add(pcm, rate, lines, beds):
         with wave.open(str(out), "wb") as f:
             f.setparams(params)
             f.writeframes(np.clip(pcm, -32768, 32767).astype(np.int16).tobytes())
@@ -139,6 +149,16 @@ def last_look(lines: list[Line], key: str, n: int, heard: bool = False) -> tuple
     return "neutral", "down", "down"
 
 
+def lay(frame: Image.Image, im: Image.Image, x: float, y: float, k: float) -> None:
+    """Puts a picture, k times its size, on the frame at (x, y). Only the part that shows is sized, which is what makes films quick."""
+    x, y = round(x), round(y)
+    x0, y0, x1, y1 = max(0, x), max(0, y), min(frame.width, x + round(im.width * k)), min(frame.height, y + round(im.height * k))
+    if x1 <= x0 or y1 <= y0:
+        return
+    box = ((x0 - x) / k, (y0 - y) / k, min(im.width, (x1 - x) / k), min(im.height, (y1 - y) / k))
+    frame.alpha_composite(im.resize((x1 - x0, y1 - y0), Image.BILINEAR, box=box), (x0, y0))
+
+
 def ease(x: float) -> float:
     x = min(max(x, 0.0), 1.0)
     return x * x * (3 - 2 * x)
@@ -153,28 +173,101 @@ class Animator:
             ep["staging"] = auto_staging(ep, places, cast)
         self.staging = ep["staging"]
         self.show_dir = places.parent
-        self._figures = {}
+        self._figures, self._extras = {}, {}
         self.rooms = {}
-        for st in self.staging["scenes"]:
-            self.rooms.setdefault(st["place"], stage.load_place(places / f"{st['place']}.jpg"))
+        # scenes without an hour, a look or other clothes share their people's pictures
+        self.plain = next((n for n, sc in enumerate(ep["scenes"]) if not any(sc.get(k) for k in ("time", "look", "wear"))), 0)
+        for n, st in enumerate(self.staging["scenes"]):
+            st["room"] = self.dressed(n, st["place"])
             if st.get("call"):
                 self.rooms.setdefault(st["call"]["place"], stage.load_place(places / f"{st['call']['place']}.jpg"))
 
-    @lru_cache(maxsize=None)
-    def sprite(self, key: str, expr: str, left: str, right: str, talk: int, blink: bool) -> Image.Image:
-        c = self.cast["characters"][key]
-        return stage.sized(self.figure(key)(expr, talk / 3, left, right, blink=blink), c["height"])
+    def dressed(self, scene: int, place: str) -> str:
+        """Loads a scene's place at its hour; returns its name in self.rooms."""
+        sc = self.ep["scenes"][scene]
+        file = make.variant(self.show_dir, {**sc, "place": place})
+        plain = self.show_dir / "places" / f"{place}.jpg"
+        drawn_so = file != plain and file.exists()
+        # a place without a picture of this hour gets the hour as a colour; a memory or a dream always does
+        looks = [v for v in ("" if drawn_so else sc.get("time", ""), sc.get("look", "")) if v in air.GRADES]
+        name = "|".join([file.stem if drawn_so else place, *looks])
+        if name not in self.rooms:
+            im = stage.load_place(file if drawn_so else plain)
+            for v in looks:
+                im = air.graded(im, v)
+            self.rooms[name] = im
+        return name
 
-    def figure(self, key: str):
-        """The drawing function for a character: a code-drawn rig, or a painted figure from the show's characters/."""
+    def light(self, im: Image.Image, scene: int) -> Image.Image:
+        """A person in the light of the scene's hour, softer than the room itself so that faces stay clear."""
+        sc = self.ep["scenes"][scene]
+        for v in (sc.get("time", ""), sc.get("look", "")):
+            if v in air.GRADES:
+                lit = air.graded(im, v).convert("RGBA")
+                lit = Image.blend(im.convert("RGBA"), lit, 1.0 if v in ("flashback", "dream") else .45)
+                lit.putalpha(im.getchannel("A"))
+                im = lit
+        return im
+
+    @lru_cache(maxsize=None)
+    def sprite(self, key: str, expr: str, left: str, right: str, talk: int, blink: bool, scene: int = 0, turned: bool = False) -> Image.Image:
+        c = self.cast["characters"][key]
+        im = self.light(stage.sized(self.figure(key, scene)(expr, talk / 3, left, right, blink=blink), c["height"]), scene)
+        return studio.mirrored(im) if turned else im
+
+    def turned(self, key: str, st: dict) -> bool:
+        """People built in 3D stand turned to the right; whoever stands on the right side is mirrored, to face the others."""
+        if self.cast["characters"][key].get("drawn") not in studio.LOOKS:
+            return False
+        return st["x"][key] > (min(st["x"].values()) + max(st["x"].values())) / 2
+
+    def stands(self, key: str) -> float:
+        """How tall someone is on screen (a 3D person's picture has air above the head)."""
+        c = self.cast["characters"][key]
+        return c.get("stands") or c["height"]
+
+    def figure(self, key: str, scene: int = 0):
+        """The drawing function for a character: built from a recipe (builders/), a code-drawn rig, or a painted figure from the
+        show's characters/. A scene can give someone other clothes ("wear")."""
+        c = self.cast["characters"][key]
+        wear = (self.ep["scenes"][scene].get("wear") or {}).get(key) if c.get("drawn") else None
+        if wear:
+            name = f"{key}-{studio.stamp(wear)}"
+            if name not in self._figures:
+                self._figures[name] = self.built(key, {**c, "recipe": c["recipe"] | wear})
+            return self._figures[name]
         if key not in self._figures:
-            c = self.cast["characters"][key]
-            if c.get("art"):
+            if c.get("drawn"):
+                self._figures[key] = self.built(key, c)
+            elif c.get("art"):
                 from autopilot.shows.paint import PaintedFigure
                 self._figures[key] = PaintedFigure(self.show_dir / c["art"], c.get("faces", []))
             else:
                 self._figures[key] = rig.CAST[c["rig"]]
         return self._figures[key]
+
+    def built(self, key: str, c: dict, turn: int = 0):
+        if c["drawn"] == "flat":
+            from autopilot.builders import figure2d
+            return figure2d.draw(c["recipe"])
+        return studio.ModelFigure(self.show_dir, key, c["recipe"], c["drawn"], turn=turn)
+
+    def extras(self, scene: int) -> list[tuple[int, Image.Image, int]]:
+        """The people passing behind a scene: (who, picture, height). Only for shows whose people are built."""
+        n = self.ep["scenes"][scene].get("crowd", 0)
+        kinds = [c["drawn"] for c in self.cast["characters"].values() if c.get("drawn")]
+        if not n or not kinds:
+            return []
+        if scene not in self._extras:
+            out = []
+            for i in range(n):
+                recipe = recipes.passer_by(100 + (scene * 3 + i) % 8)  # eight faces in all, so a show draws them once
+                c = studio.cast_entry(recipe, kinds[0])
+                im = self.built(f"_passer-{(scene * 3 + i) % 8}", c, PASSING)("neutral", 0, "down", "down")
+                im = self.light(stage.sized(im, round(c["height"] * .74)), scene).filter(ImageFilter.GaussianBlur(5))  # a little out of focus
+                out.append((i, im, im.height))
+            self._extras[scene] = out
+        return self._extras[scene]
 
     def line_at(self, t: float) -> Line:
         return max((ln for ln in self.lines if ln.start <= t + 1e-6), key=lambda ln: ln.start, default=self.lines[0])
@@ -193,9 +286,9 @@ class Animator:
         sizes, floor = SHOTS[self.shape], st["floor"]
         who = present(self.staging, ln.scene, ln.n, self.lines)
         if ln.camera == "wide" or ln.who not in st["x"] or ln.who not in who:
-            xs = [st["x"][w] for w in who] or [self.rooms[st["place"]].width / 2]
+            xs = [st["x"][w] for w in who] or [self.rooms[st["room"]].width / 2]
             return (min(xs) + max(xs)) / 2, floor - sizes["wide"] / 2 + 40, sizes["wide"]
-        h = self.cast["characters"][ln.who]["height"]
+        h = self.stands(ln.who)
         x = st["x"][ln.who]
         if ln.camera == "cut_zoom":
             return x, floor - h * 0.86, sizes["close"]
@@ -207,8 +300,8 @@ class Animator:
         who = present(self.staging, ln.scene, ln.n, self.lines, after=True)
         faces = [w for w in ln.reactions if w in who]
         if len(faces) == 1 or faces and self.shape == "vertical":  # a 9:16 frame cannot hold the whole room
-            return st["x"][faces[0]], st["floor"] - self.cast["characters"][faces[0]]["height"] * 0.7, sizes["medium"] * 0.8
-        xs = [st["x"][w] for w in who] or [self.rooms[st["place"]].width / 2]
+            return st["x"][faces[0]], st["floor"] - self.stands(faces[0]) * 0.7, sizes["medium"] * 0.8
+        xs = [st["x"][w] for w in who] or [self.rooms[st["room"]].width / 2]
         return (min(xs) + max(xs)) / 2, st["floor"] - sizes["wide"] / 2 + 40, sizes["wide"]
 
     def cuts_in(self, ln: Line) -> bool:
@@ -237,7 +330,7 @@ class Animator:
 
     def room_frame(self, ln: Line, t: float, f: int) -> Image.Image:
         st = self.staging["scenes"][ln.scene]
-        room = self.rooms[st["place"]]
+        room = self.rooms[st["room"]]
         w, h = self.size
         cx, cy, vh = self.camera(t)
         vh = min(vh, room.height, room.width * h / w)  # the wide shot must not be wider than the painted room
@@ -248,35 +341,85 @@ class Animator:
         frame = room.resize((w, h), Image.BILINEAR, box=(bx - vw / 2, by - vh / 2, bx + vw / 2, by + vh / 2)).convert("RGBA")
         k = h / vh
         left, top = cx - vw / 2, by - vh / 2
-        rest = ln.resting(t)
+        self.pass_by(frame, ln, t, (left, top, k))
+        for i, (key, state) in enumerate(self.people(ln, t, f)):
+            spr = self.sprite(key, *state, *self.where(key, ln.scene, st))
+            breath = 4 * math.sin(2 * math.pi * t / 3.1 + i)
+            sx = (st["x"][key] - spr.width / 2 - left) * k
+            sy = (st["floor"] - spr.height + breath - top) * k
+            sd = stage.shadow(self.stands(key) * .36 if self.cast["characters"][key].get("stands") else spr.width * 0.8)
+            lay(frame, sd, (st["x"][key] - left) * k - sd.width * k / 2, (st["floor"] - 40 - top) * k, k)
+            lay(frame, spr, sx, sy, k)
+        return air.over(frame, self.weather(ln.scene), f)
+
+    def weather(self, scene: int) -> str:
+        """What is in the air of a scene. Fog, dust and smoke that are already drawn into the room as light are not added twice."""
+        what = self.ep["scenes"][scene].get("air", "")
+        drawn = "--" in self.staging["scenes"][scene]["room"] and any(c.get("drawn") == "model" for c in self.cast["characters"].values())
+        return "" if drawn and what in ("fog", "smoke") else what
+
+    def where(self, key: str, scene: int, st: dict) -> tuple[int, bool]:
+        """What a person's picture depends on besides face and pose: the scene only if it changes them, and the side they stand on."""
+        sc = self.ep["scenes"][scene]
+        return (scene if any(sc.get(k) for k in ("time", "look", "wear")) else self.plain), self.turned(key, st)
+
+    def people(self, ln: Line, t: float, f: int) -> list[tuple[str, tuple]]:
+        """Who is in the room at frame f, from left to right, each with face, left arm, right arm, mouth and blink."""
+        st, rest, out = self.staging["scenes"][ln.scene], ln.resting(t), []
         heard = t >= (ln.end if ln.pause else (ln.start + ln.end) / 2)
         for i, key in enumerate(sorted(present(self.staging, ln.scene, ln.n, self.lines, after=rest), key=lambda q: st["x"][q])):
             expr, la, ra = (ln.expression, "stop" if ln.pose in ("stop", "shrug") else "down", ln.pose) \
                 if key == ln.who and not (rest and key in ln.reactions) else last_look(self.lines, key, ln.n, heard)
-            blink = (f + 41 * i) % 115 < 4
-            spr = self.sprite(key, expr, la, ra, self.mouth(key, ln, t, f), blink)
-            breath = 4 * math.sin(2 * math.pi * t / 3.1 + i)
-            sx = (st["x"][key] - spr.width / 2 - left) * k
-            sy = (st["floor"] - spr.height + breath - top) * k
-            sw, sh = round(spr.width * k), round(spr.height * k)
-            if sx > w or sx + sw < 0 or sy > h:
-                continue
-            sd = stage.shadow(spr.width * 0.8)
-            sd = sd.resize((max(1, round(sd.width * k)), max(1, round(sd.height * k))))
-            layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-            layer.paste(sd, (round((st["x"][key] - left) * k - sd.width / 2), round((st["floor"] - 40 - top) * k)), sd)
-            big = spr.resize((sw, sh), Image.BILINEAR)
-            layer.paste(big, (round(sx), round(sy)), big)
-            frame.alpha_composite(layer)
-        return frame
+            out.append((key, (expr, la, ra, self.mouth(key, ln, t, f), (f + 41 * i) % 115 < 4)))
+        return out
+
+    def draw_ahead(self, first: int, last: int, log=print) -> None:
+        """Draws every picture of the 3D people that frames [first, last) need, in one go: starting Blender for each would take hours."""
+        kit = {k for k, c in self.cast["characters"].items() if c.get("drawn") in studio.LOOKS}
+        if not kit:
+            return
+        want: dict[int, tuple] = {}
+        for f in range(first, last):
+            t = f / FPS
+            ln = self.line_at(t)
+            view = self.view(ln)
+            seen = self.people(ln, t, f) if view == "room" else []
+            if view == "call":
+                who = self.staging["scenes"][ln.scene]["call"]["who"]
+                expr, la, ra = (ln.expression, "down", ln.pose) if ln.who == who else last_look(self.lines, who, ln.n)
+                seen = [(who, (expr, la, ra, self.mouth(who, ln, t, f), (f % 115) < 4))]
+            for key, state in seen:
+                if key in kit:
+                    fig = self.figure(key, ln.scene)
+                    want.setdefault(id(fig), (fig, set()))[1].add(state)
+        jobs = [j for fig, states in want.values() for j in fig.jobs(sorted(states))]
+        for n, sc in enumerate(self.ep["scenes"]):
+            for i in range(sc.get("crowd", 0)):
+                seed = (n * 3 + i) % 8
+                jobs += studio.ModelFigure(self.show_dir, f"_passer-{seed}", recipes.passer_by(100 + seed),
+                                           self.cast["characters"][min(kit)]["drawn"], turn=PASSING).jobs([("neutral", "down", "down", 0, False)])
+        studio.draw(list({j["out"]: j for j in jobs}.values()), log)
+
+    def pass_by(self, frame: Image.Image, ln: Line, t: float, view: tuple[float, float, float]) -> None:
+        """People who walk across at the back of a public place."""
+        st = self.staging["scenes"][ln.scene]
+        room, (left, top, k) = self.rooms[st["room"]], view
+        for i, im, high in self.extras(ln.scene):
+            span, pace = room.width + 1200, 150 + 37 * i
+            at = (i * span / 5 + t * pace) % span - 600
+            x = at if i % 2 else room.width - at
+            if i % 2 == 0:
+                im = studio.mirrored(im)
+            sx, sy = (x - im.width / 2 - left) * k, (st["floor"] - 210 - high + 7 * abs(math.sin(t * 5.2 + i)) - top) * k
+            lay(frame, im, sx, sy, k)
 
     @lru_cache(maxsize=None)
     def call_frame(self, scene: int, expr: str, left: str, right: str, talk: int, blink: bool, muted: bool) -> Image.Image:
         st = self.staging["scenes"][scene]
         call = st["call"]
-        bed = self.rooms[st["place"]]
+        bed = self.rooms[st["room"]]
         fan = bed.crop((round(bed.width * 0.3), 0, round(bed.width * 0.72), round(bed.height * 0.45)))  # Tahsin's camera: the ceiling
-        person = self.figure(call["who"])(expr, talk / 3, left, right, blink=blink)
+        person = self.figure(call["who"], scene)(expr, talk / 3, left, right, blink=blink)
         return stage.call_screen(self.rooms[call["place"]], person, fan, call["name"], self.size, muted)
 
     @lru_cache(maxsize=None)
@@ -295,12 +438,37 @@ class Animator:
     def insert(self, n: int) -> Image.Image:
         """What fills the screen in the pause after line n. A message's words are added with the captions (see render)."""
         ln = self.lines[n]
-        room = self.rooms[self.staging["scenes"][ln.scene]["place"]]
+        room = self.rooms[self.staging["scenes"][ln.scene]["room"]]
+        if "moment" in ln.show:
+            return self.moment(n)[0]
         return stage.phone_screen(room, self.size) if "phone" in ln.show else stage.money_screen(room, ln.show["money"], self.size)
+
+    @lru_cache(maxsize=None)
+    def moment(self, n: int) -> list[Image.Image]:
+        """The pictures of the physics shot after line n, filling the frame; tall frames show it whole over its own blur."""
+        from autopilot.builders.dress import moment_dir
+        m, (w, h) = self.lines[n].show["moment"], self.size
+        drawn = next((c["drawn"] for c in self.cast["characters"].values() if c.get("drawn")), "flat")
+        out = []
+        for file in sorted(moment_dir(self.show_dir, m, drawn).glob("*.jpg")):
+            im = Image.open(file).convert("RGB")
+            if h > w:
+                part = im.crop((round(im.width * .14), 0, round(im.width * .86), im.height))
+                back = ImageOps.fit(im, (w // 8, h // 8)).filter(ImageFilter.GaussianBlur(8)).resize((w, h), Image.BILINEAR)
+                part = part.resize((w, round(part.height * w / part.width)), Image.BILINEAR)
+                back.paste(part, (0, (h - part.height) // 2))
+                im = back
+            else:
+                im = ImageOps.fit(im, (w, h), Image.BILINEAR)
+            out.append(self.light(im.convert("RGBA"), self.lines[n].scene))
+        return out
 
     def frame(self, f: int) -> Image.Image:
         t = f / FPS
         ln = self.line_at(t)
+        if "moment" in ln.show and ln.resting(t):
+            shots = self.moment(ln.n)
+            return shots[min(len(shots) - 1, int((t - ln.end - CUT) * 12))]  # drawn at 12 pictures a second
         if ln.show and ln.resting(t):
             return self.insert(ln.n)
         view = self.view(ln)
@@ -331,6 +499,7 @@ def render(anim: Animator, audio: Path, start: float, end: float, out: Path, hea
                             "-i", "-", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(silent)],
                            stdin=subprocess.PIPE)
     first, last = round(start * FPS), round(end * FPS)
+    anim.draw_ahead(first, last)
     for f in range(first, last):
         enc.stdin.write(anim.frame(f).convert("RGB").tobytes())
         if (f - first) % 300 == 0:
@@ -364,7 +533,7 @@ def main(argv=None) -> int:
     wavs = [sorted(a.voices.glob(f"{ln.n:02d}_*.wav"))[-1] for ln in lines]
     a.out.mkdir(parents=True, exist_ok=True)
     audio = a.out / "episode.wav"
-    loud = join_voices(lines, wavs, audio)
+    loud = join_voices(lines, wavs, audio, beds_of(ep))
     total = lines[-1].end + lines[-1].gap
     if a.only in ("episode", "all"):
         render(Animator(ep, cast, a.places, lines, loud, (1920, 1080)), audio, 0, total, a.out / "episode.mp4")

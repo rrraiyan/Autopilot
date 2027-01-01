@@ -88,7 +88,7 @@ def test_a_run_finishes_even_when_its_shorts_fail(tmp_path, monkeypatch):
     ep.write_text('{"title": "T"}', encoding="utf-8")
     dash = Dash()
     r = Runner(ep, tmp_path / "out", [], sleep=lambda s: None, dashboard=dash)
-    for step in ("prepare_step", "voices_step", "paint_step"):
+    for step in ("prepare_step", "voices_step", "paint_step", "dress_step"):
         monkeypatch.setattr(r, step, lambda: True)
     ran = []
     monkeypatch.setattr(r, "run", lambda args: (ran.append(args[0]), (1 if "shorts" in args[0] else 0, ""))[1])

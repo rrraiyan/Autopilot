@@ -43,7 +43,7 @@ export function catchesOf(p: Plan, k: Known): Catches {
   const range = k.took.length ? [Math.min(...k.took), Math.max(...k.took)] : [];
   const here = range.length ? `The last ${count(k.took.length, "episode")} finished here took ${time(range[0]) === time(range[1]) ? time(range[0]) : `${time(range[0])} to ${time(range[1])}`} from start to ready, pauses included.` : "";
   const how = !level ? (here ? "" : "No episode has been finished and timed here yet, so I can't promise a time. The first one will tell.")
-    : level.episode_minutes !== null ? `An episode of 2 to 3 minutes takes about ${time(level.episode_minutes)} in this look (${level.measured}).`
+    : level.episode_minutes !== null ? `An episode of 2 to 3 minutes takes about ${time(level.episode_minutes)} in this look. How I know: ${level.measured}.`
     : `Nobody has timed a whole episode in this look yet, so I can't promise a time.${here ? "" : " The first episode will tell."}`;
   const setup = !p.isNew || !level ? "" : level.setup_minutes !== null ? ` Painting or building the cast and places takes about ${time(level.setup_minutes)}, once.` : " Setting up the cast and places comes first, once. That isn't timed either.";
 

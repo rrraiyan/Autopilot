@@ -39,7 +39,7 @@ async function chat(answers: Record<string, string>, language = "tamil"): Promis
   for (const [q, answer] of Object.entries(answers)) path = at(await post(path, { q, answer })).pathname;
   return path;
 }
-const ALL = { lead: "Rafi, a night guard", want: "his sister's pride", against: "", hides: "he lost the job", people: "", feel: "Hope", rules: "", size: "6 episodes", days: "One a week", name: "" };
+const ALL = { lead: "Rafi, a night guard", want: "his sister's pride", against: "", hides: "he lost the job", people: "", feel: "Hope", rules: "", level: "painted", size: "6 episodes", days: "One a week", name: "" };
 
 describe("the chat before a show", () => {
   it("asks one question at a time, tells the catches, and makes a show whose season gets planned", async () => {
@@ -74,11 +74,13 @@ describe("the chat before a show", () => {
   it("lets the writers decide the rest, but still asks what only a person can say", async () => {
     const path = await chat({ lead: "Rafi" });
     await post(`${path}/rest`);
+    expect(await get(path)).toContain("How good should it look");
+    await post(path, { q: "level", answer: "toon" });
     expect(await get(path)).toContain("How often should an episode be made");
     await post(path, { q: "days", answer: "Every day" });
     await post(`${path}/done`);
     const s = await env.DB.prepare("SELECT * FROM shows").first<any>();
-    expect([s.season_length, s.auto_days]).toEqual([8, "1,2,3,4,5,6,7"]);
+    expect([s.season_length, s.auto_days, s.level]).toEqual([8, "1,2,3,4,5,6,7", "toon"]);
   });
 
   it("shows what people write as text, never as part of the page", async () => {
