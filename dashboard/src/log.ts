@@ -151,7 +151,7 @@ export async function handleLog(request: Request, env: Env): Promise<Response | 
   const ref = path.slice(5), work = REF.test(ref) ? await workOf(env, ref) : null;
   if (!work) return notFound("/log", "See what the AIs did");
   const list = await fetchLog(env, ref, SHOWN), sum = await tally(env, ref, "", refused(list));
-  return page("The whole log", "/ais", `<p class="lead">${esc(work.title)}</p>${live("ailog", list.length ? `${sum ? `<div class="card">${sum}</div>` : ""}${list.length === SHOWN ? `<p class="muted">Only the latest ${SHOWN} steps are shown.</p>` : ""}<p class="muted">Tap a step to open it, then tap a line to see what was asked and answered. Times are Dhaka time.</p><div class="card fold">${days(list, ref)}</div>` : `<p class="muted">${nothing(ref)}</p>`)}`,
+  return page("The whole log", "/library", `<p class="lead">${esc(work.title)}</p>${live("ailog", list.length ? `${sum ? `<div class="card">${sum}</div>` : ""}${list.length === SHOWN ? `<p class="muted">Only the latest ${SHOWN} steps are shown.</p>` : ""}<p class="muted">Tap a step to open it, then tap a line to see what was asked and answered. Times are Dhaka time.</p><div class="card fold">${days(list, ref)}</div>` : `<p class="muted">${nothing(ref)}</p>`)}`,
     { poll: work.busy ? 8 : undefined, back: [work.href, "Back to it"] });
 }
 
