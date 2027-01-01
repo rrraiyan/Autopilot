@@ -398,7 +398,7 @@ async function topicsPage(env: Env, msg: string): Promise<Response> {
   const settings = await getSettings(env), { options, name } = await subjects(env), days = planWords(settings, name);
   const [topics, shows, ideas] = await env.DB.batch([
     env.DB.prepare("SELECT * FROM topics WHERE status IN ('proposed','approved','failed') ORDER BY priority DESC, score DESC, id"),
-    env.DB.prepare("SELECT slug, name, ideas_wanted FROM shows WHERE kind = 'series' AND status = 'ready' ORDER BY updated_at DESC"),
+    env.DB.prepare("SELECT slug, name, ideas_wanted, season_status FROM shows WHERE kind = 'series' AND status = 'ready' ORDER BY updated_at DESC"),
     env.DB.prepare("SELECT id, show, title, pitch FROM show_ideas WHERE status = 'new' ORDER BY id"),
   ]);
   const rows = topics.results as any[], of = (status: string) => rows.filter((t) => t.status === status);
@@ -407,7 +407,7 @@ async function topicsPage(env: Env, msg: string): Promise<Response> {
   const grid = (list: any[], none: string) => (list.length ? `<div class="grid">${list.map(card).join("")}</div>` : `<p class="muted">${none}</p>`);
   const show = (s: any) => {
     const mine = (ideas.results as any[]).filter((i) => i.show === s.slug), base = `/projects/${esc(s.slug)}/ideas`;
-    return `<details class="card fold" data-k="${esc(s.slug)}" open><summary><b>${esc(s.name)}</b> <small>${mine.length ? count(mine.length, "idea") : "no ideas yet"}</small></summary>${mine.map((i) => `<div class="idea"><h3>${esc(i.title)}</h3><p>${esc(i.pitch)}</p><div class="row">${button(`${base}/${i.id}/start`, "Make this one", "main")}${button(`${base}/${i.id}/dismiss`, "Not this one", "quiet")}</div></div>`).join("")}
+    return `<details class="card fold" data-k="${esc(s.slug)}" open><summary><b>${esc(s.name)}</b> <small>${mine.length ? count(mine.length, "idea") : "no ideas yet"}</small></summary>${s.season_status ? `<p>This show follows <a href="/projects/${esc(s.slug)}/story">its storyline</a>. An idea here becomes a one-off beside it.</p>` : ""}${mine.map((i) => `<div class="idea"><h3>${esc(i.title)}</h3><p>${esc(i.pitch)}</p><div class="row">${button(`${base}/${i.id}/start`, "Make this one", "main")}${button(`${base}/${i.id}/dismiss`, "Not this one", "quiet")}</div></div>`).join("")}
       ${s.ideas_wanted ? `<p class="muted">New ideas are on their way. They come with the cloud's next run.</p>` : button(base, mine.length ? "Suggest different ideas" : "Suggest ideas")}</details>`;
   };
   return page("Ideas", "/topics", `<p class="lead">What to make next. Pick one and the cloud takes it from there. <a href="#explainers">Go to explainers</a></p>

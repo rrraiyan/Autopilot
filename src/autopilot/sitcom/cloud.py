@@ -126,7 +126,7 @@ def waiting_work(dash) -> tuple[list[dict], list[dict]]:
     if shows is None or episodes is None:
         raise ConnectionError("the dashboard did not answer")
     return ([s for s in shows.get("shows", []) if (s.get("kind") or "series") == "series" and SLUG.fullmatch(s.get("slug", ""))
-             and (s.get("status") in ("queued", "building", "painting") or s.get("settings_dirty") or (s.get("ideas_wanted") and s.get("status") == "ready"))],
+             and (s.get("status") in ("queued", "building", "painting") or s.get("settings_dirty") or ((s.get("ideas_wanted") or s.get("season_wanted")) and s.get("status") == "ready"))],
             [e for e in episodes.get("episodes", []) if RUN_ID.fullmatch(e.get("id", ""))
              and (e.get("status") in ("queued", "waiting") or e.get("resume") or e.get("rerun") or cut_off(e))])
 
@@ -211,6 +211,9 @@ class Engine:
             # its own copy, so the new run does not need the old one's folder to continue later
             episode = out / "episode.json"
             shutil.copyfile(source, episode)
+            if (told := source.parent / "room" / "story.txt").exists():
+                (out / "room").mkdir(exist_ok=True)
+                shutil.copyfile(told, out / "room" / "story.txt")
             self.dash.report(e["id"], rerun_taken=True, log_append=f"start over: running in the cloud as {run_id}")
             self._work(run_id, lambda: self._runner(episode, out, self.dash, pc.show_dir(e.get("series")), self.clock).main())
             return
@@ -295,6 +298,8 @@ class Engine:
                 pc.apply_settings(self.dash, s)
             if s.get("status") in ("queued", "building", "painting"):
                 self.failed += pc.build_show(self.dash, slug, sleep=self.clock.sleep) != 0
+            elif s.get("season_wanted"):
+                self.failed += pc.make_season(self.dash, slug) != 0
             elif s.get("ideas_wanted"):
                 self.failed += pc.make_ideas(self.dash, slug) != 0
         except Paused:
@@ -363,7 +368,7 @@ class Engine:
         for kind, items, do in (("show", shows, self.show), ("episode", episodes, None)):
             for x in items:
                 name = x.get("slug") or x.get("id")
-                key = (kind, name, x.get("status"), bool(x.get("rerun")), bool(x.get("resume")))
+                key = (kind, name, x.get("status"), bool(x.get("rerun")), bool(x.get("resume")), bool(x.get("season_wanted")))
                 if key in self.seen or name in self.parked:
                     continue
                 self.seen.add(key)

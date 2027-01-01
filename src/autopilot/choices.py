@@ -29,7 +29,7 @@ TEXT = _options("text")
 STORY = {"kind": "text", "options": TEXT, "order": (OPUS, SONNET, G38, G36, GLM)}  # order: today's AI first, then who takes over
 JOBS = {
     "show.write": STORY, "show.judge": STORY, "show.check": STORY, "show.direct": STORY, "show.shorts": STORY,
-    "show.ideas": STORY, "show.create": STORY,
+    "show.ideas": STORY, "show.create": STORY, "show.season": STORY,
     # a show's cast speaks in Gemini's named voices, so only Gemini's voice models can speak for them (for now)
     "show.voice": {"kind": "voice", "options": _options("voice", ("gemini",)), "order": (TTS, TTS_LITE), "providers": ("gemini",)},
     "show.listen": {"kind": "listen", "options": _options("listen"), "order": (G36, HELIUM, HYDROGEN, LITE), "providers": ("gemini",)},
@@ -45,7 +45,7 @@ JOBS = {
     "explainer.edit": {"kind": "edit", "options": _options("edit"), "order": ()},
 }
 NAMES = {"show.write": "Write the script", "show.judge": "Judge the script", "show.check": "Check the story", "show.direct": "Direct the lines",
-         "show.shorts": "Pick the Shorts", "show.ideas": "Suggest episode ideas", "show.create": "Create the show",
+         "show.shorts": "Pick the Shorts", "show.ideas": "Suggest episode ideas", "show.create": "Create the show", "show.season": "Plan the storyline",
          "show.voice": "Speak the lines", "show.listen": "Listen to the recordings"}
 
 

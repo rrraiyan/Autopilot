@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx
 
 from autopilot.engine.comments import SignInExpired, access_token, auth
+from autopilot.shows import languages
 from autopilot.sitcom.dashboard import Dashboard, _setting
 
 HOME = Path(".youtube")
@@ -82,7 +83,7 @@ def tagged(post: dict) -> tuple[str, list[str]]:
 
 def details(post: dict) -> dict:
     description, tags = tagged(post)
-    language = "bn" if post.get("language") == "bangla" else "en"
+    language = languages.get(post.get("language") or "")["code"]
     return {
         "snippet": {"title": re.sub(r"[<>]", "", post["title"]).strip()[:100], "description": description, "tags": tags,
                     "categoryId": CATEGORY.get(post.get("genre", ""), "24"), "defaultLanguage": language, "defaultAudioLanguage": language},

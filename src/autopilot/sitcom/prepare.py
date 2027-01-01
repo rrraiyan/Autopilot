@@ -32,7 +32,7 @@ def stamp_of(ep: dict, bible: str, show=None) -> str:
     return fingerprint(json.dumps(ep, ensure_ascii=False, sort_keys=True), bible, logic.prompt_text(show), director.prompt_text(show))
 
 
-def prepare(llm, ep: dict, bible: str, cast: dict, out: Path, rounds: int = 3, log=print, show=None, director_llm=None) -> dict:
+def prepare(llm, ep: dict, bible: str, cast: dict, out: Path, rounds: int = 3, log=print, show=None, director_llm=None, story: str = "") -> dict:
     out.mkdir(parents=True, exist_ok=True)
     ready = out / "ready.json"
     stamp = stamp_of(ep, bible, show)
@@ -42,6 +42,9 @@ def prepare(llm, ep: dict, bible: str, cast: dict, out: Path, rounds: int = 3, l
         if old.get("prepared_from") == stamp:
             log("prepare: script unchanged since the last check; using ready.json")
             return old
+    if story:  # the season it belongs to; not part of the stamp, which the rest of the run works out without it
+        from autopilot.shows.season import ON_PURPOSE
+        bible += ON_PURPOSE.format(story=story)
     log("prepare: logic check")
     if ep.get("owner"):  # the owner's words are voiced as they are: holes are told, never fixed
         fixed, passes = owner.plain(ep), [logic.report_only(llm, ep, bible, show)]
@@ -78,11 +81,13 @@ def main(argv=None) -> int:
     ap.add_argument("--model", help="a Claude model for the logic editor and the director (default: as chosen on the dashboard, else Claude Opus)")
     ap.add_argument("--rounds", type=int, default=3)
     a = ap.parse_args(argv)
+    told = a.out / "room" / "story.txt"
     try:
         llm = ClaudeCLI(a.model) if a.model else choices.chain("show.check")
         prepare(llm, json.loads(a.episode.read_text(encoding="utf-8")), a.bible.read_text(encoding="utf-8"),
                 json.loads(a.cast.read_text(encoding="utf-8")), a.out, a.rounds, log=lambda m: print(m, flush=True),
-                show=load_show(a.bible), director_llm=llm if a.model else choices.chain("show.direct"))
+                show=load_show(a.bible), director_llm=llm if a.model else choices.chain("show.direct"),
+                story=told.read_text(encoding="utf-8") if told.exists() else "")
     except LogicHoles as e:
         print(f"prepare: STOPPED, {e}", flush=True)
         return 2

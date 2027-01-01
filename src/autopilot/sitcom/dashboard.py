@@ -8,6 +8,7 @@ Without them every call does nothing, so runs work the same with or without a da
     python -m autopilot.sitcom.dashboard watch       # on the PC: start new stories and reruns asked for there
     python -m autopilot.sitcom.dashboard story <id>  # one new story: writers' room, then the usual run
     python -m autopilot.sitcom.dashboard show <slug> # one new show: Claude writes it, the painter draws the cast
+    python -m autopilot.sitcom.dashboard season <slug> # a show's storyline, from the chat there
     python -m autopilot.sitcom.dashboard ideas <slug># next-episode ideas for a show, from its story and comments
 """
 import json
@@ -134,6 +135,21 @@ def send_script(dash: "Dashboard", run_id: str, out: Path, ep: dict, show: Path,
     return dash.report(run_id, script=v, **report) is not None
 
 
+def story_so_far(dash: "Dashboard", run_id: str, step: int, show: Path, saved: Path) -> Path | None:
+    """The season and everything that has happened, saved beside the script for its writers. None when there is none yet.
+    Raises when an episode of a storyline can't get it: written blind, it would break the story."""
+    from autopilot.shows import season
+    from autopilot.shows.show import load
+    context = dash._call(f"/api/shows/{show.name}/context") or {}
+    if step and not season.step_of(context.get("season"), step):
+        raise LookupError("the storyline could not be read")
+    text = season.for_writer(context, step, load(show), run_id)
+    if not text:
+        return None
+    saved.write_text(text, encoding="utf-8")
+    return saved
+
+
 def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resume: bool = False) -> int:
     """A story started from the dashboard's New page: the writers' room writes it from the idea, then the run goes on.
     resume (the dashboard's Continue): keep a script already written, and take Continue on a script that waited for
@@ -164,10 +180,15 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
         dash.report(run_id, stage="script", status="running", detail="The writers' room is writing and judging the script.",
                     log_append="writers' room: started")
         script.unlink(missing_ok=True)
+        try:
+            so_far = story_so_far(dash, run_id, int(info.get("step") or 0), show, room / "story.txt")
+        except LookupError as e:
+            dash.report(run_id, status="failed", detail="The storyline could not be read, and an episode written without it would break the story. Tap Continue.", log_append=f"writers' room: {e}")
+            return 1
         facts = look_up(dash, run_id, brief, show, room / "facts.json") if info.get("research") else None
         with (out / "room.log").open("a", encoding="utf-8") as log:
             code = run([sys.executable, "-m", "autopilot.writers_room", "write", "--bible", str(show / "bible.md"), "--brief", brief,
-                        "--out", str(room), "--name", "script", *(["--facts", str(facts)] if facts else []),
+                        "--out", str(room), "--name", "script", *(["--facts", str(facts)] if facts else []), *(["--story", str(so_far)] if so_far else []),
                         *(["--length", length] if length else [])], stdout=log, stderr=subprocess.STDOUT).returncode
     if code != 0 or not script.exists():
         tail = (out / "room.log").read_text(encoding="utf-8")[-600:]
@@ -259,12 +280,14 @@ def build_show(dash: "Dashboard", slug: str, llm=None, painter=None, sleep=time.
                 from autopilot import choices
                 llm = choices.chain("show.create")
             create.create(llm, slug, info["name"], info["genre"], info.get("language", "bangla"), info["premise"],
-                          info.get("characters", ""), info.get("look", ""))
+                          info.get("characters", ""), info.get("look", ""), level=info.get("level", ""))
         except Exception as e:  # report and stop; nothing half-written is kept
             import shutil
             shutil.rmtree(d, ignore_errors=True)
             dash._call(f"/api/shows/{slug}", {"status": "failed", "detail": f"Writing the show failed: {str(e)[:300]}"})
             return 1
+    if info.get("season_wanted"):  # before the painting, which can wait a day for its free allowance; a failure is told on the show's page
+        make_season(dash, slug, llm)
     show = load(d)
     from autopilot.sitcom.run import places_in_bible
     places = places_in_bible(show.bible.read_text(encoding="utf-8"))
@@ -304,6 +327,28 @@ def make_ideas(dash: "Dashboard", slug: str, llm=None) -> int:
         llm = choices.chain("show.ideas")
     dash._call(f"/api/shows/{slug}/ideas", {"ideas": ideas.suggest(llm, load(d), context)})
     return 0
+
+
+def make_season(dash: "Dashboard", slug: str, llm=None, critic=None) -> int:
+    """Plans a show's season from the chat on the dashboard, or changes the plan as its owner asked, and sends it back to be read."""
+    from autopilot import trace
+    from autopilot.shows import season
+    from autopilot.shows.show import load
+    trace.start(f"s:{slug}")
+    d = Path("series") / slug
+    context = dash._call(f"/api/shows/{slug}/context")
+    if context is None or not (d / "bible.md").exists():
+        return 1
+    if llm is None:
+        from autopilot import choices
+        llm, critic = choices.chain("show.season"), choices.chain("show.judge")
+    asked = context.get("season_asked", "")
+    try:
+        plan = season.plan_season(llm, critic or llm, load(d), context)
+    except Exception as e:
+        dash._call(f"/api/shows/{slug}/season", {"failed": str(e)[:300], "asked": asked})
+        return 1
+    return 0 if dash._call(f"/api/shows/{slug}/season", {"season": plan, "asked": asked}) else 1
 
 
 STALE = 3 * 60  # a run silent this long, whose lock nobody holds, is marked stopped
@@ -347,6 +392,7 @@ def check_runs(dash: "Dashboard", episodes: list[dict], start) -> None:
 
 def apply_settings(dash: "Dashboard", s: dict) -> bool:
     """A project's name, look or language changed on the dashboard: write it into the show folder's show.json."""
+    from autopilot.shows import languages
     from autopilot.shows.show import load
     slug = s.get("slug", "")
     d = Path("series") / slug
@@ -355,7 +401,7 @@ def apply_settings(dash: "Dashboard", s: dict) -> bool:
     show = load(d)
     show.name = s.get("name") or show.name
     show.look = s.get("look") or show.look
-    if s.get("language") in ("bangla", "english"):
+    if s.get("language") in languages.ALL:
         show.language = s["language"]
     show.save()
     dash._call(f"/api/shows/{slug}", {"settings_taken": True})
@@ -384,6 +430,11 @@ def watch(dash: Dashboard, every: int = 60, sleep=time.sleep, start=subprocess.P
                     and time.time() - asked.get(slug, 0) > IDEAS_WAIT:
                 asked[slug] = time.time()
                 start([sys.executable, "-m", "autopilot.sitcom.dashboard", "ideas", slug],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if s.get("season_wanted") and s.get("status") == "ready" and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", slug) \
+                    and time.time() - asked.get(f"season {slug}", 0) > IDEAS_WAIT:
+                asked[f"season {slug}"] = time.time()
+                start([sys.executable, "-m", "autopilot.sitcom.dashboard", "season", slug],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if s.get("status") == "queued" and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", s.get("slug", "")):
                 dash._call(f"/api/shows/{s['slug']}", {"status": "building", "detail": "Picked up by the PC."})
@@ -440,6 +491,8 @@ if __name__ == "__main__":
         watch(d)
     elif len(sys.argv) == 3 and sys.argv[1] == "ideas" and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", sys.argv[2]):
         sys.exit(make_ideas(d, sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "season" and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", sys.argv[2]):
+        sys.exit(make_season(d, sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == "show" and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,60}", sys.argv[2]):
         sys.exit(build_show(d, sys.argv[2]))
     elif len(sys.argv) == 4 and sys.argv[1] == "story" and sys.argv[3] == "--resume" and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", sys.argv[2]):

@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from autopilot import trace
+from autopilot.shows import languages
+from autopilot.shows.season import CONTINUITY, ON_PURPOSE
 
 EXPRESSIONS = ["neutral", "happy", "smug", "angry", "shocked", "worried", "sad", "bored", "embarrassed"]
 POSES = ["down", "up", "stop", "hip", "shrug"]  # arms: by the sides, finger raised, palms out, hand on hip, shrug
@@ -29,7 +31,7 @@ MIN_WORDS, MAX_WORDS = 240, 420  # 2 to 3 minutes at about 2.2 Bangla words a se
 COMEDY_LIMITS = {"words": (105, 175), "lines": (16, 24), "people": 4, "scenes": 2, "pauses": 1}
 MAX_PAUSE, PHONE_WORDS = 2.5, 12
 PASS_SCORE = 8
-JUDGE_WORDS = {"viewer": "a first-time viewer", "hook_plot": "opening and plot", "bangla_ear": "how the Bangla sounds"}  # for the log
+JUDGE_WORDS = {"viewer": "a first-time viewer", "hook_plot": "opening and plot", "bangla_ear": "how the Bangla sounds", "continuity": "whether it fits the story so far"}  # for the log
 BENGALI = re.compile("[ঀ-৿]")
 WRITER_MODEL = "gemini-3-flash-preview"
 JUDGE_MODEL = "gemini-3-flash-preview"
@@ -201,11 +203,11 @@ def profile_for(show) -> dict:
         return {"writer": WRITER, "judges": JUDGES, "expressions": EXPRESSIONS, "schema": SCHEMA, "bangla": True, "fill": {},
                 "stage": True, **COMEDY_LIMITS}
     g = show.profile
-    kind = f"{show.language.capitalize()} {g['label'].lower()} series"
+    kind = f"{show.tongue} {g['label'].lower()} series"
     schema = SCHEMA.replace("Bangla or Banglish episode title", "episode title in the show's language") \
         .replace("the spoken line in Dhaka colloquial Bangla script, English words in Latin letters", f"the spoken line in {show.speech}")
-    ear = JUDGES["bangla_ear"] if show.language == "bangla" else """You judge the DIALOGUE. Be demanding: most first drafts deserve 5 to 7.
-Check: does every line sound like a real person talking, not written prose? Does each character have a distinct voice as
+    ear = JUDGES["bangla_ear"] if show.language == "bangla" else f"""You are a native speaker of {show.tongue} judging the DIALOGUE. Be demanding: most first drafts deserve 5 to 7.
+Check: does every line sound like a real person talking, not written prose or a translation from another language? Does each character have a distinct voice as
 the bible describes? Quote the stiff or expository lines and give the natural version."""
     hook = f"""You judge HOOK AND PLOT for a {kind} episode. Be demanding: most first drafts deserve 5 to 7.
 Check: does the first line hook within 5 seconds? Is there a clear setup, escalation and payoff? Is something planted
@@ -218,7 +220,7 @@ and every scene pushes them closer or further, paid off at the end)?"""
     judges = {"hook_plot": hook, g["judge_name"]: g["judge"], "dialogue": ear, "logic": logic, "safety": safety}
     craft = "\n".join(f"- {c}" for c in g["craft"])
     return {"writer": GENERIC_WRITER, "judges": judges, "expressions": list(show.faces), "schema": schema,
-            "bangla": show.language == "bangla", "stage": True,
+            "bangla": show.language == "bangla", "language": show.language, "stage": True,
             "fill": {"kind": kind, "lead": show.lead or "the lead", "craft": craft, "engine": g["engine"]}}
 
 
@@ -481,6 +483,10 @@ def validate(ep: dict, names: list[str], profile: dict | None = None) -> list[st
     bangla = sum(bool(BENGALI.search(str(ln.get("text", "")))) for ln in all_lines)
     if (profile or {}).get("bangla", True) and bangla < 0.7 * len(all_lines):  # an all-English line is fine (Mahmud sir); an English episode is not
         p.append(f"only {bangla} of {len(all_lines)} lines are in Bangla script; at least 70% must be")
+    tongue = (profile or {}).get("language", "bangla")
+    own = sum(languages.in_script(str(ln.get("text", "")), tongue) for ln in all_lines)
+    if tongue != "bangla" and own < 0.7 * len(all_lines):
+        p.append(f"only {own} of {len(all_lines)} lines are in {languages.get(tongue)['name']}'s own script; at least 70% must be")
     n, size = words(ep), (profile or {}).get("words", (MIN_WORDS, MAX_WORDS))
     if size and not size[0] <= n <= size[1]:
         p.append(f"{n} spoken words; it must be {size[0]} to {size[1]}")
@@ -569,10 +575,15 @@ def judge(llm, bible: str, ep: dict, profile: dict | None = None) -> dict[str, d
             brief += EXAMPLE.format(example=example) + "\n\nThat episode scores 8. Mark down one that copies it.\n"
         if name == "hook_plot" and "viewer" in verdicts:
             brief += RETOLD.format(retell=verdicts["viewer"]["retell"])
+        if (profile or {}).get("story") and name in ("hook_plot", "logic"):
+            brief += ON_PURPOSE.format(story=profile["story"]) + "\n"
         extra = ', "needs_owner_signoff": <true or false>, "reasons": ["<...>"]' if name == "safety" else ""
         prompt = brief + JUDGE_TAIL.format(bible=bible, script=numbered(ep), extra=extra)
         with trace.doing(task):
             verdicts[name] = ask_json(llm, prompt, _judge_check)
+    if (profile or {}).get("story"):  # the only judge who has seen the other episodes
+        with trace.doing(f"Judge the script: {JUDGE_WORDS['continuity']}"):
+            verdicts["continuity"] = ask_json(llm, CONTINUITY.format(story=profile["story"]) + JUDGE_TAIL.format(bible=bible, script=numbered(ep), extra=""), _judge_check)
     return verdicts
 
 
@@ -611,7 +622,7 @@ def run_room(writer, judges, bible: str, brief: str, rounds: int = 3, profile: d
     check = lambda ep: validate(ep, names, prof)  # noqa: E731
     least, most = prof.get("words", (MIN_WORDS, MAX_WORDS))
     fill = dict(bible=bible, min_w=least, max_w=most)
-    limits = STAGE_RULES + only_these(prof.get("able", {})) + (EXAMPLE.format(example=prof["example"]) if prof.get("example") else "")
+    limits = STAGE_RULES + only_these(prof.get("able", {})) + (EXAMPLE.format(example=prof["example"]) if prof.get("example") else "") + prof.get("story", "")
     ep = ask_json(writer, prof["writer"].format(brief=brief, schema=prof["schema"], expressions=prof["expressions"], poses=POSES,
                                                 camera=CAMERA, **fill, **prof["fill"]) + limits, check)
     history = []
@@ -689,6 +700,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bible", type=Path, required=True, help="the show's bible.md; its folder is the show")
     ap.add_argument("--brief", default="")
     ap.add_argument("--facts", type=Path, help="what was looked up about the idea, as JSON")
+    ap.add_argument("--story", type=Path, help="the season and the story so far, as its writers are told it (shows/season.py)")
     ap.add_argument("--script", type=Path)
     ap.add_argument("--length", default="", help="seconds, like 120-180 (default: the show's usual length)")
     ap.add_argument("--out", type=Path, required=True)
@@ -712,7 +724,8 @@ def main(argv: list[str] | None = None) -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     from autopilot.shows.show import load as load_show
     show = load_show(a.bible)
-    profile = {**sized(profile_for(show), a.length), "able": can_show(a.bible.parent, show.art), "example": examples(a.bible.parent)}
+    profile = {**sized(profile_for(show), a.length), "able": can_show(a.bible.parent, show.art), "example": examples(a.bible.parent),
+               "story": a.story.read_text(encoding="utf-8") if a.story else ""}
     facts = json.loads(a.facts.read_text(encoding="utf-8")) if a.facts else []
     saved = saved_script(a.bible.parent, a.brief) if a.mode == "write" else None
     if saved and (problems := not_shown(saved, profile["able"])):

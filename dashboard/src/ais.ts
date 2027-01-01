@@ -43,6 +43,7 @@ function priceOf(ai: string): string {
 interface Job { id: string; name: string; does: string; usual: string; kind?: string; only?: string[] }
 const story = (id: string, name: string, does: string): Job => ({ id, name, does, usual: "claude:opus", kind: "text" });
 export const SHOW_JOBS: Job[] = [
+  story("show.season", "Plan the storyline", "Turns your chat into a whole season, and keeps the memory of what happened."),
   story("show.write", "Write the script", "Turns your idea into the episode, and rewrites it when the judges want changes."),
   story("show.judge", "Judge the script", "Scores it for humour, plot, language and safety."),
   story("show.check", "Check the story", "Finds holes in the story and fixes them."),
