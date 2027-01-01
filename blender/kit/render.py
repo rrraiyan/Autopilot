@@ -3,7 +3,7 @@
     python blender/kit/render.py jobs.json          (Python with the `bpy` package)
     blender -b --factory-startup --python blender/kit/render.py -- jobs.json
 
-jobs.json: {"jobs": [{"kind": "figure" | "thing" | "place" | "moment", "out": "...png or .mp4 folder", ...}]}
+jobs.json: {"jobs": [{"kind": "figure" | "pair" | "thing" | "place" | "moment", "out": "...png or .mp4 folder", ...}]}
 A picture that exists is skipped, so a stopped run carries on. Writes <jobs>.times.json: seconds per job.
 """
 import json
@@ -91,11 +91,11 @@ def shoot(path: Path):
     part.replace(path)
 
 
-def hang(root_name="all"):
-    """Everything made so far under one empty, to turn and size it as one."""
+def hang(root_name="all", but=()):
+    """Everything made so far under one empty, to turn and size it as one. but: what stays out of it."""
     root = bpy.data.objects.new(root_name, None)
     for o in list(bpy.context.scene.collection.objects):
-        if o.parent is None and o.type not in ("LIGHT", "CAMERA"):
+        if o.parent is None and o not in but and o.type not in ("LIGHT", "CAMERA"):
             o.parent = root
     bpy.context.scene.collection.objects.link(root)
     return root
@@ -111,7 +111,7 @@ def face_box(size):
 def draw_figure(j):
     w, h = j.get("size", FIG)
     geo.reset()
-    size = figure.build(j["recipe"], j.get("face", "neutral"), j.get("left", "down"), j.get("right", "down"), j.get("talk", 0), j.get("blink", False))
+    size = figure.build(j["recipe"], j.get("face", "neutral"), j.get("left", "down"), j.get("right", "down"), j.get("talk", 0), j.get("blink", False), j.get("walk"))
     root = hang()
     root.rotation_euler[2] = math.radians(j.get("turn", TURN))
     root.scale = (size,) * 3
@@ -125,6 +125,25 @@ def draw_figure(j):
         r = sc.render
         r.use_border = r.use_crop_to_border = True
         r.border_min_x, r.border_max_x, r.border_min_y, r.border_max_y = x0, x1, 1 - y1, 1 - y0
+    shoot(Path(j["out"]))
+
+
+def draw_pair(j):
+    """Two people in each other's arms, in one picture as large as one person's: the first on the left, both eyes closed."""
+    geo.reset()
+    thick = [{"slim": .88, "average": 1.0, "stocky": 1.2}.get(r.get("build") or "average", 1) for r in j["people"]]
+    apart = .1 * sum(thick) + .07
+    roots = []
+    for side, r, face, arm in zip((-1, 1), j["people"], j["faces"], ("hug", "hug_low")):
+        size = figure.build(r, face, arm, arm, 0, True)
+        root = hang(f"who{side}", roots)
+        root.rotation_euler[2] = math.radians(-side * 66)
+        root.scale = (size,) * 3
+        root.location = (side * apart / 2, side * .1, 0)  # a little beside each other, so that the heads pass
+        roots.append(root)
+    settings(*j.get("size", FIG), j.get("samples", 24))
+    camera((0, -8, 1.2), (0, 0, .95), width=2.0)
+    soft_light()
     shoot(Path(j["out"]))
 
 
@@ -183,7 +202,7 @@ def draw_moment(j):
     (out / f"DONE{j['half']}").write_text("", encoding="utf-8")
 
 
-KINDS = {"moment": draw_moment, "figure": draw_figure, "place": draw_place, "thing": draw_thing}
+KINDS = {"moment": draw_moment, "figure": draw_figure, "pair": draw_pair, "place": draw_place, "thing": draw_thing}
 
 
 def main(argv):

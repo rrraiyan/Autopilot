@@ -147,7 +147,9 @@ def flower(c, x, y, r, petal, centre):
 
 
 def arm(c, shoulder, pose, side, sleeve, skin, short=False, k=1.0):
-    """pose: down | up (hand raised, finger pointing) | stop (palm out at chest) | hip | shrug."""
+    """pose: down | up (hand raised, finger pointing) | stop (palm out at chest) | hip | shrug; "none" when limbs.py draws the arm."""
+    if pose == "none":
+        return
     sx, sy = shoulder
     s = side
     elbow, hand = {
@@ -325,9 +327,10 @@ def samira(expr="neutral", talk=0.0, left="down", right="down", blink=False):
     for side, pose in ((-1, left), (1, right)):
         if pose != "down":
             arm(c, (cx + side * 92, 430), pose, side, kurti, skin, short=True, k=0.82)
-    hx, hy = arm_hand((cx + 92, 430), right, 1, 0.82)  # phone in her right hand, always
-    c.poly([(hx - 18, hy - 50), (hx + 18, hy - 50), (hx + 18, hy + 10), (hx - 18, hy + 10)], (40, 40, 60), 3)
-    c.poly([(hx - 12, hy - 44), (hx + 12, hy - 44), (hx + 12, hy + 2), (hx - 12, hy + 2)], (120, 200, 250), 0)
+    if right != "none":  # phone in her right hand, unless it holds something else
+        hx, hy = arm_hand((cx + 92, 430), right, 1, 0.82)
+        c.poly([(hx - 18, hy - 50), (hx + 18, hy - 50), (hx + 18, hy + 10), (hx - 18, hy + 10)], (40, 40, 60), 3)
+        c.poly([(hx - 12, hy - 44), (hx + 12, hy - 44), (hx + 12, hy + 2), (hx - 12, hy + 2)], (120, 200, 250), 0)
     c.poly([(278, cy + 90), (322, cy + 90), (326, cy + 175), (274, cy + 175)], skin)
     c.poly(oval(cx, cy, 82, 100, chin=0.16), skin)
     c.poly([(cx - 86, cy + 10), (cx - 84, cy - 60), (cx - 40, cy - 102), (cx + 40, cy - 104), (cx + 84, cy - 60),
@@ -408,4 +411,12 @@ def mahmud(expr="neutral", talk=0.0, left="down", right="down", blink=False):
     return c.done()
 
 
+# For limbs.py: where the arms start (sideways from the middle, height), their colours, and how low the legs are still covered.
+LIMBS = {
+    "tahsin": dict(out=105, y=340, sleeve=(150, 200, 245), skin=(214, 150, 108), hem=792),
+    "ammu": dict(out=100, y=430, sleeve=(20, 130, 110), skin=(205, 140, 100), short=True, k=.85),
+    "samira": dict(out=92, y=430, sleeve=(240, 180, 40), skin=(210, 148, 106), short=True, k=.82, hem=1000),
+    "abbu": dict(out=110, y=360, sleeve=(240, 228, 200), skin=(196, 135, 95), hem=1060),
+    "mahmud": dict(out=125, y=360, sleeve=(30, 45, 90), skin=(190, 128, 90)),
+}
 CAST = {"tahsin": tahsin, "ammu": ammu, "samira": samira, "abbu": abbu, "mahmud": mahmud}

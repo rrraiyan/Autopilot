@@ -23,6 +23,8 @@ BPY = "5.3.1"  # the Blender that the drawings were made and checked with, as a 
 TOP, FOOT = 1.95, .05  # metres shown above and below the floor in a person's picture
 METRE = 1920 / 2.27  # room pixels for a metre where people stand (see blender/kit/place.py)
 LOOKS = {"toon": {"toon": True, "samples": 10}, "model": {"toon": False, "samples": 14}}  # what cast.json calls "drawn"
+PROFILE = 62  # degrees people turn to walk, or towards someone they hand a thing to
+WALK = 6  # pictures of a walk, two steps long
 FACE = (.17, .8, 1.2, 1.02, 1.12)  # as in render.face_box
 
 
@@ -88,26 +90,27 @@ class ModelFigure:
         self.folder = Path(show_dir) / "characters" / key / f"{drawn}-{stamp(self.recipe, version(), *([turn] if turn else []))}"
         self._seen: dict[tuple, Image.Image] = {}
 
-    def _job(self, face, left, right, talk=0, blink=False) -> dict:
+    def _job(self, face, left, right, talk=0, blink=False, step=None) -> dict:
         part = bool(talk or blink)
         if part:  # the head does not move with the arms, so one mouth serves every pose
-            left = right = "down"
-        name = f"{face}-{talk}{'b' if blink else ''}" if part else f"{face}-{left}-{right}"
+            left, right, step = "down", "down", None
+        name = f"{face}-{talk}{'b' if blink else ''}" if part else f"{face}-{left}-{right}{'' if step is None else f'-walk{step}'}".replace(":", "_")
         return {"kind": "figure", "recipe": self.recipe, "face": face, "left": left, "right": right, "talk": round(talk / 3, 2), "blink": blink,
-                "part": "face" if part else "all", "out": str(self.folder / f"{name}.png"), **LOOKS[self.drawn], **({"turn": self.turn} if self.turn else {})}
+                "part": "face" if part else "all", "out": str(self.folder / f"{name}.png"), **LOOKS[self.drawn], **({"turn": self.turn} if self.turn else {}),
+                **({} if step is None else {"walk": round(step / WALK, 3)})}
 
     def jobs(self, states) -> list[dict]:
-        """states: (face, left, right, talk 0 to 3, blink)."""
+        """states: (face, left, right, talk 0 to 3, blink), and for a walk which picture of it."""
         out = {}
-        for face, left, right, talk, blink in states:
+        for face, left, right, talk, blink, *step in states:
             talk = 0 if blink else talk  # a blink is four frames: no second set of mouths for it
-            for j in (self._job(face, left, right), *([self._job(face, left, right, talk, blink)] if talk or blink else [])):
+            for j in (self._job(face, left, right, step=step[0] if step else None), *([self._job(face, left, right, talk, blink)] if talk or blink else [])):
                 out[j["out"]] = j
         return list(out.values())
 
-    def __call__(self, expr="neutral", talk=0.0, left="down", right="down", blink=False) -> Image.Image:
+    def __call__(self, expr="neutral", talk=0.0, left="down", right="down", blink=False, step=None) -> Image.Image:
         t = 0 if blink else round(talk * 3)
-        state = (expr, left, right, t, blink)
+        state = (expr, left, right, t, blink, step)
         if state not in self._seen:
             jobs = self.jobs([state])
             draw(jobs, self.log)  # only for a pose nobody asked for ahead of time
@@ -116,8 +119,7 @@ class ModelFigure:
                 patch = Image.open(jobs[1]["out"]).convert("RGBA")
                 x, y = self.corner(im, patch)
                 im.paste(patch, (x, y), soft_edge(patch.size))
-            feet = round(im.height * (1 - FOOT / (TOP + FOOT)))
-            self._seen[state] = im.crop((0, 0, im.width, feet))
+            self._seen[state] = on_feet(im)
         return self._seen[state]
 
     def corner(self, im: Image.Image, patch: Image.Image) -> tuple[int, int]:
@@ -125,6 +127,17 @@ class ModelFigure:
         # Blender rounds the square's edges to whole pixels; its bottom left corner is the one it keeps
         bottom = face_box(size_of(self.recipe), im.width / im.height)[3]
         return int(x * im.width + 1e-6), im.height - int((1 - bottom) * im.height + 1e-6) - patch.height
+
+
+def on_feet(im: Image.Image) -> Image.Image:
+    """The picture down to the floor, without the strip below it."""
+    return im.crop((0, 0, im.width, round(im.height * (1 - FOOT / (TOP + FOOT)))))
+
+
+def pair_job(show_dir: Path, recipes_: list[dict], faces: list[str], drawn: str) -> dict:
+    """Two people hugging, the first on the left."""
+    people = [recipes.figure(r) for r in recipes_]
+    return {"kind": "pair", "people": people, "faces": faces, "out": str(Path(show_dir) / "characters" / "_pairs" / f"hug-{stamp(people, faces, drawn, version())}.png"), **LOOKS[drawn]}
 
 
 @lru_cache(maxsize=32)

@@ -200,6 +200,25 @@ def passer_by(seed: int, like: dict | None = None) -> dict:
     return r | (like or {})
 
 
+# ---- what fits in a hand: parts as in items.txt, in metres around the grip, a little larger than life so that it reads ----
+HAND = {
+    "cup": "cyl 0,-.02,.03 .1,.1,.12 white/shiny; ring .062,-.02,.03 .075,.075,.014 white/shiny 90,0,0; cyl 0,-.02,.084 .086,.086,.01 brown",
+    "glass": "cyl 0,-.02,.05 .085,.085,.17 sky/glass; cyl 0,-.02,.03 .08,.08,.11 orange",
+    "plate": "cyl 0,-.08,.03 .27,.27,.02 white/shiny; dome 0,-.08,.075 .2,.2,.07 cream; ball .03,-.12,.1 .07,.07,.05 coral; ball -.04,-.07,.1 .06,.06,.05 green",
+    "phone": "box 0,-.045,.06 .09,.018,.18 black/shiny 12,0,0; box 0,-.056,.06 .078,.006,.155 sky/glow 12,0,0",
+    "letter": "box 0,-.05,.08 .2,.006,.27 white 14,0,0; box 0,-.06,.12 .14,.004,.012 grey 14,0,0; box 0,-.055,.08 .14,.004,.012 grey 14,0,0; box 0,-.05,.04 .14,.004,.012 grey 14,0,0",
+    "money": "box 0,-.045,.05 .22,.008,.1 green 10,0,0; box .015,-.053,.066 .22,.006,.1 mint 10,0,0; ball .015,-.06,.066 .05,.006,.05 cream",
+    "book": "box 0,-.05,.07 .19,.05,.26 maroon; box .008,-.05,.07 .185,.038,.245 cream; box -.02,-.077,.1 .11,.006,.05 gold",
+    "file": "box 0,-.05,.08 .24,.025,.31 tan; box 0,-.066,.1 .15,.006,.09 white",
+    "keys": "ring 0,-.04,-.03 .07,.07,.01 silver/metal 90,0,0; box -.014,-.045,-.1 .018,.008,.09 gold/metal 0,12,0; box .018,-.045,-.1 .018,.008,.09 silver/metal 0,-10,0",
+    "gift": "box 0,-.08,.1 .22,.18,.18 coral; box 0,-.08,.1 .225,.04,.185 yellow; box 0,-.08,.1 .04,.185,.185 yellow; ball -.04,-.08,.215 .08,.04,.05 yellow; ball .04,-.08,.215 .08,.04,.05 yellow",
+    "lunchbox": "cyl 0,-.07,.01 .17,.17,.085 silver/metal; cyl 0,-.07,.1 .17,.17,.085 silver/metal; cyl 0,-.07,.19 .16,.16,.07 silver/metal; box 0,-.07,.245 .12,.02,.03 charcoal",
+    "bag": "box 0,0,-.24 .3,.13,.28 teal/cloth; ring 0,0,-.05 .17,.17,.02 dark_brown 90,0,0; box 0,-.067,-.24 .2,.006,.05 cream",
+    "flowers": "cone 0,-.04,.06 .13,.13,.2 mint/cloth 180,0,0; ball 0,-.05,.19 .075,.075,.07 red; ball -.05,-.05,.17 .07,.07,.065 pink; ball .05,-.05,.17 .07,.07,.065 yellow; ball 0,-.08,.15 .06,.06,.05 white",
+}
+HANGS = ("bag", "keys")  # carried with the arm down
+
+
 # ---- faces: every expression any genre uses, as numbers both drawers understand ----
 # brow: inner ends up (+) or down (-); lift: whole brow; open: eyes 0..1.3; smile: -1..1; round: an open round mouth 0..1; gaze: -1..1
 FACES = {

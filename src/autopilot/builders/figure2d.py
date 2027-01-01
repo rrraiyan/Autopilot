@@ -5,7 +5,7 @@ their face, arms and brush finish, so a new neighbour stands next to Tahsin with
 """
 from autopilot.builders import recipes
 from autopilot.sitcom import rig
-from autopilot.sitcom.rig import INK, arm, arm_hand, face, flower, oval
+from autopilot.sitcom.rig import INK, arm, face, flower, oval
 
 LOOKS = {"uneasy": "worried", "scared": "worried", "terrified": "shocked", "afraid": "worried", "suspicious": "smug", "focused": "neutral", "alarmed": "shocked",
          "relieved": "happy", "distant": "bored", "anxious": "worried", "cold": "bored", "hurt": "sad", "hopeful": "happy"}
@@ -238,7 +238,11 @@ def draw(recipe: dict):
     return figure
 
 
-def hand(side: int, pose: str, recipe: dict) -> tuple[float, float]:
-    """Where the hand is in the 600 by 1500 picture, to put something in it."""
-    wide = {"slim": .9, "average": 1.0, "stocky": 1.2}[recipes.figure(recipe)["build"]]
-    return arm_hand((300 + side * 110 * wide, 360), pose, side, .86)
+def limbs(recipe: dict) -> dict:
+    """The same facts about this person that rig.LIMBS has about the five hand-made ones."""
+    r, C = recipes.figure(recipe), recipes.COLOURS
+    fem = r["body"] == "feminine"
+    wide = {"slim": .9, "average": 1.0, "stocky": 1.2}[r["build"]] * (.94 if fem else 1)
+    hem = {"kurta": 1060, "coat": 1080, "dress": 1160, "sari": None}.get(r["top"], 1130 if r["bottom"] == "skirt" else 794)
+    return dict(out=(100 if fem else 110) * wide, y=360, sleeve=C[r["accent"]] if r["top"] == "sari" else C[r["top_color"]], skin=recipes.SKINS[r["skin"]],
+                short=r["top"] in ("tshirt", "sari", "dress"), k=.86, hem=hem)

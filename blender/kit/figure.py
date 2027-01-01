@@ -69,7 +69,25 @@ ARMS = {  # elbow and wrist from the shoulder, for the arm on the +x side; then 
     "up": ((.13, -.08, -.17), (.13, -.17, .09), "point"),
     "stop": ((.1, -.05, -.23), (.05, -.3, -.07), "palm"),
     "shrug": ((.1, -.02, -.22), (.27, -.16, -.1), "open"),
+    "hold": ((.06, -.03, -.24), (.0, -.25, -.13), "fist"),
+    "give": ((.03, -.2, -.12), (-.01, -.44, -.04), "fist"),
+    "take": ((.03, -.19, -.14), (-.01, -.42, -.07), "rest"),
+    "hug": ((.1, -.17, -.07), (-.03, -.33, -.03), "fist"),
+    "hug_low": ((.11, -.14, -.17), (-.01, -.31, -.17), "fist"),
 }
+FORE, BACK = ((.03, -.09, -.24), (.02, -.27, -.39)), ((.05, .13, -.21), (.06, .15, -.45))  # the arm's swing in a walk
+
+
+def arm_of(pose: str, swing=None):
+    """Elbow, wrist, how the hand is held and what is in it. pose: a word of ARMS, with ":cup" for a thing in the hand."""
+    from autopilot.builders.recipes import HANGS
+    word, _, item = pose.partition(":")
+    if item in HANGS and word == "hold":
+        word = "down"
+    e, w, hand = ARMS[word]
+    if word == "down" and swing is not None:
+        e, w = (tuple(b + (f - b) * (swing + 1) / 2 for f, b in zip(*pair)) for pair in zip(FORE, BACK))
+    return e, w, "fist" if item else hand, item
 
 
 class Look:
@@ -85,15 +103,15 @@ class Look:
         self.dark = mat((38, 16, 20), rough=.5)
 
 
-def build(recipe: dict, face="neutral", left="down", right="down", talk=0.0, blink=False, legs=None, only_head=False):
-    """Everything for one pose. talk 0..1 opens the mouth; legs: (left forward, right forward) -1..1 for a step."""
+def build(recipe: dict, face="neutral", left="down", right="down", talk=0.0, blink=False, walk=None, only_head=False):
+    """Everything for one pose. talk 0..1 opens the mouth; walk: 0..1 through two steps of a walk."""
     k = Look(recipe)
     r = k.r
     slim = {"slim": .88, "average": 1.0, "stocky": 1.2}[r["build"]]
     fem, child = r["body"] == "feminine", r["age"] in ("child",)
     wide = slim * (.9 if fem else 1.06 if r["body"] == "masculine" else .97)
     if not only_head:
-        body(k, r, slim, wide, fem, left, right, legs)
+        body(k, r, slim, wide, fem, left, right, walk)
     head(k, r, face, talk, blink, fem, child)
     return {"child": .74, "teen": .93, "old": .97}.get(r["age"], 1.0) * {"short": .94, "average": 1, "tall": 1.06}[r["height"]]
 
@@ -101,18 +119,20 @@ def build(recipe: dict, face="neutral", left="down", right="down", talk=0.0, bli
 # ---------------------------------------------------------------- body
 
 
-def body(k, r, slim, wide, fem, left, right, legs):
+def body(k, r, slim, wide, fem, left, right, walk):
     top, robe = r["top"], r["top"] in ("sari", "dress")
     shoulder = .165 * wide
-    steps = legs or (0, 0)
+    turn = None if walk is None else 2 * math.pi * walk
+    steps = (0, 0) if walk is None else (math.sin(turn), -math.sin(turn))  # how far forward each foot is
+    lifts = (0, 0) if walk is None else (max(0, math.cos(turn)), max(0, -math.cos(turn)))  # the foot that swings forward is off the floor
     # legs
     if r["top"] != "sari":
         bare = r["bottom"] in ("shorts", "skirt") or top == "dress"
         loose = {"pyjama": 1.25, "jeans": .95}.get(r["bottom"], 1.05)
         under = .74 if top in ("kurta", "coat", "dress") or r["bottom"] == "skirt" else 1  # thighs that stay inside what hangs over them
-        for s, step in zip((1, -1), steps):
-            hip, foot = (s * .078 * wide, .01, .74), (s * .09 * wide, .02 - .2 * step, .07 + .05 * max(0, -step))
-            knee = (s * .088 * wide, -.02 - .12 * step, .4)
+        for s, step, lift in zip((1, -1), steps, lifts):
+            hip, foot = (s * .078 * wide, .01, .74), (s * .09 * wide, .02 - .2 * step + .05 * lift, .07 + .05 * max(0, -step) + .07 * lift)
+            knee = (s * .088 * wide, -.02 - .12 * step - .07 * lift, .4 + .02 * lift)
             tube("leg", [hip, knee, foot], [.083 * slim * loose * under, .064 * slim * loose * (1 if under == 1 else .9), (.056 if not bare else .045) * slim * loose], k.skin if bare else k.bottom)
             if r["bottom"] == "shorts" and top != "dress":
                 tube("short", [hip, (s * .086 * wide, -.01, .46)], [.095 * slim, .092 * slim], k.bottom)
@@ -121,8 +141,8 @@ def body(k, r, slim, wide, fem, left, right, legs):
                  k.shoes, 20, power=2.1)
             bpy.context.scene.collection.objects[-1].location.x = x
     else:
-        for s in (1, -1):
-            ball("toe", (s * .07, -.1, .025), (.085, .16, .06), k.skin)
+        for s, step in zip((1, -1), steps):
+            ball("toe", (s * .07, -.1 - .07 * step, .025), (.085, .16, .06), k.skin)
     if r["bottom"] == "skirt" and not robe:
         loft("skirt", [(.4, .2 * wide, .17 * slim, 0), (.6, .17 * wide, .145 * slim, 0), (.82, .135 * wide, .11 * slim, 0)], k.bottom, fold=.05, folds=11)
     # torso and what it wears
@@ -141,8 +161,8 @@ def body(k, r, slim, wide, fem, left, right, legs):
     tube("neck", [(0, .01, 1.19), (0, 0, 1.33)], [.056, .052], k.skin)
     # arms
     bare = top in ("tshirt", "sari", "dress")
-    for s, pose in ((1, left), (-1, right)):
-        e, w, hand = ARMS[pose]
+    for s, pose, other in ((1, left, steps[1]), (-1, right, steps[0])):  # an arm swings with the other side's leg
+        e, w, hand, item = arm_of(pose, None if walk is None else other)
         sh = np.array([s * (shoulder - .012), .005, 1.15])
         el, wr = sh + np.array(e) * (s, 1, 1), sh + np.array(w) * (s, 1, 1)
         fat = .9 if fem else 1.0
@@ -157,6 +177,9 @@ def body(k, r, slim, wide, fem, left, right, legs):
             if top in ("suit", "shirt", "uniform"):
                 tube("cuff", [wr - (wr - el) * .1, wr - (wr - el) * .02], [.041 * fat * cuff, .041 * fat * cuff], k.accent, k=2)
         hands(k, el, wr, hand, s)
+        if item:
+            from autopilot.builders.recipes import HAND
+            geo.thing(item, HAND, at=tuple(wr + (wr - el) / np.linalg.norm(wr - el) * .05))
     wear(k, r, slim, wide, top)
     extras(k, r, slim, wide, torso)
 
