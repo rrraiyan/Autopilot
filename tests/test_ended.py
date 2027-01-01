@@ -2,6 +2,7 @@
 import io
 import json
 import time
+import threading
 import urllib.error
 
 import httpx
@@ -23,7 +24,7 @@ class Site:
     def __call__(self, req, timeout):
         self.asked += 1
         if self.down:
-            self.down -= 1
+            self.down -= threading.current_thread() is threading.main_thread()  # the heartbeat may ask at any moment; only the run's own tries count
             raise urllib.error.HTTPError(req.full_url, 503, "no", {}, None)
         path, body = "/" + req.full_url.split("/", 3)[3], json.loads(req.data) if req.data else None
         if path.startswith("/api/episodes/") and body is not None:
