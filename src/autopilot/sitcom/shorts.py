@@ -206,7 +206,7 @@ def main(argv=None, llm=None, dash=None) -> int:
         end = min(end, lines[nxt].start) if nxt < len(lines) else end
         jobs.append((s, key, start, end, video))
     if jobs:
-        loud = animate.join_voices(lines, wavs, audio)
+        loud = animate.join_voices(lines, wavs, audio, animate.beds_of(ep))
         with trace.work(f"Draw {len(jobs)} Short(s)"), ProcessPoolExecutor(min(WORKERS, len(jobs))) as pool:
             made = {pool.submit(draw, ep, cast, show.places, lines, loud, audio, start, end, video, s["headline"]): (s, key, start, end)
                     for s, key, start, end, video in jobs}

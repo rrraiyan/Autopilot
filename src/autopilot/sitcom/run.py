@@ -205,10 +205,11 @@ class Runner:
 
     def paint_step(self) -> bool:
         """Painted shows: paint any character face or place this episode needs that does not exist yet."""
+        from autopilot.builders.make import drawn_as
         from autopilot.shows import paint
         from autopilot.shows.show import load
         show = load(self.show_dir)
-        if show.art != "painted":
+        if drawn_as(show) != "painted":
             return True
         ep = json.loads(self.ready.read_text(encoding="utf-8"))
         cast = json.loads(Path(self.cast_path).read_text(encoding="utf-8"))
@@ -228,6 +229,20 @@ class Runner:
                 self._sleep(3600 if "allowance" in str(e) else 300)
         self.log("paint: gave up")
         return False
+
+    def dress_step(self) -> bool:
+        """The art department (builders/dress.py): hours, weather, sounds and physics shots, and the people and places of a show
+        that is built in 3D. Only such a show needs it; any other is filmed plainly when it fails."""
+        from autopilot.builders.make import drawn_as
+        from autopilot.shows.show import load
+        with trace.work("Dress the scenes") as done:
+            code, tail = self.run(["autopilot.builders.dress", "--episode", str(self.ready), "--show", str(self.show_dir)])
+            done.update(ok=code == 0, error="" if code == 0 else tail)
+        if code != 0:
+            needed = drawn_as(load(self.show_dir)) in ("toon", "model")
+            self.log("render: FAILED, the people and places could not be built (see the lines above)" if needed else "build: the scenes stay plain")
+            return not needed
+        return True
 
     def shorts_step(self) -> str:
         """3 to 5 Shorts from the finished episode. Their failure never holds the episode back."""
@@ -280,6 +295,8 @@ class Runner:
         if not self.voices_step():
             return 1
         if not self.paint_step():
+            return 1
+        if not self.dress_step():
             return 1
         with trace.work("Draw the episode") as drawn:
             code, tail = self.run(["autopilot.sitcom.animate", "--episode", str(self.ready), "--cast", self.cast_path,
