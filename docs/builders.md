@@ -19,7 +19,8 @@ guessed from the description, so an episode never waits for one.
 | Weather and air: rain, snow, fog, dust, embers, smoke | `air.py` over any style; real light shafts in 3D places | Built |
 | Furniture, vehicles, trees, shops, props | 61 ready-made things in `items.txt`; the AI can describe new ones in up to 90 simple parts | Built |
 | Something breaks, falls, topples, rains down, or is covered | `moment.py`, real physics, as a shot of 2 to 3 seconds | Built for ink cartoon and 3D shows, at most two in an episode; left out of drawn and painted shows, where it would be a second style |
-| People who hold, hand over, hug, fight, walk or run | | Not yet: people stand, gesture and talk |
+| People who walk in and out, go to someone, hold, hand over and hug | `sitcom/acts.py` (who, where, when), `sitcom/limbs.py` (2D), `blender/kit/figure.py` (3D) | Works. 13 things fit in a hand. Painted people only walk |
+| People who sit, run, fight or dance | | Not yet |
 | Water, fire and explosions that flow | | Not yet |
 | Phone messages, banknotes, video calls, slides | `sitcom/stage.py` | Built before this |
 | Letters, newspapers, TV news, maps, "Three years later" cards | | Not yet |

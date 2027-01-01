@@ -3,6 +3,8 @@ people come and go, the phone's ding, and the script's own "sting", "boing" or "
 bed of sound under the voices (BEDS), and the art department adds the rest of ONCE where the story has a reason for one."""
 import numpy as np
 
+from autopilot.sitcom import acts
+
 LEVEL = 0.22  # of full scale: clear, but under the voices
 ONCE = {"door": 0.45, "ding": 0.7, "sting": 0.9, "boing": 0.6, "crickets": 1.4, "knock": 0.8, "glass": 0.9, "thud": 0.6, "thunder": 2.6, "horn": 0.7,
         "heartbeat": 1.8, "steps": 1.6, "whoosh": 0.7, "bell": 1.6, "gasp": 0.8}
@@ -101,7 +103,8 @@ def when(lines: list) -> list[tuple[str, float]]:
         after = ln.end + 0.15
         out += [("door", max(0.0, ln.start - 0.25))] if ln.moves[0] else []
         out += [("ding", after)] if "phone" in ln.show else []
-        out += [("door", after)] if ln.moves[1] else []
+        out += [("door", after + (acts.time_of({"act": ln.act}) + 1.0 if not ln.show else 0))] if ln.moves[1] else []
+        out += [("steps", after)] if ln.act else []
         out += [(ln.sound, after)] if ln.sound else []
     return out
 

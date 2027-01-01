@@ -13,7 +13,7 @@ PACE = 1050  # room pixels a second: a brisk walk, so the story does not wait
 CYCLE, STEPS = 680, 6  # two steps cover CYCLE pixels, drawn as STEPS pictures
 LEAVE = 1.5  # the shortest pause after a line when someone walks out
 OUT = 380  # this far beyond the room's edge nobody is seen
-NEAR = {"flat": 590, "kit": 720}  # between two people who hand something over, as far as their arms reach
+NEAR = {"flat": 640, "kit": 720}  # between two people who hand something over, as far as their arms reach
 ROOMY = 330  # nobody stops closer than this to a third person
 
 
@@ -56,7 +56,11 @@ def places(x: dict, lines: list, n: int, after: bool, here, near: float, width: 
         if ln.scene == lines[n].scene and (ln.n < n or after and ln.n == n) and ln.act:
             who, to = ln.act["who"], ln.act["to"]
             if who in x and to in x:
-                x[who] = beside(x, who, to, here(ln.n), near, width)
+                there = here(ln.n)
+                x[who] = beside(x, who, to, there, near, width)
+                for k in there:  # a third person in the way steps aside
+                    if k in x and k not in (who, to) and abs(x[k] - x[who]) < ROOMY:
+                        x[k] = min(max(x[who] + (ROOMY if x[who] > x[to] else -ROOMY), 200), width - 200)
         if ln.n >= n:
             break
     return x
