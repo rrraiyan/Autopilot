@@ -258,7 +258,7 @@ const parked = (e: EpisodeRow): boolean => e.status === "queued" || (e.status ==
 export function runActions(e: EpisodeRow, onPage = false, silent = false): string {
   const base = `/episodes/${encodeURIComponent(e.id)}`;
   const b: string[] = [];
-  if (e.status === "awaiting_approval") {
+  if (e.status === "awaiting_approval" && !e.resume) {  // one that is made again is watched when it is new
     if (!onPage) b.push(`<a class="btn main" href="${base}">Watch first</a>`);
     b.push(form(`${base}/approve`, "Approve", onPage ? "go" : ""));
     if (onPage) b.push(form(`${base}/reject`, "Reject", "no"));
@@ -414,6 +414,7 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
     ${live("where", w && e.stage !== "done" ? panel(w.mood === "stop" && (silent || ["stopped", "failed"].includes(e.status)) ? { ...w, now: `${silent ? "It seems to have stopped" : "It stopped"} at step ${w.at + 1} of ${w.steps.length}: ${w.steps[w.at].name.toLowerCase()}.` } : w, reached(rows, e.created_at, stopOf), making && !silent ? cloud : "", false) : w ? "" : `<p>${esc(plain(e.detail))}</p>`)}
     ${live("happened-box", happened(e, kept, silent?.text ?? "", editable(e)))}
     ${live("decide", actions ? `<div class="decide">${actions}</div>` : "")}
+    ${live("redo", ["awaiting_approval", "approved"].includes(e.status) ? (e.resume ? `<p><span class="chip running">In line to ${esc(redoWords(e.redo || "drawing"))}</span></p>` : redoFold(e, kept)) : "")}
     ${making && !silent ? conversation : ""}
     ${live("shorts-box", shorts, `${shorts.length}`)}
     ${keptPanel(e, kept, Boolean(silent), { facts: factsCard(e), shorts: nShorts })}
@@ -426,7 +427,6 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
     ${live("script", `${e.length ? `<p>Length asked for: ${esc(lengthWords(e.length))}</p>` : ""}${e.script ? `<p><a href="${base}/script">${approvedWaiting(e) ? "Read or change the script" : "Read the script"}</a></p>` : ""}`)}
     ${postTexts(e, base)}
     <details><summary>Technical log, for whoever looks into a fault</summary>${live("log", `<pre>${esc(e.log.split("\n").slice(-80).join("\n")) || "(empty)"}</pre>${runLink(e.log)}`)}</details>
-    ${live("redo", e.status === "awaiting_approval" ? redoFold(e, kept) : "")}
     ${live("other", otherActions(e))}`;
   return frame(e.title || e.id, "/episodes", body, { msg, heading: false, poll: making || e.resume || e.rerun ? 8 : undefined, back: show ? [`/projects/${e.series}`, show.name] : ["/library", "Library"] });
 }
@@ -466,6 +466,7 @@ async function act(request: Request, env: Env, id: string, action: string, who =
     await noteStatement(env, `e:${id}`, "reply", answer(await standing(env, e, pc, w ? steps.get(w.at) : ""), text, kept), { at: after }).run();
     return redirect(base, "Comment added.", "#comments");
   }
+  if (action === "approve" && e.resume) return redirect(base, "It is about to be made again. Watch the new version, then approve it.");
   if (action === "approve" || action === "reject") {
     const status = action === "approve" ? "approved" : "rejected";
     await env.DB.batch([env.DB.prepare("UPDATE episodes SET status = ?, updated_at = ? WHERE id = ?").bind(status, t, id), record(action, status), tell(status === "approved" ? "Approved." : "Rejected."),
@@ -518,8 +519,10 @@ async function act(request: Request, env: Env, id: string, action: string, who =
     try { what = String((await request.formData()).get("part") ?? ""); } catch { /* refused below */ }
     if (!redoable(e, keptOf(e.parts)).includes(what)) return redirect(base, "That part can't be made again right now.");
     if (await env.DB.prepare("SELECT 1 FROM posts WHERE episode = ? AND status IN ('uploading','uploaded')").bind(id).first()) return redirect(base, "Part of this episode is already on YouTube, so it can't be changed. Start over makes a new version.");
-    const r = await env.DB.prepare("UPDATE episodes SET resume = 1, redo = ?, run_by = ?, updated_at = ? WHERE id = ? AND status = ? AND resume = 0").bind(what, runnerOf(who), t, id, e.status).run();
+    // what was approved is about to change: it is watched and approved again, and nothing of it goes out until then
+    const r = await env.DB.prepare("UPDATE episodes SET resume = 1, redo = ?, status = CASE status WHEN 'approved' THEN 'awaiting_approval' ELSE status END, run_by = ?, updated_at = ? WHERE id = ? AND status = ? AND resume = 0").bind(what, runnerOf(who), t, id, e.status).run();
     if (!r.meta.changes) return redirect(base, "The cloud has started on it already.");
+    await env.DB.prepare("DELETE FROM posts WHERE episode = ? AND n >= ? AND status IN ('scheduled','failed')").bind(id, what === "shorts" ? 1 : 0).run();
     await env.DB.batch([record("edit", `redo ${what}`), tell(`Asked to ${redoWords(what)}.`)]);
     return redirect(base, `Asked to ${redoWords(what)}. ${await engineNote(env, who)}`);
   }
