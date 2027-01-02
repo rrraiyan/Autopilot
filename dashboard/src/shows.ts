@@ -12,7 +12,8 @@ import { languageName, languageOf, languageSelect } from "./languages";
 import { BAD_LENGTH, lengthField, lengthOf, lengthWords, reviewField, usualLength } from "./length";
 import { quiet } from "./signal";
 import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
-import { askSeason, nextStep, startStep, storyCard, StoryRow, takeSeason } from "./story";
+import { nextWords, tale, updatesOf } from "./series";
+import { nextStep, noStory, planFrom, startStep, StoryRow, suggestDue, takeSeason } from "./story";
 import { askAndStart, nextEpisode, queueEpisode, startIdea } from "./studio";
 import { DAY_NAMES, dhaka, listed } from "./subjects";
 import { by, cameFrom, count, esc, form, live, notFound, page, picture, redirect, thumb } from "./ui";
@@ -67,7 +68,7 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
       env.DB.prepare("SELECT c.episode, c.author, c.text, c.created_at FROM episode_comments c JOIN episodes e ON e.id = c.episode WHERE e.series = ? ORDER BY c.id").bind(slug),
       env.DB.prepare("SELECT title, pitch, status FROM show_ideas WHERE show = ? ORDER BY id DESC LIMIT 30").bind(slug),
       env.DB.prepare("SELECT p.episode, p.n, p.views, p.avg_pct, p.subs, s.title FROM posts p LEFT JOIN shorts s ON s.episode = p.episode AND s.n = p.n WHERE p.show = ? AND p.views IS NOT NULL ORDER BY p.n").bind(slug),
-      env.DB.prepare("SELECT talk, season, season_note, season_length, season_asked FROM shows WHERE slug = ?").bind(slug),
+      env.DB.prepare("SELECT talk, season, season_note, season_length, season_asked, season_next FROM shows WHERE slug = ?").bind(slug),
     ]);
     const plan = story.results[0] as any;
     const seen = new Map<string, string[]>();
@@ -75,7 +76,7 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
       `${p.n === 0 ? "full episode" : `Short "${p.title ?? p.n}"`}: ${p.views} views${p.avg_pct === null ? "" : `, ${Math.round(p.avg_pct)}% watched`}${p.subs === null ? "" : `, ${p.subs} new subscribers`}`]);
     const byEp = new Map<string, any[]>();
     for (const c of comments.results as any[]) byEp.set(c.episode, [...(byEp.get(c.episode) ?? []), { author: c.author, text: c.text }]);
-    return json({ ...plan, season: plan?.season ? JSON.parse(plan.season) : null, episodes: (eps.results as any[]).map((e) => ({ ...e, memory: e.memory ? JSON.parse(e.memory) : null, comments: byEp.get(e.id) ?? [], results: (seen.get(e.id) ?? []).join("; ") })), ideas: ideas.results });
+    return json({ ...plan, ...(await planFrom(env, slug, plan)), episodes: (eps.results as any[]).map((e) => ({ ...e, memory: e.memory ? JSON.parse(e.memory) : null, comments: byEp.get(e.id) ?? [], results: (seen.get(e.id) ?? []).join("; ") })), ideas: ideas.results });
   }
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   if (me.runner && !(await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ?1 AND (run_by = ?2 OR (?3 IN ('/ideas', '/parts') AND ideas_by = ?2) OR (?3 IN ('/season', '/parts') AND season_by = ?2))").bind(slug, me.runner, m[2] ?? "").first())) return json({ error: "someone else's show" }, 403);
@@ -149,16 +150,16 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
 
 /** Starts the episodes due today, for shows set to make them by themselves on this person's keys. Asked by each cloud run. */
 async function startDue(env: Env, runner: string): Promise<void> {
+  await suggestDue(env, runner);
   const { date, day } = dhaka();
   const due = await env.DB.prepare(`SELECT slug FROM shows s WHERE instr(auto_days, ?1) AND auto_by = ?2 AND auto_last <> ?3 AND status = 'ready'
     AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.series = s.slug AND e.status IN ('queued','running','waiting','script_ready'))`).bind(day, runner, date).all<{ slug: string }>();
   for (const { slug } of due.results) {
     const next = await nextStep(env, slug); // a show with a storyline: its next step, or nothing while it waits for a person
-    if (next && "wait" in next) continue;
+    if (next && !("step" in next)) continue;
     if (!(await env.DB.prepare("UPDATE shows SET auto_last = ?1 WHERE slug = ?2 AND auto_last <> ?1").bind(date, slug).run()).meta.changes) continue;
     if (next) {
-      if ("step" in next) await startStep(env, slug, runner, { said: "Started by itself: today is one of this show's days." });
-      else await env.DB.batch([askSeason(env, slug, runner), did(env, `s:${slug}`, runner, "The season is complete. The writers plan the next one, and it waits for a yes.")]);
+      await startStep(env, slug, runner, { said: "Started by itself: today is one of this show's days." });
       continue;
     }
     if (!(await startIdea(env, slug, runner, "", { said: "Started by itself: today is one of this show's days." }))) await askAndStart(env, slug, runner);
@@ -209,7 +210,7 @@ async function list(env: Env, msg: string): Promise<Response> {
     const c: any = counts.get(s.slug), href = `/projects/${esc(s.slug)}`;
     const line = s.kind === "explainers" ? "One topic a video, researched and sourced" : [c ? count(c.n, "episode") : "No episodes yet", s.ideas ? count(s.ideas, "new idea") : ""].filter(Boolean).join(" · ");
     return `<div class="card vid">${thumb(href, artOf(s.slug, s.art), `Open ${s.name}`)}<div class="in"><h3><a href="${href}">${esc(s.name)}</a></h3>
-      <small>${esc(s.kind === "explainers" ? "Explainers" : genreLabel(s.genre))} · ${esc(line)}</small>
+      <small>${esc(s.kind === "explainers" ? "Explainers" : genreLabel(s.genre))} · ${esc(line)}</small>${s.season ? `<p>Now: <b>${esc(JSON.parse(s.season).title)}</b></p>` : ""}
       ${c?.waiting ? `<p><span class="chip awaiting_approval">${c.waiting} to approve</span></p>` : ""}${s.status === "ready" ? "" : `<p><span class="chip ${s.status === "failed" ? "failed" : "running"}">${esc(SHOW_WORDS[s.status] ?? s.status)}</span></p>`}</div></div>`;
   };
   const series = rows.filter((s) => (s.kind ?? "series") === "series");
@@ -270,8 +271,9 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const pics = (kind: string) => (media.results as any[]).filter((r) => r.kind === kind)
     .map((r) => `<figure><img src="${base}/art/${kind}/${esc(r.name)}" alt="${esc(r.name)}" loading="lazy"><figcaption>${esc(r.name.replace(/_/g, " "))}</figcaption></figure>`).join("");
   const cast = pics("character"), places = pics("place");
-  const [pc, said] = await Promise.all([pcStatus(env), activityOf(env, `s:${slug}`)]), theirs = await runnerWords(env, s.run_by ?? "");
-  const episodes = (eps.results as unknown as EpisodeRow[]).map((e) => {
+  const [pc, said] = await Promise.all([pcStatus(env), s.season_status ? updatesOf(env, slug) : activityOf(env, `s:${slug}`)]), theirs = await runnerWords(env, s.run_by ?? "");
+  const told = Boolean(s.season_status), story = told ? await tale(env, s as unknown as Parameters<typeof tale>[1], pc, said) : null;
+  const episodes = (eps.results as unknown as EpisodeRow[]).filter((e) => !told || !e.step).map((e) => {
     const n = commentCount.get(e.id) ?? 0;
     return runCard(e, pc, n ? `<p><small><a href="/episodes/${encodeURIComponent(e.id)}#comments">${count(n, "comment")}</a></small></p>` : "");
   }).join("");
@@ -279,25 +281,24 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const ideaCards = (ideas.results as any[]).map((i) => `<div class="card"><h3>${esc(i.title)}</h3><p>${esc(i.pitch)}</p>${i.why ? `<small>${esc(i.why)}</small>` : ""}
     <div class="row">${form(`${base}/ideas/${i.id}/start`, "Start this episode", "main")}${form(`${base}/ideas/${i.id}/dismiss`, "Not this one", "quiet")}</div></div>`).join("");
   const thinking = s.ideas_wanted ? `<p class="msg">New ideas are on their way, based on the story so far and your comments. They come with the cloud's next run.</p>` : s.ideas_error ? `<div class="card"><p class="bad" style="margin-top:0">The AI couldn't think of ideas: ${esc(s.ideas_error)}.</p><p class="muted">The log below shows which AIs were tried. Ask again with the button below.</p></div>` : "";
-  const told = Boolean(s.season_status), story = s.kind === "explainers" ? "" : `<h2>The story</h2>${live("story", await storyCard(env, s as unknown as StoryRow))}`;
   const make = ready && told ? `<p class="muted">${esc(autoWords(s))} <a href="${base}/settings#episodes">Change</a></p><details><summary>Make a one-off beside the story</summary><p class="muted">For a holiday or a trending topic. It knows everything that has happened, and changes none of it.</p>${nextEpisode(s, true)}${thinking}${ideaCards ? `<h3 style="margin:22px 0 10px">Or pick an idea</h3><div class="grid">${ideaCards}</div>` : ""}</details>`
     : ready ? `<h2 id="make">Next episode</h2><p class="muted">${esc(autoWords(s))} <a href="${base}/settings#episodes">Change</a></p>${nextEpisode(s)}
     ${thinking}${ideaCards ? `<h3 style="margin:22px 0 10px">Or pick an idea</h3><div class="grid">${ideaCards}</div>` : ""}${s.ideas_wanted ? "" : form(`${base}/ideas`, ideaCards ? "Suggest different ideas" : "Suggest ideas")}`
     : live("where", panel(showWhere(s, pc), reached(said, s.created_at, showStop), s.status === "failed" ? `<p>What was already made stays, so it goes on from there.</p><div class="row">${form(`${base}/again`, "Try again", "main")}</div>` : theirs ? `<p>${esc(theirs)} <a href="/team">Team</a></p>` : `<p><span class="live ${engineWords(pc).dot}"></span>${esc(engineWords(pc).text)}</p>${pc.button && !pc.online ? `<div class="row">${form("/engine/start", "Start the cloud now")}</div>` : ""}`, false));
-  const conversation = !ready || said.length ? talk(said, `${base}/comment`, { hint: "Notes stay with the show for everyone who signs in. Before the writers start, they are added to its story too." }) : "";
+  const conversation = !ready || told || said.length ? talk(said, `${base}/comment`, told ? { hint: "Everything that happened to the story, newest last. A note here is for everyone who signs in. To change the story, edit a part or tell the writers." } : { hint: "Notes stay with the show for everyone who signs in. Before the writers start, they are added to its story too." }) : "";
   const cover = (media.results as any[]).find((r) => r.kind === "place");
   return page(s.name, "/projects", `${cover ? `<div class="thumb" style="border-radius:20px;max-height:300px;width:100%"><img src="${base}/art/place/${esc(cover.name)}" alt=""></div>` : ""}
     <h1 style="margin-top:16px">${esc(s.name)}</h1><p><span class="chip">${esc(genreLabel(s.genre))}</span> <span class="chip">${esc(languageName(s.language))}</span></p>
-    <p class="lead pre">${esc(s.premise)}</p>
-    ${story}${make}
+    ${story ? `${ready ? "" : make}${story.html}${ready ? make : ""}<div id="updates">${conversation}</div>${episodes ? `<h2>Beside the story</h2>${live("episodes", `<div class="grid">${episodes}</div>`)}` : ""}` : `<p class="lead pre">${esc(s.premise)}</p>
+    <h2>The story</h2>${noStory(slug)}${make}
     ${ready ? "" : conversation}
-    <h2>Episodes</h2>${live("episodes", episodes ? `<div class="grid">${episodes}</div>` : `<p class="muted">None yet. Start the first one above.</p>`)}
+    <h2>Episodes</h2>${live("episodes", episodes ? `<div class="grid">${episodes}</div>` : `<p class="muted">None yet. Start the first one above.</p>`)}`}
     <h2>Cast</h2>${live("cast", cast ? `<div class="gallery">${cast}</div>` : `<p class="muted">Pictures appear when the cast is painted.</p>`)}${s.characters ? `<details><summary>Character notes</summary><p class="pre">${esc(s.characters)}</p></details>` : ""}
     ${places ? `<h2>Places</h2><div class="gallery wide">${places}</div>` : ""}
-    ${ready ? conversation : ""}
+    ${story ? `${story.told}${s.premise ? `<details class="card fold"><summary>What the series started from</summary><p class="pre">${esc(s.premise)}</p></details>` : ""}` : ready ? conversation : ""}
     ${choicesPanel(keptOf(s.parts), SHOW_JOBS)}
     ${await stepsPanel(env, `s:${slug}`, !ready)}
-    <h2>Posting</h2>${projectStrip(s)}`, { msg, heading: false, poll: !ready && s.status !== "failed" ? 8 : (eps.results as any[]).some((e) => ["queued", "running", "waiting"].includes(e.status)) ? 10 : undefined, back: ["/projects", "Shows"] });
+    <h2>Posting</h2>${projectStrip(s)}`, { msg, heading: false, poll: !ready && s.status !== "failed" ? 8 : s.season_status === "wanted" ? 15 : (eps.results as any[]).some((e) => ["queued", "running", "waiting"].includes(e.status)) ? 10 : undefined, back: ["/projects", "Shows"] });
 }
 
 async function showComment(request: Request, env: Env, slug: string, who: string): Promise<Response> {
@@ -310,7 +311,7 @@ async function showComment(request: Request, env: Env, slug: string, who: string
     const r = await env.DB.prepare("UPDATE shows SET premise = substr(premise || ?, 1, 4000) WHERE slug = ? AND status = 'queued'").bind(`\n\nAlso, from ${author}: ${text}`, slug).run();
     if (r.meta.changes) kept = "Added to the show's story, so the writers will see it.";
   }
-  const w = showWhere(s, await pcStatus(env)), status = s.status === "ready" ? "The show is ready. You can start an episode at the top of this page." : s.status === "queued" ? `The show is in line and hasn't been started. ${await runnerWords(env, s.run_by ?? "") ?? engineWords(await pcStatus(env)).text}`
+  const w = showWhere(s, await pcStatus(env)), next = await nextStep(env, slug), status = s.status === "ready" && next ? nextWords(next) : s.status === "ready" ? "The show is ready. You can start an episode at the top of this page." : s.status === "queued" ? `The show is in line and hasn't been started. ${await runnerWords(env, s.run_by ?? "") ?? engineWords(await pcStatus(env)).text}`
     : s.status === "failed" ? `Setting up the show failed. ${s.detail}` : `The show is on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now}`;
   await env.DB.batch([noteStatement(env, `s:${slug}`, "comment", text, { author, at: t }), noteStatement(env, `s:${slug}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(t) + 1).toISOString() })]);
   return redirect(`/projects/${slug}`, "Comment added.", "#comments");

@@ -8,6 +8,7 @@ import { happened, keptFile, keptOf, keptPanel, partsFrom, redoable, redoFold, r
 import { lengthWords } from "./length";
 import { dollars, stepsPanel } from "./log";
 import { ON_YOUTUBE, schedule, slotNote, unschedule, when } from "./posts";
+import { suggestNext } from "./story";
 import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
 import { approvedWaiting, editable, fromEngine, saveScript, scriptOf, scriptPage, writeAgain } from "./script";
 import { shortsHtml } from "./shorts";
@@ -470,7 +471,12 @@ async function act(request: Request, env: Env, id: string, action: string, who =
     await env.DB.batch([env.DB.prepare("UPDATE episodes SET status = ?, updated_at = ? WHERE id = ?").bind(status, t, id), record(action, status), tell(status === "approved" ? "Approved." : "Rejected."),
       // a finished episode changes what should come next: ask for fresh ideas for its show. One with a storyline knows what comes next
       env.DB.prepare("UPDATE shows SET ideas_wanted = 1, ideas_by = ? WHERE slug = ? AND season_status = ''").bind(runnerOf(who), e.series)]);
-    if (action === "approve") return redirect(cameFrom(request, base), `Approved.${slotNote(await schedule(env, e.series, id, 0))}`);
+    if (action === "approve") {
+      const slot = slotNote(await schedule(env, e.series, id, 0));
+      // the last one of a story: the writers think of the next
+      const more = e.step && (await suggestNext(env, e.series, runnerOf(who))) ? ` That completes this story, so the writers now think of the next one. ${await engineNote(env, who)}` : "";
+      return redirect(cameFrom(request, base), `Approved.${slot}${more}`);
+    }
     return redirect(cameFrom(request, base), `Rejected.${(await unschedule(env, id, 0)) ? "" : ON_YOUTUBE}`);
   }
   if (action === "cancel") {

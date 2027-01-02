@@ -19,6 +19,13 @@ MIN_RATIO = 0.85  # below this the voice skipped, repeated or added words: the r
 # Gemini voice added 86 words (35 s) between two reels of the test run and the ratio still passed. The most an honest recording
 # showed in five test runs was 5 ("10 to the negative 25" for a number).
 EXTRA_WORDS = 12
+# a name the listener doesn't know is written as it sounds: on 1 Jan whole recordings that ended "inside Zondereigen itself" were refused
+NAME_ALIKE = 0.55  # the letters heard in a name's place must be at least this like it ("Zondirajan" is 0.57; about 1 in 100 pairs of unrelated names reach it)
+NAME_LENGTH = 0.75  # and at least this much of its length: a name that was cut off is still noticed
+# a listener writes some numbers as digits
+DIGITS = {w: str(n) for n, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())} | {
+    "first": "1st", "second": "2nd", "third": "3rd"} | {
+    w: f"{n}th" for n, w in enumerate("fourth fifth sixth seventh eighth ninth tenth eleventh twelfth".split(), 4)}
 WHISPER_MODEL = "base.en"
 _model: dict = {}
 
@@ -158,12 +165,35 @@ def _match_compounds(a: list[str], b: list[str], heard: list[Word], times: list,
         i, first = i2, j2
 
 
+def _is_name(word: str, first: bool) -> bool:
+    """A capital letter inside a sentence. A short word is left out: too few letters to compare."""
+    return not first and len(_norm(word)) >= 4 and word.lstrip("\"'([\u201c\u2018")[:1].isupper()
+
+
+def _match_misheard(a: list[str], b: list[str], names: list[bool], heard: list[Word], times: list, script: tuple[int, int], said: tuple[int, int]) -> None:
+    """Fill in times for words that were spoken but written as something else: a number as digits, a name as it sounds.
+
+    Something like it must have been heard in its place, so an ending that was never spoken is still noticed.
+    """
+    (i, i2), (j, j2) = script, said
+    want, got = ("".join(DIGITS.get(w, w) for w in words) for words in (a[i:i2], b[j:j2]))
+    alike = (any(names[i:i2]) and len(got) >= NAME_LENGTH * len(want)
+             and difflib.SequenceMatcher(None, want, got, autojunk=False).ratio() >= NAME_ALIKE)
+    if want != got and not alike:
+        return
+    start, step = heard[j].start, (heard[j2 - 1].end - heard[j].start) / (i2 - i)
+    for k in range(i, i2):
+        if times[k] is None:
+            times[k] = (start + step * (k - i), start + step * (k - i + 1))
+
+
 def align_words(sentences: list[str], heard: list[Word]) -> Alignment:
     """Match the heard words to the script's words; sentence and word times come from the matches.
 
     A script word the recording never says gets a time spread between its neighbours, so every word has one.
     """
     script = [w for s in sentences for w in script_words(s)]
+    names = [_is_name(w, k == 0) for s in sentences for k, w in enumerate(script_words(s))]
     a = [_norm(w) for w in script]
     heard = [h for h in heard if _norm(h.text)]
     b = [_norm(h.text) for h in heard]
@@ -179,6 +209,7 @@ def align_words(sentences: list[str], heard: list[Word]) -> Alignment:
         for tag, i1, i2, j1, j2 in matcher.get_opcodes():
             if tag == "replace":
                 _match_compounds(a, b, heard, times, (i1, i2), (j1, j2))
+                _match_misheard(a, b, names, heard, times, (i1, i2), (j1, j2))
         added = [(j2 - j1 - (i2 - i1), j1, j2) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal"]
         most, j1, j2 = max(added, default=(0, 0, 0))
         extra = " ".join(h.text for h in heard[j1:j2]) if most >= EXTRA_WORDS else ""

@@ -87,6 +87,18 @@ WHAT THE OWNER SAYS ABOUT IT:
 
 Change what they ask for, and then everything that this breaks elsewhere in the plan. Keep what they did not mention.
 {locked}"""
+OWN = 'Episodes marked "own" were rewritten by the owner by hand: keep those words as they are, unless the owner asks for something else above.\n'
+NEXT = """
+THE STORIES BEFORE THIS ONE, in order:
+{arcs}
+The last one ended like this: {ending}
+This one starts from what that cost. It is a new story with its own heart and its own question, not a repeat, and whoever followed the
+series is rewarded: something they remember comes back and means more.
+"""
+WISH = """
+WHAT THE OWNER WANTS FOR THIS ONE (it outranks what they said at the start):
+{wish}
+"""
 LOCKED = "Episodes {made} are already made and stay exactly as they are. Threads planted in them stay and must still pay off.\n"
 
 CRITIC = """You are a story editor reading the plan of one season of "{name}", a {genre} web series, before money and weeks go into it. You did
@@ -158,6 +170,11 @@ def numbers(plan: dict) -> list[int]:
 
 def step_of(plan: dict | None, n: int) -> dict | None:
     return next((e for e in (plan or {}).get("episodes", []) if e.get("n") == n), None) if n else None
+
+
+def holding(context: dict, n: int) -> dict | None:
+    """The story episode n belongs to: the newest one, or one that came before it."""
+    return next((p for p in (context.get("season"), *(context.get("arcs") or [])) if step_of(p, n)), None)
 
 
 def threads_at(plan: dict, n: int) -> list[str]:
@@ -396,16 +413,19 @@ def plan_season(llm, critic, show: Show, context: dict, rounds: int = 3) -> dict
     old, note, done = context.get("season") or None, str(context.get("season_note") or "").strip(), told(context)
     made = [e for e in done if e.get("step")]
     count = max(LEAST, min(MOST, int(context.get("season_length") or 8)))
-    if old and note:  # the same season, changed
+    if old and note and not context.get("season_next"):  # the same season, changed
         first, number, count = old["episodes"][0]["n"], old.get("number", 1), len(old["episodes"])
         locked = [s for s in old["episodes"] if any(e["step"] == s["n"] for e in made)]
         before = BEFORE.format(plan=json.dumps({k: v for k, v in old.items() if k not in ("asks", "bolder", "editor")}, ensure_ascii=False, indent=1), note=note,
-                               locked=LOCKED.format(made=", ".join(str(s["n"]) for s in locked)) if locked else "")
+                               locked=LOCKED.format(made=", ".join(str(s["n"]) for s in locked)) if locked else "") + (OWN if any(s.get("own") for s in old["episodes"]) else "")
     else:
         first = max([*numbers(old or {}), *(e["step"] for e in made), 0]) + 1
         number, locked, before = (old.get("number", 1) + 1 if old else 1), [], ""
         if old:
-            before = f"\nTHE SEASON BEFORE ended like this: {old['ending']}\nThis one starts from what that cost. It is a new story, not a repeat.\n"
+            arcs = [*(context.get("arcs") or []), old]
+            before = NEXT.format(ending=old["ending"], arcs="\n".join(f"{i}. \"{a['title']}\": {a['heart']} It asked: {a['question']}" for i, a in enumerate(arcs, 1)))
+        if note:
+            before += WISH.format(wish=note)
     size, can, people, places, able = makeable(show)
     able["new"] = bool(builder())
     was = old["threads"] if locked else []
@@ -493,7 +513,8 @@ that is not a loose thread, as long as this episode's own situation is paid off.
 def for_writer(context: dict, n: int = 0, show: Show | None = None, run_id: str = "") -> str:
     """What the writers and the continuity judge are told. n: the step being written, 0 for an episode outside the storyline."""
     from autopilot.shows.ideas import local_episodes
-    plan, step = context.get("season"), step_of(context.get("season"), n)
+    plan = holding(context, n)
+    step = step_of(plan, n)
     done = [e for e in told(context) if e.get("id") != run_id and (e.get("memory") or e.get("status") in ("approved", "awaiting_approval"))]
     titles = {str(e.get("title", "")).strip().lower() for e in done}
     local = [e for e in local_episodes(show) if str(e["title"]).strip().lower() not in titles] if show else []

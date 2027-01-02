@@ -94,8 +94,8 @@ const TASKS: [RegExp, string | ((m: RegExpExecArray) => string), string][] = [
   [/^Draw the episode$/, "Draw the episode", "The computer draws every picture of the video and adds the sound."],
   [/^(Draw|Paint) a picture$/, "Draw a picture", "A picture AI makes a new picture."],
   [/^Look the topic up$/, "Look the topic up", "Reads the web about the topic, so the episode is about what is really going on."],
-  [/^Plan the season$/, "Plan the storyline", "An AI plans the episodes of the whole season."], [/^Plan the season again$/, "Improve the storyline", "The plan is written again with the story editor's remarks."],
-  [/^Judge the season$/, "Judge the storyline", "An AI reads the plan as a strict story editor and gives it a score."],
+  [/^Plan the season$/, "Plan the story", "An AI plans the episodes of the whole season."], [/^Plan the season again$/, "Improve the story", "The plan is written again with the story editor's remarks."],
+  [/^Judge the season$/, "Judge the story", "An AI reads the plan as a strict story editor and gives it a score."],
   [/^Check the facts$/, "Check the facts", "An AI looks for anything in the script that is wrong."], [/^Repair the facts that failed$/, "Correct the facts", "The sentences that didn't pass the fact check are written again."],
   [/^Check YouTube's rules$/, "Check YouTube's rules", "An AI looks for anything that YouTube doesn't allow."],
   [/^Describe the pictures of (.+)$/, (m) => `Plan the pictures of ${m[1]}`, "An AI describes what should be on screen while each sentence is spoken."]];

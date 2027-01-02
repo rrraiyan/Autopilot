@@ -5,14 +5,15 @@
 import { did, noteStatement } from "./activity";
 import { catchesOf, known, levelOf, levelWords, Plan, planWords, readyLevels } from "./catches";
 import { Env, now } from "./db";
-import { engineNote, STATUS_WORDS } from "./episodes";
+import { engineNote } from "./episodes";
 import { languageName, languageOf, languageSelect } from "./languages";
 import { lengthField, lengthOf, lengthWords, usualLength, BAD_LENGTH } from "./length";
 import { runnerOf } from "./runners";
+import { editPage, saveEdit, SIZES } from "./series";
 import { GENRES, insertShow } from "./shows";
 import { queueEpisode } from "./studio";
 import { emblem } from "./theme";
-import { by, count, esc, form, live, notFound, page, redirect } from "./ui";
+import { by, count, esc, form, page, redirect } from "./ui";
 
 // ---------- the chat ----------
 
@@ -27,7 +28,6 @@ const AGAINST: Record<string, string> = {
   drama: "Who stands in the way, and why are they a little bit right?",
 };
 const DAYS: [string, string][] = [["Every day", "1,2,3,4,5,6,7"], ["Three a week", "2,4,7"], ["One a week", "5"], ["Only when I say", ""]];
-const SIZES = [6, 8, 10, 12];
 const YOU = "You decide";
 
 const QUESTIONS: Question[] = [
@@ -36,11 +36,11 @@ const QUESTIONS: Question[] = [
   { key: "want", ask: (_, show) => (show ? `What should the main character of ${show} want more than anything?` : "What do they want more than anything?"), example: "To bring his sister to the city before winter" },
   { key: "against", ask: (a) => AGAINST[a.genre] ?? AGAINST.drama, example: "" },
   { key: "hides", ask: () => "What are they hiding, or refusing to see about themselves? This is where the story gets its heart.", example: "He lost the job she is proud of, and he still writes home about it" },
-  { key: "people", ask: (_, show) => (show ? "Who else should matter in this season, and what do they want?" : "Who else matters? One line each, with what they want."), example: "Mina, his sister, who wants to stay where she is" },
+  { key: "people", ask: (_, show) => (show ? "Who else should matter in this story, and what do they want?" : "Who else matters? One line each, with what they want."), example: "Mina, his sister, who wants to stay where she is" },
   { key: "feel", ask: () => "When the last episode ends, what should stay with the viewer?", example: "That being loved and being known are not the same", chips: ["A warm heart", "A good cry", "Hope", "A chill that stays"] },
   { key: "rules", ask: () => "Is there anything it must have, or must never do? A moment from a show you love is a good answer too.", example: "Nobody is a villain. I still think about the ending of…" },
   { key: "level", ask: () => "How good should it look? Richer takes longer.", example: "", must: true, only: "new", short: true },
-  { key: "size", ask: () => "How many episodes until it ends?", example: "", chips: SIZES.map((n) => `${n} episodes`), short: true },
+  { key: "size", ask: () => "How many episodes until this story ends? After it, the writers suggest the next one.", example: "", chips: [6, 8, 10, 12].map((n) => `${n} episodes`), short: true },
   { key: "days", ask: () => "How often should an episode be made by itself? You still watch each one before it is posted.", example: "", chips: DAYS.map(([d]) => d), must: true, short: true },
   { key: "name", ask: () => "Last one. What is it called?", example: "Night Guard", only: "new", short: true },
 ];
@@ -64,8 +64,8 @@ async function expect(env: Env, chat: Chat, a: Answers, of: { slug: string; lang
     <section class="before"><p><b>${esc(planWords(plan))}</b></p><h3>How long it takes</h3><p>${esc(c.time)}</p><h3>Is it worth it?</h3><p${c.good ? "" : ' class="bad"'}>${esc(c.worth)}</p>
       <h3>The catches</h3>${list(c.catches)}<h3>What would make it quicker</h3>${list(c.faster)}</section>
     <form method="get" action="${action}">${lengthField(length, `As usual: ${lengthWords(usual)}`)}<button>See what this length changes</button></form>
-    <form method="post" action="${action}/done"><input type="hidden" name="length" value="${esc(length)}"><button class="big">${of ? "Plan the season" : "Create the show"}</button></form>
-    <p class="muted">The writers plan the whole season with its ending and show it to you. No episode is made before your yes.</p>`;
+    <form method="post" action="${action}/done"><input type="hidden" name="length" value="${esc(length)}"><button class="big">${of ? "Plan the story" : "Create the show"}</button></form>
+    <p class="muted">The writers plan the whole story with its ending and show it to you. No episode is made before your yes.</p>`;
 }
 /** The length that was shown with the catches, if it is one that can be made. */
 const planned = (v: string): string => { const m = /^(\d{2,3})-(\d{2,3})$/.exec(v); return m && Number(m[1]) >= 25 && Number(m[1]) < Number(m[2]) && Number(m[2]) <= 345 ? v : ""; };
@@ -168,18 +168,18 @@ async function finish(env: Env, chat: Chat, who: string, length: string): Promis
   }
   const days = daysOf(a.days), t = now();
   await env.DB.batch([
-    env.DB.prepare("UPDATE shows SET talk = ?, season_status = 'wanted', season_note = '', season_error = '', season_by = ?, season_asked = ?, season_length = ?, auto_days = ?, auto_by = ?, length = ?, level = CASE WHEN ? THEN ? ELSE level END, ideas_wanted = 0, start_first = NULL WHERE slug = ?")
+    env.DB.prepare("UPDATE shows SET talk = ?, season_status = 'wanted', season_note = '', season_error = '', season_next = 1, season_by = ?, season_asked = ?, season_length = ?, auto_days = ?, auto_by = ?, length = ?, level = CASE WHEN ? THEN ? ELSE level END, ideas_wanted = 0, start_first = NULL WHERE slug = ?")
       .bind(transcript(chat, a, name || undefined), runnerOf(who), t, parseInt(a.size), days, runnerOf(who), length, chat.show ? 0 : 1, levelOf(a.level).key, slug),
-    did(env, `s:${slug}`, who, "Told the writers what the story is about. They are planning the season."),
+    did(env, `s:${slug}`, who, "Told the writers what the story is about. They are planning the first story."),
   ]);
-  return redirect(`/projects/${slug}/story`, `Thank you. ${await engineNote(env, who)}`);
+  return redirect(`/projects/${slug}`, `Thank you. ${await engineNote(env, who)}`);
 }
 /** A name until the story has one: the season's title takes its place. */
 const untitled = (genre: string): string => `New ${GENRES.find(([k]) => k === genre)?.[1].toLowerCase() ?? "story"} show`;
 
 // ---------- the season ----------
 
-export interface Step { n: number; title: string; pitch: string; because: string; changes: string; when?: string; feels?: string; cast?: string[]; places?: string[] }
+export interface Step { n: number; title: string; pitch: string; because: string; changes: string; when?: string; feels?: string; cast?: string[]; places?: string[]; own?: boolean }
 interface Thread { id: string; what: string; opens: number; grows?: number[]; pays: number; how?: string }
 export interface Season { title: string; heart: string; question: string; ending: string; number?: number; lead: { name: string; wants: string; needs: string; believes: string };
   people?: { name: string; wants: string; hides: string; changes: string }[]; threads: Thread[]; episodes: Step[]; asks?: { question: string; assumed: string }[]; bolder?: { idea: string; why: string }[]; new?: { characters?: { name: string; who: string; look: string }[]; places?: { key: string; look: string }[] }; editor?: { score: number; passed: boolean; notes?: string[] } }
@@ -202,49 +202,69 @@ export function seasonFromEngine(x: any): string | null {
 export async function takeSeason(env: Env, slug: string, body: any, cloud: string): Promise<{ error?: string }> {
   const s = await env.DB.prepare("SELECT slug, name, genre, season, season_status, season_asked FROM shows WHERE slug = ?").bind(slug).first<StoryRow & { season_asked: string }>();
   if (!s) return { error: "no such show" };
-  const newer = s.season_asked !== String(body.asked ?? "");
+  const old = seasonOf(s), newer = s.season_asked !== String(body.asked ?? "");
   if (typeof body.failed === "string") {
     if (!newer) await env.DB.batch([
       env.DB.prepare("UPDATE shows SET season_status = 'failed', season_error = ? WHERE slug = ?").bind(body.failed.slice(0, 300), slug),
-      noteStatement(env, `s:${slug}`, "step", "The storyline could not be planned.", { author: cloud, status: "failed" })]);
+      noteStatement(env, `s:${slug}`, "step", "The story could not be planned.", { author: cloud, status: "failed" })]);
     return {};
   }
   const season = seasonFromEngine(body.season);
   if (!season) return { error: "bad season" };
+  const first = (JSON.parse(season) as Season).episodes[0].n, before = old && first > old.episodes[old.episodes.length - 1].n;  // the next story: the one before it is kept
   const rename = s.name === untitled(s.genre) ? (JSON.parse(season) as Season).title.slice(0, 80) : s.name;
   await env.DB.batch([
-    env.DB.prepare("UPDATE shows SET season = ?, season_status = ?, season_note = CASE WHEN ? THEN season_note ELSE '' END, season_error = '', settings_dirty = CASE WHEN name <> ? THEN 1 ELSE settings_dirty END, name = ? WHERE slug = ?")
-      .bind(season, newer ? "wanted" : "draft", newer ? 1 : 0, rename, rename, slug),
-    noteStatement(env, `s:${slug}`, "step", "The storyline is ready for you to read.", { author: cloud })]);
+    ...(before ? [env.DB.prepare("INSERT OR REPLACE INTO story_arcs (show, first, season, ended_at) SELECT slug, ?, season, ? FROM shows WHERE slug = ?").bind(old.episodes[0].n, now(), slug)] : []),
+    env.DB.prepare("UPDATE shows SET season = ?1, season_status = ?2, season_note = CASE WHEN ?3 THEN season_note ELSE '' END, season_next = CASE WHEN ?3 THEN season_next ELSE 0 END, season_error = '', settings_dirty = CASE WHEN name <> ?4 THEN 1 ELSE settings_dirty END, name = ?4 WHERE slug = ?5")
+      .bind(season, newer ? "wanted" : "draft", newer ? 1 : 0, rename, slug),
+    noteStatement(env, `s:${slug}`, "step", before ? `The next story is ready for you to read: ${(JSON.parse(season) as Season).title}.` : "The story is ready for you to read.", { author: cloud })]);
   return {};
 }
 
-interface Made { id: string; step: number; status: string; memory: string }
+/** The stories of a show before its newest one, in order. */
+export const arcsOf = async (env: Env, slug: string): Promise<Season[]> =>
+  (await env.DB.prepare("SELECT season FROM story_arcs WHERE show = ? ORDER BY first").bind(slug).all<{ season: string }>()).results.map((r) => JSON.parse(r.season));
+
+export interface Made { id: string; step: number; status: string; memory: string; art?: string }
+export const isMade = (e: Made | undefined): boolean => Boolean(e) && e!.status !== "rejected";
 /** The episode that stands for each step: the newest one. */
-async function madeOf(env: Env, slug: string): Promise<Map<number, Made>> {
-  const rows = (await env.DB.prepare("SELECT id, step, status, memory FROM episodes WHERE series = ? AND step > 0 ORDER BY created_at, id").bind(slug).all<Made>()).results;
+export async function madeOf(env: Env, slug: string, art = "''"): Promise<Map<number, Made>> {
+  const rows = (await env.DB.prepare(`SELECT id, step, status, memory, ${art} AS art FROM episodes WHERE series = ? AND step > 0 ORDER BY created_at, id`).bind(slug).all<Made>()).results;
   return new Map(rows.map((e) => [e.step, e]));
 }
 
-export type Next = { step: Step } | { wait: string; href?: string } | { over: true };
-/** What comes next in a show's story; null for a show without a storyline. One step at a time and in order: the writers of a step
- *  need to know how the one before really went. */
+/** What the writers plan from. In place of a suggestion that wasn't wanted, they go on from the story before it. */
+export async function planFrom(env: Env, slug: string, s: { season: string; season_next: number } | null): Promise<{ season: Season | null; arcs: Season[] }> {
+  const season = s && seasonOf(s), arcs = await arcsOf(env, slug);
+  if (!season || !s.season_next) return { season, arcs };
+  const made = await madeOf(env, slug);
+  return season.episodes.some((e) => isMade(made.get(e.n))) ? { season, arcs } : { season: arcs.pop() ?? null, arcs };
+}
+
+export type Next = { step: Step } | { wait: string; href?: string; episode?: string } | { over: true; approved: boolean };
+/** What comes next in a show's story; null for a show without one. One step at a time and in order, through every story of the show:
+ *  the writers of a step need to know how the one before really went. */
 export async function nextStep(env: Env, slug: string): Promise<Next | null> {
   const s = await env.DB.prepare("SELECT season, season_status FROM shows WHERE slug = ?").bind(slug).first<{ season: string; season_status: string }>();
   if (!s?.season_status) return null;
-  const href = `/projects/${slug}/story`, season = seasonOf(s);
-  if (s.season_status === "wanted") return { wait: "The writers are still working on the storyline.", href };
-  if (s.season_status === "failed") return { wait: "The storyline could not be planned. Open it to try again.", href };
-  if (s.season_status !== "approved" || !season) return { wait: "The storyline is waiting for your yes.", href };
-  const made = await madeOf(env, slug);
-  for (const step of season.episodes) {
-    const e = made.get(step.n);
-    if (!e || e.status === "rejected") return { step };
-    if (e.status === "script_ready") return { wait: `The script of episode ${step.n} is waiting for you to read it.`, href: `/episodes/${encodeURIComponent(e.id)}/script` };
-    if (["failed", "stopped"].includes(e.status)) return { wait: `Episode ${step.n} needs a hand first. The story goes in order.`, href: `/episodes/${encodeURIComponent(e.id)}` };
-    if (!["awaiting_approval", "approved"].includes(e.status)) return { wait: `Episode ${step.n} is still being made. The next one needs to know how it goes.`, href: `/episodes/${encodeURIComponent(e.id)}` };
-  }
-  return { over: true };
+  const href = `/projects/${slug}`, season = seasonOf(s), made = await madeOf(env, slug);
+  const within = (steps: Step[]): Next | null => {
+    for (const step of steps) {
+      const e = made.get(step.n);
+      if (!e || e.status === "rejected") return { step };
+      const at = `/episodes/${encodeURIComponent(e.id)}`;
+      if (e.status === "script_ready") return { wait: `The script of episode ${step.n} is waiting for you to read it.`, href: `${at}/script`, episode: e.id };
+      if (["failed", "stopped"].includes(e.status)) return { wait: `Episode ${step.n} needs a hand first. The story goes in order.`, href: at, episode: e.id };
+      if (!["awaiting_approval", "approved"].includes(e.status)) return { wait: `Episode ${step.n} is still being made. The next one needs to know how it goes.`, href: at, episode: e.id };
+    }
+    return null;
+  };
+  const before = within((await arcsOf(env, slug)).flatMap((a) => a.episodes));  // one that was rejected after its story ended
+  if (before) return before;
+  if (s.season_status === "wanted") return { wait: "The writers are still working on the story.", href };
+  if (s.season_status === "failed") return { wait: "The story could not be planned. Open it to try again.", href };
+  if (s.season_status !== "approved" || !season) return { wait: "The story is waiting for your yes.", href };
+  return within(season.episodes) ?? { over: true, approved: season.episodes.every((e) => made.get(e.n)?.status === "approved") };
 }
 
 /** Starts the next step. Returns the new episode's id, or null when there is none to start now. */
@@ -253,68 +273,46 @@ export async function startStep(env: Env, slug: string, who: string, o: { length
   return next && "step" in next ? queueEpisode(env, slug, `${next.step.title}\n${next.step.pitch}${extra}`, who, { ...o, step: next.step.n }) : null;
 }
 
-/** Asks for a plan, a change to it, or the next season. */
+/** Asks for a change to the story that is there. */
 export const askSeason = (env: Env, slug: string, who: string, note = "") =>
-  env.DB.prepare("UPDATE shows SET season_status = 'wanted', season_note = ?, season_error = '', season_by = ?, season_asked = ? WHERE slug = ?").bind(note, runnerOf(who), now(), slug);
+  env.DB.prepare("UPDATE shows SET season_status = 'wanted', season_next = 0, season_note = ?, season_error = '', season_by = ?, season_asked = ? WHERE slug = ?").bind(note, runnerOf(who), now(), slug);
+/** Asks for the next story, or another one in place of a suggestion, with what the owner wants in it. */
+const askNext = (env: Env, slug: string, runner: string, note: string, size = 0) =>
+  env.DB.prepare("UPDATE shows SET season_status = 'wanted', season_next = 1, season_note = ?1, next_wish = '', season_error = '', season_by = ?2, season_asked = ?3, season_length = CASE WHEN ?4 > 0 THEN ?4 ELSE season_length END WHERE slug = ?5").bind(note, runner, now(), size, slug);
 
-// ---------- pages ----------
-
-const STATE: Record<string, [string, string]> = { wanted: ["running", "Being planned"], draft: ["awaiting_approval", "Waiting for your yes"], approved: ["approved", "Approved"], failed: ["failed", "Failed"] };
-
-/** The story on the show's own page: where it stands and the one thing to do next. */
-export async function storyCard(env: Env, s: StoryRow, outside = true): Promise<string> {
-  const base = `/projects/${esc(s.slug)}/story`, season = seasonOf(s), next = await nextStep(env, s.slug);
-  if (!next) return `<div class="card"><h3>This show has no storyline yet</h3><p>Answer a few short questions, and the writers plan a whole season: one story, step by step, with an ending.</p><div class="row">${form(`${base}/chat`, "Tell the writers", "main")}</div></div>`;
-  const [cls, words] = STATE[s.season_status], at = "step" in next ? next.step.n : 0;
-  const what = "step" in next ? `<h3>Next: episode ${next.step.n}, ${esc(next.step.title)}</h3><p>${esc(next.step.pitch)}</p>` : "wait" in next ? `<p>${esc(next.wait)}</p>` : `<p>Every episode of this season is made.</p>`;
-  return `<div class="card"><p style="margin-top:0"><span class="chip ${cls}">${words}</span>${season && at ? ` <small>${at - season.episodes[0].n} of ${season.episodes.length} made</small>` : ""}</p>${season && outside ? `<p><b>${esc(season.title)}.</b> ${esc(season.question)}</p>` : ""}${what}
-    <div class="row">${"step" in next ? form(`${base}/next`, `Make episode ${next.step.n}`, "main") : "over" in next ? form(`${base}/season`, "Plan the next season", "main") : ""}${outside || ("wait" in next && next.href?.startsWith("/episodes/")) ? `<a class="btn${s.season_status === "draft" ? " main" : ""}" href="${"wait" in next && next.href ? esc(next.href) : base}">${s.season_status === "draft" ? "Read it" : "wait" in next && next.href && next.href !== `/projects/${s.slug}/story` ? "Open the episode" : "Open the storyline"}</a>` : ""}</div></div>`;
+/** When every episode of a story is approved, the writers think of the next one by themselves. It waits for the owner's yes like the first. */
+export async function suggestNext(env: Env, slug: string, runner: string): Promise<boolean> {
+  const next = await nextStep(env, slug);
+  if (!next || !("over" in next) || !next.approved) return false;
+  const s = await env.DB.prepare("SELECT next_wish FROM shows WHERE slug = ?").bind(slug).first<{ next_wish: string }>();
+  await env.DB.batch([askNext(env, slug, runner, s!.next_wish), did(env, `s:${slug}`, runner, "This story is complete. The writers are thinking of the next one, and it waits for a yes.")]);
+  return true;
+}
+/** The same for every story that ended unseen, on the keys it was planned with. Asked by each cloud run. */
+export async function suggestDue(env: Env, runner: string): Promise<void> {
+  for (const { slug } of (await env.DB.prepare("SELECT slug FROM shows WHERE season_status = 'approved' AND status = 'ready' AND season_by = ?").bind(runner).all<{ slug: string }>()).results) await suggestNext(env, slug, runner);
 }
 
-async function storyPage(env: Env, slug: string, msg: string): Promise<Response> {
-  const s = await env.DB.prepare("SELECT * FROM shows WHERE slug = ?").bind(slug).first<StoryRow & { run_by?: string }>();
-  if (!s) return notFound("/projects", "See all shows");
-  const base = `/projects/${esc(slug)}/story`, season = seasonOf(s), made = await madeOf(env, slug), o = { msg, back: [`/projects/${slug}`, s.name] as [string, string], heading: false };
-  const talk = s.talk ? `<details><summary>What you told the writers</summary><p class="pre">${esc(s.talk.replace(/^Asked: /gm, "").replace(/^Answer: /gm, "→ "))}</p></details>` : "";
-  const state = s.season_status === "wanted" ? `<div class="card track"><p class="nowline">${season ? "The writers are changing the storyline." : "The writers are planning your season."}</p><p>They plan every episode, a story editor looks for holes, and they fix them. It comes with the cloud's next run, and this page updates by itself.</p>${s.season_note ? `<p class="muted">You asked: ${esc(s.season_note)}</p>` : ""}</div>`
-    : s.season_status === "failed" ? `<div class="card"><p class="bad">The storyline could not be planned. ${esc(s.season_error)}</p>${form(`${base}/again`, "Try again", "main")}</div>` : "";
-  if (!season) return page(`The story of ${s.name}`, "/projects", `<h1>The story of ${esc(s.name)}</h1>${live("state", state || await storyCard(env, s))}${talk}`, { ...o, poll: s.season_status === "wanted" ? 15 : undefined });
-  const thread = (n: number) => season.threads.flatMap((t) => (t.opens === n ? [`Plants: ${t.what}`] : t.pays === n ? [`Pays off: ${t.what}. ${t.how ?? ""}`] : t.grows?.includes(n) ? [`Comes back: ${t.what}`] : []));
-  const steps = season.episodes.map((e, i) => {
-    const m = made.get(e.n), memory = m?.memory ? JSON.parse(m.memory) : null;
-    return `<li class="${m && m.status !== "rejected" ? "past" : ""}"><span class="dot"></span><div><h3>${e.n}. ${esc(e.title)}${m ? ` <a class="chip ${esc(m.status)}" href="/episodes/${encodeURIComponent(m.id)}">${esc(STATUS_WORDS[m.status] ?? m.status)}</a>` : ""}</h3>
-      ${e.when ? `<p class="cause">${esc(e.when)}</p>` : ""}<p class="cause">${i ? "Why it happens: " : ""}${esc(e.because)}</p><p>${esc(e.pitch)}</p><p><b>What changes:</b> ${esc(e.changes)}</p>
-      ${memory ? `<p><b>What really happened:</b> ${esc(memory.happened)}</p>` : ""}${thread(e.n).length ? `<details><summary>Threads</summary><ul>${thread(e.n).map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>` : ""}</div></li>`;
-  }).join("");
-  const ideas = (season.bolder ?? []).map((b, i) => `<div class="idea"><p><b>${esc(b.idea)}</b><br>${esc(b.why)}</p><form method="post" action="${base}/change"><input type="hidden" name="bold" value="${i}"><button>Build this in</button></form></div>`).join("");
-  const fresh = [...(season.new?.characters ?? []).map((c) => `<p><b>${esc(c.name)}</b>, ${esc(c.who)}. ${esc(c.look)}</p>`), ...(season.new?.places ?? []).map((w) => `<p><b>${esc(w.key.replaceAll("_", " "))}</b>, a place. ${esc(w.look)}</p>`)];
-  const draft = s.season_status === "draft", asks = season.asks ?? [], low = season.editor && !season.editor.passed;
-  const change = s.season_status === "wanted" ? "" : `<h2 id="change">${draft ? "Something not right?" : "Change what comes next"}</h2><form method="post" action="${base}/change" class="card">
-      ${draft ? asks.map((q, i) => `<label>${esc(q.question)} <small>I assumed: ${esc(q.assumed)}</small><input type="text" name="ask${i}" maxlength="400" placeholder="Leave empty if that is fine"></label>`).join("") : ""}
-      <label>${draft && asks.length ? "Anything else?" : "Tell the writers"}<textarea name="note" rows="3" maxlength="2000" placeholder="Ammu should find out before the wedding, not after"></textarea></label><button>Send to the writers</button>
-      <p class="muted">They change that, and everything it breaks elsewhere.${made.size ? " Episodes already made stay as they are." : ""}</p></form>`;
-  return page(season.title, "/projects", `<h1>${esc(season.title)}</h1><p class="lead">${esc(season.question)}</p>${live("state", state || (s.season_status === "approved" ? await storyCard(env, s, false) : ""))}
-    <section class="card"><p style="margin-top:0"><small>What it is really about</small><br><b>${esc(season.heart)}</b></p>
-      <p><small>${esc(season.lead.name)} wants</small><br>${esc(season.lead.wants)}</p><p><small>But needs</small><br>${esc(season.lead.needs)}</p><p><small>And wrongly believes</small><br>${esc(season.lead.believes)}</p></section>
-    ${fresh.length ? `<div class="card"><p><b>New in this season</b></p>${fresh.join("")}<p><small>Each is built once, when the first episode that needs them is made.</small></p></div>` : ""}
-    ${season.people?.length ? `<details class="card fold"><summary>The people around ${esc(season.lead.name)}</summary>${season.people.map((p) => `<p><b>${esc(p.name)}</b> wants ${esc(p.wants)}. Hides: ${esc(p.hides)}. Changes: ${esc(p.changes)}.</p>`).join("")}</details>` : ""}
-    <h2>${count(season.episodes.length, "episode")}, one story</h2><ol class="stops story">${steps}</ol>
-    <section class="card"><p style="margin:0"><small>How it ends</small><br>${esc(season.ending)}</p></section>
-    ${low ? `<details class="card fold"><summary>The story editor still has doubts: ${season.editor!.score} out of 10</summary><ul>${(season.editor!.notes ?? []).map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>` : ""}
-    ${draft ? `<div class="decide"><div class="row">${form(`${base}/yes`, "Yes, this is our story", "go")}<a class="btn" href="#change">Change it</a></div></div>` : ""}${draft && ideas ? `<h2>Bolder, if you like</h2><div class="card">${ideas}</div>` : ""}${change}${talk}`, { ...o, poll: s.season_status === "wanted" ? 15 : undefined });
-}
+// ---------- what the owner can do with it ----------
+
+/** In place of the story, on the page of a show that has none. */
+export const noStory = (slug: string): string => `<div class="card"><h3>This show has no story yet</h3><p>Answer a few short questions, and the writers plan one story of about eight episodes, with an ending. When it is told, they suggest the next.</p><div class="row">${form(`/projects/${esc(slug)}/story/chat`, "Tell the writers", "main")}</div></div>`;
 
 async function storyAction(request: Request, env: Env, slug: string, action: string, who: string): Promise<Response> {
-  const s = await env.DB.prepare("SELECT * FROM shows WHERE slug = ? AND kind = 'series'").bind(slug).first<StoryRow & { status: string }>(), at = `/projects/${slug}/story`;
+  const s = await env.DB.prepare("SELECT * FROM shows WHERE slug = ? AND kind = 'series'").bind(slug).first<StoryRow & { status: string; season_next: number; next_wish: string }>(), at = `/projects/${slug}`;
   if (!s) return redirect("/projects", "That show is not here.");
+  if (action === "chat" && s.season_status) return redirect(at, "This show has its story already.");
   if (action === "chat") return redirect(`/projects/new/${(await openChat(env, slug, who)).id}`);
+  let f = new FormData();
+  try { f = await request.formData(); } catch { /* a button without fields */ }
+  const get = (k: string, n: number) => String(f.get(k) ?? "").trim().slice(0, n), size = SIZES.includes(Number(get("size", 3))) ? Number(get("size", 3)) : 0;
   if (action === "yes") {
-    const r = await env.DB.prepare("UPDATE shows SET season_status = 'approved' WHERE slug = ? AND season_status = 'draft'").bind(slug).run();
-    if (!r.meta.changes) return redirect(at, "There is no storyline waiting for a yes.");
-    await did(env, `s:${slug}`, who, "Said yes to the storyline.").run();
+    const r = await env.DB.prepare("UPDATE shows SET season_status = 'approved', season_by = ? WHERE slug = ? AND season_status = 'draft'").bind(runnerOf(who), slug).run();
+    if (!r.meta.changes) return redirect(at, "There is no story waiting for a yes.");
+    await did(env, `s:${slug}`, who, `Said yes to the story${s.season ? `: ${seasonOf(s)!.title}` : ""}.`).run();
     if (s.status !== "ready") return redirect(at, "It's a yes. Episodes start once the cast is painted.");
     const id = s.auto_days ? await startStep(env, slug, who) : null;
-    return id ? redirect(`/episodes/${id}`, `It's a yes, and the next episode has started. ${await engineNote(env, who)}`) : redirect(at, "It's a yes. Start the first episode when you like.");
+    return id ? redirect(`/episodes/${id}`, `It's a yes, and the next episode has started. ${await engineNote(env, who)}`) : redirect(at, "It's a yes. Start its first episode when you like.");
   }
   if (action === "next") {
     if (s.status !== "ready") return redirect(at, "The show is not ready yet: its cast is still being painted.");
@@ -322,20 +320,35 @@ async function storyAction(request: Request, env: Env, slug: string, action: str
     return id ? redirect(`/episodes/${id}`, `Episode started. ${await engineNote(env, who)}`) : redirect(at, next && "wait" in next ? next.wait : "There is no episode to start.");
   }
   if (action === "change") {
-    let f: FormData;
-    try { f = await request.formData(); } catch { return redirect(at, "That did not send. Try again."); }
-    const season = seasonOf(s), get = (k: string, n: number) => String(f.get(k) ?? "").trim().slice(0, n);
+    const season = seasonOf(s);
     const note = [...(season?.asks ?? []).map((q, i) => (get(`ask${i}`, 400) ? `You asked: ${q.question} Answer: ${get(`ask${i}`, 400)}` : "")), get("note", 2000), season?.bolder?.[Number(get("bold", 2) || -1)]?.idea ?? ""].filter(Boolean).join("\n");
     if (!note) return redirect(at, "Write what should change first.", "#change");
-    if (!season) return redirect(at, "There is no storyline to change yet.");
+    if (!season) return redirect(at, "There is no story to change yet.");
+    if (s.season_status === "wanted" && s.season_next) return redirect(at, "The writers are on a new story right now. Change it when you have read it.");
     const all = s.season_status === "wanted" && s.season_note ? `${s.season_note}\n${note}` : note;  // two wishes in a row are both kept
-    await env.DB.batch([askSeason(env, slug, who, all), did(env, `s:${slug}`, who, `Asked the writers to change the storyline: ${note}`)]);
+    await env.DB.batch([askSeason(env, slug, who, all), did(env, `s:${slug}`, who, `Asked the writers to change the story: ${note}`)]);
     return redirect(at, `Sent to the writers. ${await engineNote(env, who)}`);
   }
-  if (action === "again" || action === "season") {
-    const next = await nextStep(env, slug), good = action === "again" ? s.season_status === "failed" : next && "over" in next;
-    if (!good) return redirect(at, "The writers can't do that now.");
-    await env.DB.batch([askSeason(env, slug, who, action === "again" ? s.season_note : ""), did(env, `s:${slug}`, who, action === "again" ? "Asked for the storyline again." : "Asked for the next season.")]);
+  if (action === "wish") {  // kept until this story ends
+    await env.DB.batch([env.DB.prepare("UPDATE shows SET next_wish = ?, season_length = CASE WHEN ? > 0 THEN ? ELSE season_length END WHERE slug = ?").bind(get("note", 1000), size, size, slug),
+      ...(get("note", 1000) && get("note", 1000) !== s.next_wish ? [did(env, `s:${slug}`, who, `Left a wish for the next story: ${get("note", 1000)}`)] : [])]);
+    return redirect(at, "Kept. The writers get it when this story ends.", "#after");
+  }
+  if (action === "again") {
+    if (s.season_status !== "failed") return redirect(at, "It didn't fail, so there is nothing to try again.");
+    await env.DB.batch([s.season_next ? askNext(env, slug, runnerOf(who), s.season_note) : askSeason(env, slug, who, s.season_note), did(env, `s:${slug}`, who, "Asked the writers to try again.")]);
+    return redirect(at, `Asked. ${await engineNote(env, who)}`);
+  }
+  if (action === "keep") {
+    const r = await env.DB.prepare("UPDATE shows SET season_status = 'draft', season_note = '', season_error = '', season_next = 0 WHERE slug = ? AND season_status = 'failed' AND season <> ''").bind(slug).run();
+    return redirect(at, r.meta.changes ? "Kept as it was. Say yes to go on." : "There is nothing to keep.");
+  }
+  if (action === "season" || action === "other") {
+    const next = await nextStep(env, slug), season = seasonOf(s);
+    if (action === "season" ? !(next && "over" in next) : s.season_status !== "draft" || !season) return redirect(at, "The writers can't do that now.");
+    const note = [action === "other" ? `Not this one, which was turned down: "${season!.title}" (${season!.question}). Bring a clearly different story.` : "", get("note", 1000)].filter(Boolean).join("\n");
+    if (action === "other" && (await planFrom(env, slug, { season: s.season, season_next: 1 })).season?.episodes[0].n === season!.episodes[0].n) return redirect(at, "Some of its episodes are already made, so it can only be changed.");
+    await env.DB.batch([askNext(env, slug, runnerOf(who), note, size), did(env, `s:${slug}`, who, action === "other" ? `Asked for a different story than ${season!.title}.` : "Asked for the next story.")]);
     return redirect(at, `Asked. ${await engineNote(env, who)}`);
   }
   return redirect(at);
@@ -358,8 +371,10 @@ export async function handleStory(request: Request, env: Env, who: string): Prom
     if (length === null) return redirect(`/projects/new/${chat.id}`, BAD_LENGTH, "#now");
     return request.method === "POST" ? finish(env, chat, who, planned(String(f.get("length") ?? ""))) : chatPage(env, chat, msg, who, length);
   }
-  const m = /^\/projects\/([a-z0-9-]+)\/story(?:\/(chat|yes|next|change|again|season))?$/.exec(path);
+  const ed = /^\/projects\/([a-z0-9-]+)\/story\/edit(?:\/(\d{1,4}))?$/.exec(path);
+  if (ed) return request.method === "POST" ? saveEdit(request, env, ed[1], Number(ed[2] ?? 0), who) : editPage(env, ed[1], Number(ed[2] ?? 0), msg);
+  const m = /^\/projects\/([a-z0-9-]+)\/story(?:\/(chat|yes|next|change|again|season|other|wish|keep))?$/.exec(path);
   if (!m) return null;
-  if (request.method === "GET" && !m[2]) return storyPage(env, m[1], msg);
+  if (request.method === "GET") return redirect(`/projects/${m[1]}`, msg, "#story");  // the story is the series' own page now
   return request.method === "POST" && m[2] ? storyAction(request, env, m[1], m[2], who) : null;
 }
