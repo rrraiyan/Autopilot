@@ -30,7 +30,7 @@ from autopilot.builders import air, make, recipes, studio
 from autopilot.checks import ffmpeg_exe
 from autopilot.render import Shot, render_window
 from autopilot.sitcom import acts, cards, fluid, limbs, rig, sounds, stage
-from autopilot.sitcom.voices import character
+from autopilot.sitcom.voices import character, line_path
 from autopilot.timeline import Spoken
 from autopilot.voice import join_wavs
 
@@ -64,6 +64,7 @@ class Line:
     offscreen: bool = False
     act: dict = field(default_factory=dict)  # {"do": "give", "who", "to", "what"}, right after the line (see acts.py)
     holds: dict = field(default_factory=dict)  # cast key -> what they hold from this line on
+    take: int = 0  # how often its recording was asked for again
 
     @property
     def gap(self) -> float:
@@ -124,9 +125,17 @@ def load_lines(ep: dict, cast: dict) -> list[Line]:
                             pause=pause_of(ln), reactions={character(cast, w): face for w, face in (ln.get("reactions") or {}).items()},
                             show=ln.get("show") or {}, sound=ln.get("sound") or "", moves=(bool(ln.get("enter")), bool(ln.get("exit"))),
                             offscreen=bool(ln.get("offscreen")), act={k: character(cast, v) if k in ("who", "to") else v for k, v in (ln.get("act") or {}).items()},
-                            holds={character(cast, w): what for w, what in (ln.get("holds") or {}).items()}))
+                            holds={character(cast, w): what for w, what in (ln.get("holds") or {}).items()}, take=ln.get("take", 0)))
             n += 1
     return out
+
+
+def recordings(lines: list[Line], folder: Path, cast: dict) -> list[Path]:
+    """Each line's own recording; one of an older wording or take can lie beside it."""
+    def of(ln):
+        own = line_path(folder, ln.n, ln.who, ln.text, cast["characters"][ln.who].get("voice", ""), ln.take)
+        return own if own.exists() else sorted(folder.glob(f"{ln.n:02d}_*.wav"))[-1]
+    return [of(ln) for ln in lines]
 
 
 def beds_of(ep: dict) -> dict:
@@ -780,7 +789,7 @@ def main(argv=None) -> int:
     ep = json.loads(a.episode.read_text(encoding="utf-8"))
     cast = json.loads(a.cast.read_text(encoding="utf-8"))
     lines = load_lines(ep, cast)
-    wavs = [sorted(a.voices.glob(f"{ln.n:02d}_*.wav"))[-1] for ln in lines]
+    wavs = recordings(lines, a.voices, cast)
     a.out.mkdir(parents=True, exist_ok=True)
     audio = a.out / "episode.wav"
     loud = join_voices(lines, wavs, audio, beds_of(ep))

@@ -71,11 +71,11 @@ describe("an episode's page", () => {
     await episode("e1", "approved", "done");
     await run("INSERT INTO posts (show, episode, n, type, slot_at, created_at, updated_at) VALUES ('s1', 'e1', 0, 'video', '2099-01-01T00:00:00Z', '', ''), ('s1', 'e1', 1, 'short', '2099-01-02T00:00:00Z', '', '')");
     const html = await text("/episodes/e1");
-    for (const t of ["Record all the voices again", "Add the movement and music again", "Draw the video again", "Make the Shorts again"]) expect(html).toContain(t);
-    expect(html.indexOf("Make one part again")).toBeLessThan(html.indexOf("Every stage"));
+    for (const t of ["Record all the voices again", "Add the movement and music again", "Draw the video again", "Make the Shorts again", "Check the story again", "Write a new script"]) expect(html).toContain(t);
+    expect(html.indexOf("Redo a step")).toBeLessThan(html.indexOf("Every stage"));
     expect(await press("/episodes/e1/redo", { part: "pictures" })).toContain("Asked to add the movement and music again");
     expect(await one("SELECT status, resume, redo FROM episodes")).toEqual({ status: "awaiting_approval", resume: 1, redo: "pictures" });
-    expect(await one("SELECT COUNT(*) AS n FROM posts")).toEqual({ n: 0 }); // the old version never goes out
+    expect((await env.DB.prepare("SELECT n FROM posts").all()).results).toEqual([{ n: 1 }]); // the old version never goes out; an approved Short keeps its place, held back
     expect(await text("/episodes/e1")).toContain("In line to add the movement and music again");
     expect(await text("/episodes/e1")).not.toContain("/episodes/e1/approve");
     expect(await press("/episodes/e1/approve")).toContain("about to be made again");

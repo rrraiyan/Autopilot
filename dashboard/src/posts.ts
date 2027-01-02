@@ -14,6 +14,7 @@ const LEAD = 30 * 60_000; // the engine needs time to upload before a publishing
 const AHEAD = DAY; // uploaded at most this long before going live, so there is time to change your mind
 const SOON = 4 * 3600_000; // this close, the upload is started now instead of at the cloud's next check
 const STALE = 2 * 3600_000;
+const MAKING = ["queued", "running", "waiting", "paused", "script_ready", "stopped", "failed"]; // an episode that is made again: its Shorts may be about to change
 const TOO_LATE = 12 * 3600_000; // a time picked by hand that went by this long ago is asked about, not sent as a surprise
 const SLUG = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
@@ -160,7 +161,7 @@ export const ON_YOUTUBE = " It is already on YouTube: remove it in YouTube Studi
 
 const DUE = `SELECT p.*, CASE WHEN p.n = 0 THEN COALESCE(NULLIF(e.post_title,''), e.title) ELSE s.title END AS title,
   CASE WHEN p.n = 0 THEN e.post_description ELSE s.description END AS description, CASE WHEN p.n = 0 THEN e.post_tags ELSE s.tags END AS tags,
-  COALESCE(s.stamp, '') AS stamp, CASE WHEN p.n = 0 THEN e.video_key ELSE '' END AS file_key, w.genre, w.language, CASE WHEN p.n = 0 THEN e.status ELSE s.status END AS decision,
+  COALESCE(s.stamp, '') AS stamp, CASE WHEN p.n = 0 THEN e.video_key ELSE '' END AS file_key, w.genre, w.language, CASE WHEN p.n = 0 THEN e.status ELSE s.status END AS decision, e.status AS episode_status, e.resume,
   v.id AS vid, v.status AS vstatus, v.metadata, v.files
   FROM posts p JOIN shows w ON w.slug = p.show LEFT JOIN episodes e ON e.id = p.episode LEFT JOIN shorts s ON s.episode = p.episode AND s.n = p.n AND p.n > 0 LEFT JOIN videos v ON p.episode = 'explainer-' || v.id`;
 
@@ -186,7 +187,7 @@ async function dueOf(env: Env, show: string): Promise<any[]> {
   const out = [];
   for (const r of rows) {
     const p = toSend(r);
-    if (!p) continue;
+    if (!p || (p.n && (p.resume || MAKING.includes(p.episode_status)))) continue;
     if (p.now_cut !== p.cut) await fail("id = ? AND status = 'scheduled'", "The video changed after it was added to the queue. Watch it, then add it again.", t, p.id);
     else out.push(p);
   }

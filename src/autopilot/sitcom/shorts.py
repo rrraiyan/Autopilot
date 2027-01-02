@@ -102,16 +102,16 @@ def digest(*parts) -> str:
 
 
 def choose(llm, show, lines: list, out: Path) -> dict:
-    """Claude's choice for exactly these recordings; asked once and kept in shorts.json."""
+    """Claude's choice for this episode; asked once and kept in shorts.json, also when a line is said again or reworded, as
+    long as the same moments still have the right length."""
     from autopilot.writers_room import ask_json
     keep = out / "shorts.json"
     listed = "\n".join(f"{ln.n}, {ln.start:.1f}-{ln.end:.1f}, scene {ln.scene + 1}, {ln.who}: {ln.text}" for ln in lines)
-    stamp = digest(PROMPT, listed)
+    stamp, (low, high) = digest(PROMPT, [[ln.scene, ln.who] for ln in lines]), how_many(lines[-1].end)
     if keep.exists():
         old = json.loads(keep.read_text(encoding="utf-8"))
-        if old.get("stamp") == stamp:
+        if old.get("stamp") == digest(PROMPT, listed) or old.get("stamp") == stamp and not check(old, lines, 1, 5):
             return old
-    low, high = how_many(lines[-1].end)
     g = show.profile
     answer = ask_json(llm, PROMPT.format(name=show.name, genre=g["label"].lower(), engine=g["engine"], speech=show.speech, lines=listed,
                                          low=low, high=high, shortest=SHORTEST, longest=LONGEST),
@@ -119,6 +119,13 @@ def choose(llm, show, lines: list, out: Path) -> dict:
     chosen = {"stamp": stamp, "episode": answer["episode"], "shorts": answer["shorts"]}
     save(out, chosen)
     return chosen
+
+
+def shown(ep: dict, lines: list, wavs: list[Path], s: dict) -> tuple:
+    """What a Short is drawn from: its scene and its recordings. One of a scene that stayed the same is not made or approved again."""
+    sc = ep["scenes"][lines[s["from_line"]].scene]
+    look = {**sc, "lines": [{k: v for k, v in ln.items() if k not in ("beat", "delivery", "say")} for ln in sc["lines"]]}
+    return look, [hashlib.sha256(w.read_bytes()).hexdigest()[:16] for w in wavs[s["from_line"]: s["to_line"] + 1]]
 
 
 def save(out: Path, chosen: dict) -> None:
@@ -189,7 +196,7 @@ def main(argv=None, llm=None, dash=None) -> int:
     ep = json.loads(a.episode.read_text(encoding="utf-8"))
     cast = json.loads(show.cast.read_text(encoding="utf-8"))
     lines = animate.load_lines(ep, cast)
-    wavs = [sorted(a.voices.glob(f"{ln.n:02d}_*.wav"))[-1] for ln in lines]
+    wavs = animate.recordings(lines, a.voices, cast)
     timed(lines, wavs)
     if llm is None:
         from autopilot import choices
@@ -198,7 +205,7 @@ def main(argv=None, llm=None, dash=None) -> int:
     audio, jobs, cut = a.out / "episode.wav", [], [n for n in [kept.cut(a.out)] if n]
     for n, s in enumerate(chosen["shorts"], 1):
         start, end = lines[s["from_line"]].start, lines[s["to_line"]].end + lines[s["to_line"]].pause + TAIL
-        video, key = a.out / f"short {n}.mp4", digest(DRAWING, chosen["stamp"], s["from_line"], s["to_line"], s["headline"], *cut)
+        video, key = a.out / f"short {n}.mp4", digest(DRAWING, s["from_line"], s["to_line"], s["headline"], *shown(ep, lines, wavs, s), *cut)
         if video.exists() and s.get("drawn") == key:
             continue
         # the tail must not let the next line's first sound in

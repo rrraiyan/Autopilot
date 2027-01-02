@@ -76,7 +76,13 @@ the recorded voices. That consistency is what makes a series watchable, and toda
   side, which viewers notice at once.
 - They can't move lips in time with recorded Bangla voices well enough.
 
-So shows keep their current animation. When paid credits are available, the plan is two settings, never a mix:
+So shows keep their current animation. A finished episode has its own **Fix scenes** page instead, free of charge: say what should
+change in a scene, have a line said again or reworded, and send it all together. An AI turns the words into what the drawing code
+can do (src/autopilot/sitcom/rescene.py) and the page says what it did and what was not possible. Scenes and lines that were not
+asked for come out the same, Shorts of unchanged scenes keep their approval, and the version before can be brought back. Every step
+on the episode's page has its own Redo too. The whole video is drawn again each time, from the same script and recordings.
+
+When paid credits are available, the plan is two settings, never a mix:
 
 1. **Drawn by code** (today's look).
 2. **Fully made by a paid studio model**, with Claude writing every shot's prompt from the script and the cast's reference

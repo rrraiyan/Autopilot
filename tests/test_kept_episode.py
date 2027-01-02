@@ -72,10 +72,10 @@ def test_the_video_is_drawn_again_only_when_something_it_is_made_of_changed(made
 
 
 @pytest.mark.parametrize("what, gone, left", [
-    ("voices", {"voices": 5, "drawn.txt": 1, "short 1.mp4": 1}, ["ready.json", "shorts.json", "episode.mp4"]),
-    ("voices:abbu", {"voices": 3, "drawn.txt": 1, "short 1.mp4": 1}, ["ready.json", "episode.mp4"]),
-    ("pictures", {"voices": 0, "drawn.txt": 1, "short 1.mp4": 1}, ["ready.json", "shorts.json"]),
-    ("drawing", {"voices": 0, "drawn.txt": 1, "short 1.mp4": 1}, ["ready.json", "shorts.json"]),
+    ("voices", {"voices": 5, "drawn.txt": 1}, ["ready.json", "shorts.json", "episode.mp4", "short 1.mp4"]),
+    ("voices:abbu", {"voices": 3, "drawn.txt": 1}, ["ready.json", "episode.mp4", "short 1.mp4"]),
+    ("pictures", {"voices": 0, "drawn.txt": 1}, ["ready.json", "shorts.json", "short 1.mp4"]),
+    ("drawing", {"voices": 0, "drawn.txt": 1}, ["ready.json", "shorts.json", "short 1.mp4"]),
     ("shorts", {"voices": 0, "short 1.mp4": 1, "shorts.json": 1}, ["ready.json", "drawn.txt", "episode.mp4"]),
 ])
 def test_redo_takes_out_one_part_and_never_the_script(made, what, gone, left):
