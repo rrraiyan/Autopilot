@@ -147,7 +147,7 @@ meter{width:100%;height:12px}.foot{margin-top:48px;color:var(--soft);font-size:1
 `;
 
 const MAIN: [string, string, string][] = [["/", "Home", "home"], ["/projects", "Shows", "shows"], ["/new", "Create", "add"], ["/calendar", "Schedule", "calendar"], ["/results", "Results", "results"]];
-const MORE: [string, string, string][] = [["/activity", "Activity", "activity"], ["/library", "Library", "library"], ["/ais", "AIs", "ais"], ["/settings", "Settings", "settings"]];
+const MORE: [string, string, string][] = [["/activity", "Activity", "activity"], ["/library", "Library", "library"], ["/rules", "Rule book", "library"], ["/ais", "AIs", "ais"], ["/settings", "Settings", "settings"]];
 /** Menu items that hold more than one page, each a tab at the top of it. */
 const SECTIONS: Record<string, [string, string][]> = {
   "/results": [["/results", "Results"], ["/comments", "YouTube replies"]],

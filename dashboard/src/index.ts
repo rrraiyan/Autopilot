@@ -7,6 +7,7 @@ import type { Env } from "./db";
 import { handleLog, handleLogApi } from "./log";
 import { handlePages } from "./pages";
 import { handleJoin, handleLogin } from "./password";
+import { handleRules, handleRulesApi } from "./rules";
 import { handleTeam } from "./team";
 import { handleStory } from "./story";
 import { handleStudio } from "./studio";
@@ -32,6 +33,8 @@ export default {
     if (shortsApi) return shortsApi;
     const episodesApi = await handleEpisodesApi(request, env);
     if (episodesApi) return episodesApi;
+    const rulesApi = await handleRulesApi(request, env);
+    if (rulesApi) return rulesApi;
     const logApi = (await handleLogApi(request, env)) ?? (await handleChoicesApi(request, env));
     if (logApi) return logApi;
     if (url.pathname.startsWith("/api/")) return handleApi(request, env);
@@ -43,6 +46,6 @@ export default {
     if (who instanceof Response) return who;
     const ais = (await handleAis(request, env, who)) ?? (await handleLog(request, env));
     if (ais) return ais;
-    return (await handleChannelPages(request, env, who)) ?? (await handleStory(request, env, who)) ?? (await handleShowPages(request, env, who)) ?? (await handleStudio(request, env, who)) ?? (await handleSubjects(request, env)) ?? (await handleTeam(request, env, who)) ?? (await handleCalendar(request, env, who)) ?? (await handleShortPages(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env, who);
+    return (await handleChannelPages(request, env, who)) ?? (await handleStory(request, env, who)) ?? (await handleShowPages(request, env, who)) ?? (await handleStudio(request, env, who)) ?? (await handleSubjects(request, env)) ?? (await handleRules(request, env, who)) ?? (await handleTeam(request, env, who)) ?? (await handleCalendar(request, env, who)) ?? (await handleShortPages(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env, who);
   },
 };

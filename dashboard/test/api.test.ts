@@ -29,13 +29,11 @@ async function newTopicAndVideo(title = "T") {
 }
 
 describe("settings", () => {
-  it("settings_api_rejects_other_keys", async () => {
-    for (const key of ["video_approval", "reply_approval", "topic_mode", "github_ref"]) {
-      expect((await post("/api/settings", { key, value: "off" })).status).toBe(400);
+  it("the_engine_cannot_change_settings", async () => {
+    for (const key of ["video_approval", "reply_approval", "topic_mode", "github_ref", "learned_notes"]) {
+      expect((await post("/api/settings", { key, value: "off" })).status).toBe(404);
     }
     expect((await state()).settings.video_approval).toBe("on");
-    expect((await post("/api/settings", { key: "learned_notes", value: "Short titles." })).status).toBe(200);
-    expect((await state()).settings.learned_notes).toBe("Short titles.");
   });
 });
 
@@ -222,15 +220,6 @@ describe("state", () => {
       { id: "c3", video_id: 1, category: "answered", text: "t", reply_status: "approved", reply: "Edited reply" },
     ]);
     expect(s.replies_posted_today).toBe(0);
-    expect(s.decisions).toEqual([]);
-  });
-
-  it("state_gives_the_explainer_engine_only_explainer_decisions", async () => {
-    const add = (kind: string, ref: string) =>
-      env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES (?, ?, 'edit', '', '', '', '2026-12-23')").bind(kind, ref).run();
-    for (const kind of ["video", "topic", "reply"]) await add(kind, "mine");
-    for (let i = 0; i < 60; i++) await add(["episode", "short", "post"][i % 3], "shows");
-    expect((await state()).decisions.map((d: any) => d.kind)).toEqual(["reply", "topic", "video"]);
   });
 
   it("state_lists_videos_with_recent_youtube_url", async () => {

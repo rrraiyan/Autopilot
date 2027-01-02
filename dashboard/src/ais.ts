@@ -70,7 +70,10 @@ export const EXPLAINER_JOBS: Job[] = [
 export const IMPROVE_JOBS: Job[] = [
   { id: "explainer.video", name: "Make moving shots", does: "Without a pick, the video AI you have a key for is used.", usual: "", kind: "video" },
   { id: "explainer.edit", name: "Change a picture (paid)", does: "Free changes always use the free picture AI. For paid ones, without a pick, the one you have a key for is used.", usual: "", kind: "edit" }];
-const JOBS = [...SHOW_JOBS, ...EXPLAINER_JOBS, ...IMPROVE_JOBS].filter((j) => j.kind);
+/** What turns people's comments into rules (rules.ts). */
+const RULE_JOBS: Job[] = [
+  { id: "learn.rules", name: "Learn from your comments", does: "Reads your comments, reasons and script changes, and writes the rules in the rule book.", usual: "gemini:gemini-3.8-flash", kind: "text" }];
+const JOBS = [...SHOW_JOBS, ...EXPLAINER_JOBS, ...IMPROVE_JOBS, ...RULE_JOBS].filter((j) => j.kind);
 const optionsOf = (j: Job): string[] => options(j.kind!, j.only);
 
 /** A choice the step can take: one it offers, or a model id typed for a service of the right kind that takes any model. */
@@ -170,17 +173,17 @@ export async function handleAis(request: Request, env: Env, who: string): Promis
     const note = rows === IMPROVE_JOBS ? "paid, priced per shot on each video's page" : paid ? `${paid} paid ${paid === 1 ? "step" : "steps"}` : "all free";
     return `<details class="card fold ais"${open ? " open" : ""}><summary><b>${esc(title)}</b> <small>${note}</small></summary>${rows.map((j) => field(j, mine.get(j.id)?.ai ?? "", services)).join("")}</details>`;
   };
-  const paid = paidOf([...SHOW_JOBS, ...EXPLAINER_JOBS], mine);
+  const paid = paidOf([...SHOW_JOBS, ...EXPLAINER_JOBS, ...RULE_JOBS], mine);
   const state = paid ? `<p class="lead">${paid} ${paid === 1 ? "step uses" : "steps use"} a paid AI; everything else is free. The video's log shows what each step cost.</p>` : `<p class="lead">Everything runs on free AIs. Pick a paid one for a step only where you want better quality: the free one takes over again if it fails.</p>`;
   const reset = paid ? `<form method="post" action="/ais"><input type="hidden" name="reset" value="1"><button>Use the free AIs everywhere</button></form>` : "";
   const known = keys ? `Keys your last run reported ${esc(when(keys.seen))}, Dhaka time: ${named(keys.services) || "none yet"}.` : "None of your runs has reported its keys yet, so every AI is shown as ready. Start any video or episode and this fills in.";
   const steps = (title: string, rows: Job[]) => `<optgroup label="${title}">${rows.filter((j) => j.kind && OPEN.some(([n]) => takes(j, n))).map((j) => `<option value="${j.id}">${esc(j.name)}</option>`).join("")}</optgroup>`;
   return page("AIs", "/ais", `${aiTabs("/ais")}${state}${reset}<p class="muted">${known} <a href="/ais/keys">Add a key</a></p>
-    <form method="post" action="/ais">${section("Explainers", EXPLAINER_JOBS, true)}${section("Shows", SHOW_JOBS)}${section("Fix scenes", IMPROVE_JOBS)}
+    <form method="post" action="/ais">${section("Explainers", EXPLAINER_JOBS, true)}${section("Shows", SHOW_JOBS)}${section("Fix scenes", IMPROVE_JOBS)}${section("Rule book", RULE_JOBS)}
     <button class="big">Save</button></form>
     <details class="card fold"><summary>Advanced: use a model that isn't listed</summary>
       <p class="muted">For a model you found on a service's own site. Pick the step it should do, then copy the model's name exactly as the service writes it.</p>
-      <form method="post" action="/ais"><div class="cols"><label>Step<select name="step">${steps("Explainers", EXPLAINER_JOBS)}${steps("Shows", SHOW_JOBS)}${steps("Fix scenes", IMPROVE_JOBS)}</select></label>
+      <form method="post" action="/ais"><div class="cols"><label>Step<select name="step">${steps("Explainers", EXPLAINER_JOBS)}${steps("Shows", SHOW_JOBS)}${steps("Fix scenes", IMPROVE_JOBS)}${steps("Rule book", RULE_JOBS)}</select></label>
       <label>Service<select name="service">${OPEN.map(([n, p]) => `<option value="${n}"${n === "openrouter" ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
       <label>Model name<input type="text" name="model" required maxlength="120" placeholder="vendor/model"></label></div><button>Use this model</button></form></details>
     <p class="muted"><small>Claude on a plan is used only for work its own person asked for. Characters and places in shows are painted by the one free AI that keeps a face the same from picture to picture. The free AIs have daily limits, and their makers may use what they are sent to improve them.${last ? ` Last changed ${esc(when(last))}, Dhaka time.` : ""}</small></p>`, { msg: url.searchParams.get("msg") ?? "" });

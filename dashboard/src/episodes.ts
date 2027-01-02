@@ -13,6 +13,7 @@ import { suggestNext } from "./story";
 import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
 import { approvedWaiting, editable, fromEngine, saveScript, scriptOf, scriptPage, writeAgain } from "./script";
 import { shortsHtml } from "./shorts";
+import { hear, scored, verdictCard } from "./rules";
 import { LATE, quiet, Signals, signals } from "./signal";
 import { startShowsEngine } from "./github";
 import { choicesPanel } from "./stages";
@@ -126,6 +127,7 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   if (!old && me.runner) await env.DB.prepare("UPDATE episodes SET run_by = ? WHERE id = ?").bind(me.runner, id).run();
   // a script that came in has to be read again; when the writers start from nothing, the old one is gone
   if (script || (body.stage === "script" && body.status === "running")) await env.DB.prepare("UPDATE episodes SET script = ?, script_ok = 0, memory = '' WHERE id = ?").bind(script, id).run();
+  if (body.score !== undefined) await scored(env, id, row.series, body.score);
   // it is not at work any more, so the wish to pause is settled; also one that was pressed while this report came in
   if (row.status !== "running") await env.DB.prepare("UPDATE episodes SET status = CASE status WHEN 'waiting' THEN 'paused' ELSE status END, pause = '' WHERE id = ? AND pause <> '' AND status <> 'running'").bind(id).run();
   if (memory) await env.DB.prepare("UPDATE episodes SET memory = ? WHERE id = ?").bind(memory, id).run();
@@ -433,7 +435,7 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
   const nShorts = (await env.DB.prepare("SELECT COUNT(*) AS n FROM shorts WHERE episode = ?").bind(id).first<{ n: number }>())?.n ?? 0;
   const theirs = await runnerWords(env, e.run_by ?? ""), auto = e.status === "awaiting_approval" && (await publishesItself(env, e.series));
   const cloud = theirs ? `<p>${esc(theirs)} <a href="/team">Team</a></p>${pc.button && e.status === "queued" && quiet(e, pc.signals)?.chip === "Not started" ? `<div class="row">${form("/engine/start", "Start the cloud now")}</div>` : ""}` : `<p><span class="live ${engineWords(pc).dot}"></span>${esc(engineWords(pc).text)}</p>${pc.button && !pc.online ? `<div class="row">${form("/engine/start", "Start the cloud now")}</div>` : ""}<p class="muted">You can close this page. The finished video appears on Home.</p>`;
-  const conversation = talk(rows, `${base}/comment`, { older: older.results, hint: "Comments shape the next ideas for this show. Before the writers start, they are added to this episode's idea too." });
+  const conversation = talk(rows, `${base}/comment`, { older: older.results, hint: "Comments teach the writers of the next episodes. Before the writers start, they are added to this episode's idea too." });
   const body = `${live("player", video, e.video_key || e.video_url || e.stage)}
     ${live("head", `<h1${src ? ' style="margin-top:18px"' : ""}>${esc(titleOf(e))}</h1><p>${chipOf(e, pc)} <small>${show ? `${esc(show.name)} · ` : ""}${e.step ? `<a href="/projects/${esc(e.series)}/story">episode ${e.step} of the story</a> · ` : ""}updated ${esc(when(e.updated_at))}, Dhaka time</small></p>`)}
     ${live("where", w && e.stage !== "done" ? panel(w.mood === "stop" && (silent || ["stopped", "failed"].includes(e.status)) ? { ...w, now: `${silent ? "It seems to have stopped" : "It stopped"} at step ${w.at + 1} of ${w.steps.length}: ${w.steps[w.at].name.toLowerCase()}.` } : w, reached(rows, e.created_at, stopOf), `${making && !silent ? cloud : ""}${silent ? "" : pauseBox(e)}`, false) : w ? "" : `<p>${esc(plain(e.detail))}</p>`)}
@@ -442,6 +444,7 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
     ${e.status === "approved" || shorts ? live("publish", await publishPanel(env, e.series, e.id)) : ""}
     ${live("redo", ["awaiting_approval", "approved"].includes(e.status) ? (e.resume ? `<p><span class="chip running">In line to ${esc(redoWords(e.redo || "drawing"))}</span></p>` : redoFold(e, kept)) : "")}
     ${making && !silent ? conversation : ""}
+    ${e.stage === "done" ? await verdictCard(env, e.series, `e:${id}`) : ""}
     ${live("shorts-box", shorts, `${shorts.length}`)}
     ${keptPanel(e, kept, Boolean(silent), { facts: factsCard(e), shorts: nShorts })}
     ${choicesPanel(kept, SHOW_JOBS)}
@@ -481,8 +484,9 @@ async function act(request: Request, env: Env, id: string, action: string, who =
     const text = await commentText(request);
     if (!text) return redirect(base, "Write something first.");
     await env.DB.prepare("INSERT INTO episode_comments (episode, author, text, created_at) VALUES (?, ?, ?, ?)").bind(id, by, text, t).run();
+    await hear(env, e.series, `e:${id}`, who, "comment", text).run();
     // an episode nobody has started can still take the comment in: the writers read the idea when they begin
-    let kept = `Noted. ${e.step ? "The writers of the next episodes read it." : "It shapes the next ideas for this show."} It doesn't change this episode.`;
+    let kept = "Noted. It is read before the next episode is written, and can become a rule. It doesn't change this episode.";
     if (e.status === "queued" && e.brief && !isQuestion(text)) {
       const r = await env.DB.prepare("UPDATE episodes SET brief = substr(brief || ?, 1, 4000) WHERE id = ? AND status = 'queued'").bind(`\n\nAlso, from ${by}: ${text}`, id).run();
       if (r.meta.changes) kept = "Added to the idea, so the writers will see it.";

@@ -26,7 +26,6 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   video_approval: "on",
   reply_approval: "on",
   reply_daily_cap: "20",
-  learned_notes: "",
   github_ref: "main",
 };
 

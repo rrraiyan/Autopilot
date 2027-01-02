@@ -303,13 +303,12 @@ describe("settings", () => {
   it("settings_switch_saved", async () => {
     const res = await post("/settings", {
       active_profile: "history", keywords_for: "geography", keywords: "ship, port", topic_mode: "auto",
-      video_approval: "off", reply_approval: "off", reply_daily_cap: "5", learned_notes: "Short titles", github_ref: "feat/engine",
+      video_approval: "off", reply_approval: "off", reply_daily_cap: "5", github_ref: "feat/engine",
     });
     expect(msgOf(res.location)).toBe("Saved.");
     const page = (await get("/settings")).text;
     expect(page).toContain('<option value="history" selected>');
     expect(page).toContain('<option value="off" selected>');
-    expect(page).toContain("Short titles");
     expect(page).toContain('value="feat/engine"');
     await setSetting(env, "active_profile", "geography");
     expect((await get("/settings")).text).toContain("ship, port");

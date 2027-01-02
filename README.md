@@ -209,7 +209,7 @@ The folder is `out/<topic-as-words-and-hyphens>/`.
 
 ## The engine (dashboard and scheduled jobs)
 
-Around the video maker sits an engine that runs on free cloud services. A small Cloudflare Worker in `dashboard/` is the phone-friendly dashboard: a queue of topics, videos waiting for your approval, and viewers' comments with drafted replies. Python jobs (`python -m autopilot.engine trends|comments|make|learn|auth`) run in GitHub Actions: they scan trends for topic ideas, read comments and draft replies, make a video each week, and learn from what you approve or reject. These explainer jobs upload nothing to YouTube; approved show episodes and Shorts are posted by the PC (see "Shows and dashboard" above).
+Around the video maker sits an engine that runs on free cloud services. A small Cloudflare Worker in `dashboard/` is the phone-friendly dashboard: a queue of topics, videos waiting for your approval, and viewers' comments with drafted replies. Python jobs (`python -m autopilot.engine trends|comments|make|learn|auth`) run in GitHub Actions: they scan trends for topic ideas, read comments and draft replies, make a video each week, and turn what you say about finished videos into short rules that the next scripts are written and judged by (the Rule book page). These explainer jobs upload nothing to YouTube; approved show episodes and Shorts are posted by the PC (see "Shows and dashboard" above).
 
 To put it online, follow `docs/setup-guide.md`.
 
