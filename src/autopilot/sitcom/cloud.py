@@ -1,7 +1,9 @@
 """The shows engine on GitHub's computers: does what the PC watcher does, once, then stops.
 
     python -m autopilot.sitcom.cloud check    # is anything waiting? prints work=true or work=false (standard library only)
-    python -m autopilot.sitcom.cloud run      # do it: shows, stories, Continue, Start over, ideas, posting
+    python -m autopilot.sitcom.cloud run      # do it: shows, stories, Continue, Start over, ideas
+    python -m autopilot.sitcom.cloud due      # has YouTube anything to get or to tell? prints work=true or work=false
+    python -m autopilot.sitcom.cloud publish  # uploads what is due, on its own so that it never waits for a video being made
 
 A cloud machine starts empty and lasts at most six hours, so everything a run needs lives in the project's private storage
 (the same S3_* settings as the explainers) and is saved there every few minutes:
@@ -38,6 +40,7 @@ from autopilot.sitcom import dashboard as pc
 S3_KEYS = ("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
 AWS_PATIENCE = {"AWS_RETRY_MODE": "standard", "AWS_MAX_ATTEMPTS": "8"}  # as in engine/make.py; kept here too because `check` runs before anything is installed
 RUN_ID = re.compile(r"(?!\.+$)[A-Za-z0-9._-]{1,80}")
+FIGURES_EVERY = 6 * 3600  # seconds between looks at a published video's views
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,60}")
 HOURS = 5.0  # GitHub ends a job at six hours; the rest is for saving
 LAST_START = 20 * 60  # no new piece of work with less than this left
@@ -127,6 +130,11 @@ class Storage:
         """Takes single files out of a saved folder."""
         for name in names:
             self._aws("rm", self._url(f"{key}/{name}"))
+
+    def get(self, key: str, file: Path) -> None:
+        if not file.exists():
+            file.parent.mkdir(parents=True, exist_ok=True)
+            self._aws("cp", self._url(key), str(file))
 
     def put(self, file: Path, key: str) -> None:
         self._aws("cp", str(file), self._url(key), "--content-type", "video/mp4")
@@ -419,9 +427,17 @@ class Engine:
         for slug, v in channels.items():
             (youtube.HOME / f"{slug}.json").write_text(json.dumps({"refresh_token": v["refresh_token"]}), encoding="utf-8")
         todo = self.dash._call(f"/api/posts?shows={','.join([*channels, *youtube.from_dashboard(self.dash)])}") or {}
-        for run_id in {str(p.get("episode")) for p in todo.get("due", [])}:
-            if RUN_ID.fullmatch(run_id):
-                self.storage.fetch(f"shows/out/{run_id}", Path("out", run_id))
+        for p in todo.get("due", []):
+            run_id, key = str(p.get("episode")), str(p.get("file_key") or "")
+            try:
+                if not RUN_ID.fullmatch(run_id):
+                    continue
+                if key:
+                    self.storage.get(key, Path("out", run_id, Path(key).name))
+                elif not Path("out", run_id).exists():
+                    self.storage.fetch(f"shows/out/{run_id}", Path("out", run_id))
+            except StorageError:  # said on the dashboard when it is its turn; the other videos still go out
+                print("cloud: a video's file could not be fetched", flush=True)
         youtube.run(self.dash)
 
     # ---- the job ----
@@ -433,8 +449,6 @@ class Engine:
         beat = threading.Thread(target=self.background, args=(stop,), daemon=True)
         beat.start()
         try:
-            if not self.person:
-                self.post()
             if self.claude:
                 try:
                     if not self.person:
@@ -492,7 +506,16 @@ def posts(dash) -> bool:
 
 def check(dash, person: str = "") -> bool:
     shows, episodes = waiting_work(dash)
-    return bool(shows or episodes) or not person and bool(os.environ.get("YOUTUBE_CHANNELS") or posts(dash))
+    return bool(shows or episodes)
+
+
+def due(dash) -> bool:
+    """Is there a video to upload, or are a published one's figures old?"""
+    if os.environ.get("YOUTUBE_CHANNELS"):
+        return True
+    shows = (dash._call("/api/youtube") or {}).get("shows", [])
+    todo = (dash._call(f"/api/posts?shows={','.join(shows)}") or {}) if shows else {}
+    return bool(todo.get("due")) or any(pc.age(p.get("stats_at")) > FIGURES_EVERY for p in todo.get("live", []))
 
 
 def knows(dash, person: str) -> bool:
@@ -504,7 +527,7 @@ def knows(dash, person: str) -> bool:
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     dash = pc.Dashboard(patient=True)
-    if argv not in (["check"], ["run"]):
+    if argv not in (["check"], ["run"], ["due"], ["publish"]):
         print(__doc__)
         return 2
     if not dash.on:
@@ -512,6 +535,9 @@ def main(argv=None) -> int:
         return 2
     person = os.environ.get("DASHBOARD_PERSON", "")
     try:
+        if argv == ["due"]:
+            print(f"work={'true' if due(dash) else 'false'}")
+            return 0
         if argv == ["check"]:
             if person and os.environ.get("KEYS_READY") == "false":  # not set up yet is not a failure
                 print("cloud: this person's Claude or Gemini key is not added yet\nwork=false")
@@ -525,6 +551,10 @@ def main(argv=None) -> int:
         if not storage.on:
             print("The S3_* storage settings are not all set")
             return 2
+        if argv == ["publish"]:
+            engine = Engine(dash, storage, Clock())
+            engine.post()
+            return 1 if engine.failed else 0
         return Engine(dash, storage, Clock(), person=person,
                       claude=bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") and os.environ.get("GEMINI_API_KEY"))).main()
     except (ConnectionError, StorageError) as e:  # both are our own words
