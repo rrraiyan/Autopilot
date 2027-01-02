@@ -154,7 +154,7 @@ async function startDue(env: Env, runner: string): Promise<void> {
   await suggestDue(env, runner);
   const { date, day } = dhaka();
   const due = await env.DB.prepare(`SELECT slug FROM shows s WHERE instr(auto_days, ?1) AND auto_by = ?2 AND auto_last <> ?3 AND status = 'ready'
-    AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.series = s.slug AND e.status IN ('queued','running','waiting','script_ready'))`).bind(day, runner, date).all<{ slug: string }>();
+    AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.series = s.slug AND e.status IN ('queued','running','waiting','paused','script_ready'))`).bind(day, runner, date).all<{ slug: string }>();
   for (const { slug } of due.results) {
     const next = await nextStep(env, slug); // a show with a storyline: its next step, or nothing while it waits for a person
     if (next && !("step" in next)) continue;

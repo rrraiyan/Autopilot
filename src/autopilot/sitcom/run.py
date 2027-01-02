@@ -74,6 +74,11 @@ class Runner:
         yield lambda: parts.stage(key, done=True)
 
     def prepare_step(self) -> bool:
+        same = self.out / kept.SAME_SCRIPT
+        if same.exists() and self.ready.exists():  # one part is made again: a new check could change words that are already recorded
+            self._ready(json.loads(self.ready.read_text(encoding="utf-8")), self._script())
+            same.unlink()
+            return True
         for attempt in range(1, 6):
             code, tail = self.run(["autopilot.sitcom.prepare", "--episode", str(self.episode), "--bible", self.bible_path,
                                    "--cast", self.cast_path, "--out", str(self.out)])

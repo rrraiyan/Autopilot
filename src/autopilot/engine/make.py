@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from autopilot import choices, claude_cli, ended, parts, trace, usage
+from autopilot.pausing import Pause, PauseAsked
 from autopilot.voice import FRESH_VOICE
 from autopilot.engine.api import Api
 from autopilot.engine.saver import S3_KEYS, Saver, fetch_kit
@@ -232,7 +233,8 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
     install(state.get("subjects") or [])
     topic = choose_topic(state, topic_id, subject)
     if topic is None:
-        return "No topic chosen for this week"
+        # one asked for by number was paused, removed or made since; that is not "nothing lined up", which Home warns about
+        return "That explainer is not waiting any more" if topic_id is not None else "No topic chosen for this week"
     trace.start(f"t:{topic['id']}")  # the maker, a process of its own, logs to this topic
     # the Claude sign-in here is this run's person's own: it writes only the explainers that person asked for
     person = env.get("DASHBOARD_PERSON", "")
@@ -256,9 +258,12 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
     sub_env = _sub_env(env) if all(env.get(k) for k in S3_KEYS) else None
     started, began = now(), datetime.now(timezone.utc).replace(microsecond=0)
 
+    pause = Pause()
+
     def count_used() -> None:
         try:
-            api.used(video, usage.today(since=began))
+            if (api.used(video, usage.today(since=began)) or {}).get("pause"):
+                pause.ask()
         except Exception as e:  # the count is a nicety: it must not stop the video
             print(f"Could not report the free allowance: {type(e).__name__}")
 
@@ -279,8 +284,14 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
             try:
                 with saver, _environ({parts.FOLDER: str(saver.dir), FRESH_VOICE: "1" if kit and resume.get("redo") == "voice" else ""}):
                     package, calls, issues = run_maker(
-                        {**topic, "learned_notes": state["settings"].get("learned_notes", "")}, Path(tmp) / "notes.txt", out, run, report, kit,
+                        {**topic, "learned_notes": state["settings"].get("learned_notes", "")}, Path(tmp) / "notes.txt", out,
+                        pause.run if run is subprocess.run else run, report, kit,
                     )
+            except PauseAsked:
+                saver.keep()
+                api.update_video(video, status="paused", issues=[], parts={**saver.last(), **({"redo": "voice"} if resume.get("redo") == "voice" else {})})  # and its topic with it
+                ended.done()
+                return f"Video {video} is paused, as its owner asked"
             finally:
                 count_used()
             metadata = _read(package / "metadata.json") if package else None
