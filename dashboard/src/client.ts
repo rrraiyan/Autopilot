@@ -90,7 +90,7 @@ export const APP_JS = `(() => {
     const total = improve.querySelector("[data-total]"), all = (q) => [...improve.querySelectorAll(q)], put = "/videos/" + improve.dataset.improve + "/improve/";
     const some = (n, one, many) => n ? n + " " + (n === 1 ? one : many) : "";
     const sum = () => {
-      let usd = 0, moves = 0, changes = 0, swaps = 0;
+      let usd = 0, moves = 0, changes = 0, frees = 0, swaps = 0;
       all("[data-swap]").forEach((d) => {
         const on = d.querySelector("input[type=radio]:checked"), v = on ? on.value : "", now = d.querySelector("input[value=now]");
         if (now ? v !== "now" : v) swaps++;
@@ -99,11 +99,15 @@ export const APP_JS = `(() => {
         d.querySelector(".ifown input[type=text]").required = v === "own";
         const file = d.querySelector("input[type=file]"), key = d.querySelector(".ifown input[type=hidden]");
         file.setCustomValidity(v === "own" && !key.value ? (d.dataset.busy ? "Wait until the upload has finished." : "Choose a picture or a clip first.") : "");
-        d.closest(".shot").querySelectorAll("[data-usd]").forEach((x) => { x.disabled = v !== ""; });  // a swapped picture is shown as it is
+        d.closest(".shot").querySelectorAll("[data-usd], [data-change]").forEach((x) => { x.disabled = v !== ""; });  // a swapped picture is shown as it is
       });
       all("input[data-usd]").forEach((b) => { if (b.checked && !b.disabled) { usd += Number(b.dataset.usd); moves++; } });
-      all("textarea[data-usd]").forEach((t) => { if (t.value.trim() && !t.disabled) { usd += Number(t.dataset.usd); changes++; } });
-      const what = [swaps ? some(swaps, "scene", "scenes") + " to change, free" : "", some(moves, "moving shot", "moving shots"), some(changes, "described change", "described changes")].filter(Boolean).join(", ");
+      all("textarea[data-change]").forEach((t) => {
+        if (!t.value.trim() || t.disabled) return;
+        const how = t.closest("details").querySelector("input[value=paid]");
+        if (how ? how.checked : t.dataset.only) { usd += Number(t.dataset.change); changes++; } else frees++;
+      });
+      const what = [swaps ? some(swaps, "scene", "scenes") + " to change, free" : "", frees ? some(frees, "described change", "described changes") + ", free" : "", some(moves, "moving shot", "moving shots"), some(changes, "paid change", "paid changes")].filter(Boolean).join(", ");
       if (total) total.textContent = what ? what + (moves || changes ? ". Paid part about $" + (Math.ceil(usd * 100 - 1e-9) / 100).toFixed(2) : "") : "Nothing is chosen yet.";
     };
     improve.addEventListener("input", (e) => {
@@ -154,7 +158,7 @@ export const APP_JS = `(() => {
       all("input[type=checkbox][name]").forEach((c) => { c.checked = was.some(([k]) => k === c.name); });
       was.forEach(([k, v]) => all('[name="' + k + '"]').forEach((x) => {
         if (x.type === "radio") x.checked = x.value === v; else if (x.type !== "checkbox") x.value = v;
-        if (v && x.type === "radio" && x.checked && v !== "now") x.closest("details").open = true;
+        if (v && x.type === "radio" && x.checked && v !== "now" && !k.startsWith("how_")) x.closest("details").open = true;
         if (v && x.tagName === "TEXTAREA") { x.closest("details").open = true; x.closest("details").querySelector("summary").textContent = "Change added"; }
         if (v && k.startsWith("own_")) x.closest("details").querySelector("[role=status]").textContent = "Ready: your file";
       }));
