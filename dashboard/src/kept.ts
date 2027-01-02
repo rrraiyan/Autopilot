@@ -103,18 +103,19 @@ function scenes(e: EpisodeRow, p: Kept): string {
 
 // ---------- what happened, and the ways on ----------
 
-export const REDO = /^(voices|voices:[\w-]{1,40}|drawing|shorts)$/;
-const ASKED_FOR: Record<string, string> = { voices: "record all the voices again", drawing: "draw the video again", shorts: "make the Shorts again" };
+export const REDO = /^(voices|voices:[\w-]{1,40}|pictures|drawing|shorts)$/;
+const ASKED_FOR: Record<string, string> = { voices: "record all the voices again", pictures: "add the movement and music again", drawing: "draw the video again", shorts: "make the Shorts again" };
 export const redoWords = (what: string): string => ASKED_FOR[what] ?? `record ${what.slice(7).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())}'s voice again`;
 
 /** The parts that can be made again without touching the rest. Nothing before there is a checked script. */
 export function redoable(e: EpisodeRow, p: Kept): string[] {
-  if (!["stopped", "failed", "awaiting_approval"].includes(e.status) || e.resume || e.rerun) return [];
-  const spoken = list<{ lines: Line[] }>(p.scenes).flatMap((s) => list<Line>(s.lines)).filter((l) => l.voice), drawn = Boolean(p.stages?.drawing?.end || (e.stage === "done" && spoken.length));
-  return [...(spoken.length ? ["voices", ...[...new Set(spoken.map((l) => l.key).filter((k): k is string => Boolean(k && REDO.test(`voices:${k}`))))].map((k) => `voices:${k}`)] : []), ...(drawn ? ["drawing", "shorts"] : [])];
+  if (!["stopped", "failed", "awaiting_approval", "approved"].includes(e.status) || e.resume || e.rerun) return [];
+  const done = e.stage === "done", spoken = list<{ lines: Line[] }>(p.scenes).flatMap((s) => list<Line>(s.lines)).filter((l) => l.voice), drawn = done || Boolean(p.stages?.drawing?.end);
+  // a finished episode has every part, also one made before its page was told about them
+  return [...(spoken.length || done ? ["voices", ...[...new Set(spoken.map((l) => l.key).filter((k): k is string => Boolean(k && REDO.test(`voices:${k}`))))].map((k) => `voices:${k}`)] : []), ...(drawn ? ["pictures", "drawing", "shorts"] : [])];
 }
 
-const DOES: Record<string, string> = { voices: "Keeps the script. The video is drawn again to fit.", drawing: "Keeps the script and the voices.", shorts: "Keeps the episode as it is." };
+const DOES: Record<string, string> = { voices: "Keeps the script. The video is drawn again to fit.", pictures: "Keeps the script and the voices. Chooses anew who walks, hugs or holds something, the music, the weather and what fills the screen, then draws the video.", drawing: "Keeps the script, the voices, the movement and the music.", shorts: "Keeps the episode as it is." };
 const way = (action: string, name: string, does: string, main = false, value = "") =>
   `<form method="post" action="${action}">${value ? `<input type="hidden" name="part" value="${esc(value)}">` : ""}<button class="way${main ? " main" : ""}"><b>${esc(name)}</b><small>${esc(does)}</small></button></form>`;
 export function redoFold(e: EpisodeRow, p: Kept, open = false): string {

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from autopilot import trace
 from autopilot.checks import ffmpeg_exe
-from autopilot.sitcom import animate
+from autopilot.sitcom import animate, kept
 
 SHORTEST, LONGEST, TAIL = 15, 58, 0.6  # seconds
 HOOK_SECONDS = 3.5
@@ -195,10 +195,10 @@ def main(argv=None, llm=None, dash=None) -> int:
         from autopilot import choices
         llm = choices.chain("show.shorts")
     chosen = choose(llm, show, lines, a.out)
-    audio, jobs = a.out / "episode.wav", []
+    audio, jobs, cut = a.out / "episode.wav", [], [n for n in [kept.cut(a.out)] if n]
     for n, s in enumerate(chosen["shorts"], 1):
         start, end = lines[s["from_line"]].start, lines[s["to_line"]].end + lines[s["to_line"]].pause + TAIL
-        video, key = a.out / f"short {n}.mp4", digest(DRAWING, chosen["stamp"], s["from_line"], s["to_line"], s["headline"])
+        video, key = a.out / f"short {n}.mp4", digest(DRAWING, chosen["stamp"], s["from_line"], s["to_line"], s["headline"], *cut)
         if video.exists() and s.get("drawn") == key:
             continue
         # the tail must not let the next line's first sound in
