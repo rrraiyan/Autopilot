@@ -23,6 +23,7 @@ export async function requireRunner(request: Request, env: Env): Promise<{ runne
 export function forRunner(rows: any[], runner: string): any[] {
   return rows.map((r) => {
     const x = { ...r };
+    if (r.status === "paused") { x.resume = 0; x.rerun = 0; } // nobody's to take up until Resume is pressed
     if ((r.run_by ?? "") !== runner) {
       if (["queued", "running", "waiting", "building", "painting"].includes(r.status)) x.status = "held";
       if ("resume" in x) x.resume = 0;

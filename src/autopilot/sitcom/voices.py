@@ -317,9 +317,11 @@ def voice_batched(ep: dict, cast: dict, out: Path, speak, sleep=time.sleep, pace
         with wave.open(str(whole)) as w:
             params = w.getparams()
         for n, clip in zip(mine, clips):
-            with wave.open(str(paths[n]), "wb") as w:
+            part = paths[n].with_suffix(".tmp")  # a run can be paused or cut off here, and half a line must not count as recorded
+            with wave.open(str(part), "wb") as w:
                 w.setparams(params)
                 w.writeframes(clip)
+            part.replace(paths[n])
         print(f"{key}: {len(mine)} lines from one request", flush=True)
     return [paths[n] for n in range(len(lines))]
 

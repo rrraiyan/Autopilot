@@ -11,9 +11,9 @@ interface Sound { file: string; engine: string; voice?: string; seconds?: number
 interface Scene { start: number; end: number; said: string; wanted: string; how: string; score?: number; changed?: string; by?: string; file?: string }
 export interface Parts {
   stages?: Record<string, { start?: string; end?: string }>; ais?: Record<string, Record<string, Used>>; chosen?: Record<string, string>;
-  voice?: Sound; reels_voice?: Sound; takes?: Sound[]; scenes?: Scene[]; sources?: { title: string; url: string }[]; files?: string[]; kit?: boolean;
+  voice?: Sound; reels_voice?: Sound; takes?: Sound[]; scenes?: Scene[]; sources?: { title: string; url: string }[]; files?: string[]; kit?: boolean; redo?: string;
 }
-export interface Made { id: number; making: boolean; script: any; files: { file: string; role: string; key: string }[]; issues: Issue[]; parts: Parts }
+export interface Made { id: number; making: boolean; paused?: boolean; script: any; files: { file: string; role: string; key: string }[]; issues: Issue[]; parts: Parts }
 export interface Issue { check?: string; detail?: string }
 
 const list = <T>(v: unknown): T[] => (Array.isArray(v) ? v : []);
@@ -75,7 +75,7 @@ function states(m: Made): Record<string, State> {
     voice: Boolean(p.voice) || has("long"), pictures: list(p.scenes).length > 0 || has("long"), video: has("long"), reels: has("reel", "short") };
   done.ais = Boolean(p.stages?.ais?.end) || Object.values(done).some(Boolean);
   const first = STAGES.find(([k]) => !done[k])?.[0], out: Record<string, State> = {};
-  for (const [k] of STAGES) out[k] = done[k] ? "done" : m.making ? (p.stages?.[k]?.start ? "now" : "wait") : k === first && !has("long") ? "stop" : "none";
+  for (const [k] of STAGES) out[k] = done[k] ? "done" : m.making ? (p.stages?.[k]?.start ? "now" : "wait") : k === first && !has("long") ? (m.paused ? "wait" : "stop") : "none";
   return out;
 }
 export const LABEL: Record<State, string> = { done: "Done", now: "Working now", wait: "Waiting", stop: "Stopped here", none: "Not made" };
@@ -117,9 +117,9 @@ export async function stagesPanel(env: Parameters<typeof signedUrl>[0], m: Made)
     const t = m.parts.stages?.[k], took = t?.start && t.end && now[k] === "done" ? `, took ${lasted(Date.parse(t.end) - Date.parse(t.start))}` : "";
     const state = k === "script" && !m.making && !scriptStands(m.script, m.issues) && list(m.script?.sections).length ? "stop" : now[k];
     const inner = await shown(k, m, link);
-    const head = `<span class="dot ${DOT[state]}"></span><span class="what"><b>${name}</b><small>${does}</small></span><em class="${DOT[state]}">${LABEL[state]}<small>${took.replace(/^, /, "")}</small></em>`;
+    const head = `<span class="dot ${DOT[state]}"></span><span class="what"><b>${name}</b><small>${does}</small></span><em class="${DOT[state]}">${m.paused && state === "wait" ? "Paused here" : LABEL[state]}<small>${took.replace(/^, /, "")}</small></em>`;
     // refreshed only when its content changes, so a recording that is playing isn't cut off
-    const sign = [state, took, k === "voice" ? [m.parts.voice, m.parts.reels_voice, m.parts.takes] : k === "pictures" ? m.parts.scenes?.length : inner.length];
+    const sign = [state, m.paused, took, k === "voice" ? [m.parts.voice, m.parts.reels_voice, m.parts.takes] : k === "pictures" ? m.parts.scenes?.length : inner.length];
     return live(`stage-${k}`, inner ? `<details data-stage="${k}"${state === "stop" ? " open" : ""}><summary>${head}</summary>${inner}</details>` : `<div class="bare">${head}</div>`, JSON.stringify(sign));
   }));
   return `<h2 id="stages">Every stage</h2><p class="muted">Tap a stage to see what it made.</p><div class="card stages">${rows.join("")}</div>`;
