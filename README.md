@@ -96,7 +96,7 @@ Run these in the project folder, in PowerShell.
 
 To make one episode without the dashboard: `.venv\Scripts\python.exe -m autopilot.sitcom.run --episode series/bangla-comedy/episodes/ep01.json --out out/ep01`
 
-Merging code does not change the live dashboard. It is deployed separately, from Prangon's Cloudflare account.
+Merging a dashboard change to `main` puts it on the live dashboard by itself, a few minutes later: `docs/dashboard-deploys.md`.
 
 ### Not finished yet
 
