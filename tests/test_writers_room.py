@@ -264,3 +264,10 @@ def test_the_rule_book_reaches_the_writer_and_the_judges_but_not_the_first_time_
     writer = FakeLLM([episode()])
     wr.run_room(writer, FakeLLM([verdict(9)] * len(wr.JUDGES)), BIBLE.read_text(encoding="utf-8"), "an idea", profile=COMEDY)
     assert "HAVE ASKED FOR" not in writer.prompts[0]
+
+
+def test_every_writer_and_the_plot_judge_follow_the_viewers_question():
+    from autopilot.shows.show import Show
+    for prof in (wr.profile_for(None), wr.profile_for(Show(Path("x"), name="G", genre="horror", language="tamil", lead="R", premise="p", faces=["neutral"]))):
+        assert "Open loops:" in prof["writer"] and "never answered" in prof["judges"]["hook_plot"]
+        assert "Open loops:" in wr.sized(prof, "120-180")["writer"]

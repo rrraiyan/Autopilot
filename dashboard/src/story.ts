@@ -179,7 +179,7 @@ const untitled = (genre: string): string => `New ${GENRES.find(([k]) => k === ge
 
 // ---------- the season ----------
 
-export interface Step { n: number; title: string; pitch: string; because: string; changes: string; when?: string; feels?: string; cast?: string[]; places?: string[]; own?: boolean }
+export interface Step { n: number; title: string; pitch: string; because: string; changes: string; when?: string; feels?: string; cast?: string[]; places?: string[]; own?: boolean; leaves?: { question: string; answered: number } | null }
 interface Thread { id: string; what: string; opens: number; grows?: number[]; pays: number; how?: string }
 export interface Season { title: string; heart: string; question: string; ending: string; number?: number; lead: { name: string; wants: string; needs: string; believes: string };
   people?: { name: string; wants: string; hides: string; changes: string }[]; threads: Thread[]; episodes: Step[]; asks?: { question: string; assumed: string }[]; bolder?: { idea: string; why: string }[]; new?: { characters?: { name: string; who: string; look: string }[]; places?: { key: string; look: string }[] }; editor?: { score: number; passed: boolean; notes?: string[] } }
@@ -191,7 +191,7 @@ const texts = (x: any, ...keys: string[]): boolean => Boolean(x) && typeof x ===
 /** The season from the engine, if it has the shape these pages and the writers rely on. */
 export function seasonFromEngine(x: any): string | null {
   const ok = texts(x, "title", "heart", "question", "ending") && texts(x.lead, "name", "wants", "needs", "believes") && Array.isArray(x.threads) && Array.isArray(x.episodes) && x.episodes.length > 0
-    && x.episodes.every((e: any, i: number) => e?.n === x.episodes[0].n + i && Number.isInteger(e.n) && e.n > 0 && texts(e, "title", "pitch", "because", "changes"))
+    && x.episodes.every((e: any, i: number) => e?.n === x.episodes[0].n + i && Number.isInteger(e.n) && e.n > 0 && texts(e, "title", "pitch", "because", "changes") && (!e.leaves || (texts(e.leaves, "question") && Number.isInteger(e.leaves.answered))))
     && x.threads.every((t: any) => texts(t, "id", "what") && Number.isInteger(t.opens) && Number.isInteger(t.pays))
     && (x.people ?? []).every((p: any) => texts(p, "name", "wants", "hides", "changes")) && (x.new?.characters ?? []).every((c: any) => texts(c, "name", "who", "look")) && (x.new?.places ?? []).every((w: any) => texts(w, "key", "look")) && (x.asks ?? []).every((q: any) => texts(q, "question", "assumed")) && (x.bolder ?? []).every((q: any) => texts(q, "idea", "why"));
   const text = ok ? JSON.stringify(x) : "";

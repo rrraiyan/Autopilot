@@ -23,7 +23,7 @@ def plan(first=1, n=4):
             "people": [{"name": "Mina", "wants": "truth", "hides": "a job", "changes": "judge to ally"}],
             "threads": [{"id": f"t{i}", "what": f"thing {i}", "opens": first + min(i, n - 2), "grows": [], "pays": last, "how": "it pays"} for i in range(3)],
             "episodes": [{"n": k, "title": f"Step {k}", "when": "next day", "pitch": f"Pitch {k}. More.", "because": f"cause {k}", "changes": f"change {k}", "feels": "f",
-                          "cast": ["Rafi"], "places": ["gate"]} for k in range(first, last + 1)], "asks": []}
+                          "leaves": {"question": f"Why {k}?", "answered": k + 1} if k < last else None, "cast": ["Rafi"], "places": ["gate"]} for k in range(first, last + 1)], "asks": []}
 
 
 def memory(text="It happened. In detail.", **kw):
@@ -77,6 +77,11 @@ def test_a_good_plan_passes():
     (lambda p: [t.update(pays=3) for t in p["threads"][:2]] and p["threads"].pop(), "no thread pays off in the last"),
     (lambda p: p["threads"][1].update(opens=1), "episode 2 touches no thread"),
     (lambda p: p["episodes"][-1].update(cast=["Mina"]), "Rafi must be in the first and the last"),
+    (lambda p: p["episodes"][0].pop("leaves"), 'episode 1 needs "leaves"'),
+    (lambda p: p["episodes"][1]["leaves"].update(answered=2), "episode 2 leaves must be answered in a later"),
+    (lambda p: p["episodes"][1]["leaves"].update(answered=5), "episode 2 leaves must be answered in a later"),
+    (lambda p: p["episodes"][3].update(leaves={"question": "And now?", "answered": 5}), "the last, so it leaves no question"),
+    (lambda p: [e["leaves"].update(answered=4) for e in p["episodes"][:3]], "episodes 2 and 3 answer none"),
     (lambda p: p.update(asks=[{"question": "q"}]), "asks: at most 3"),
     (lambda p: p.update(bolder=[{"idea": "x"}]), "bolder: at most 2"),
 ])
@@ -89,6 +94,29 @@ def test_what_breaks_a_story_is_counted(change, problem):
 def test_a_thread_nobody_sees_for_long_is_a_problem():
     p = plan(n=6)
     assert any("viewers forget it" in x for x in season.check(p, 1, 6, ABLE, "Rafi"))
+
+
+def test_a_question_may_not_wait_for_ever():
+    p = plan(n=6)
+    p["episodes"][0]["leaves"]["answered"] = 6
+    assert any("waits 5 episodes" in x for x in season.check(p, 1, 6, ABLE, "Rafi"))
+
+
+def test_each_writer_gets_the_questions_of_their_episode_and_an_older_plan_has_none():
+    p = plan()
+    p["episodes"][0]["leaves"]["answered"] = 3
+    two, three, last = (season.for_writer({"season": p, "episodes": [made(1)]}, n) for n in (2, 3, 4))
+    assert "STILL OPEN: Why 1?" in two and "LEAVE THEM ASKING: Why 2?" in two and "ANSWER: " not in two
+    assert three.count("ANSWER: since") == 2 and "ANSWER: since episode 3" in last and "LEAVE THEM" not in last
+    assert "Leaves the viewer asking: Why 1? (answered in episode 3)" in season.plan_text(p)
+    old = plan()
+    for e in old["episodes"]:
+        e.pop("leaves")
+    told = season.for_writer({"season": old, "episodes": [made(1)]}, 2)
+    assert "LEAVE THEM" not in told and "STILL OPEN" not in told and "viewer asking" not in season.plan_text(old)
+    # changed later: what is made stays without a question, what is new has one
+    new = plan()
+    assert season.check(new, 1, 4, ABLE, "Rafi", old["episodes"][:2], old["threads"]) == []
 
 
 def test_made_episodes_come_back_as_they_were_and_their_threads_must_still_pay():

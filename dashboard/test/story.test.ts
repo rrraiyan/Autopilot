@@ -317,6 +317,21 @@ describe("a series of stories", () => {
     expect(at(await post("/projects/rafi/story/edit/2", as())).searchParams.get("msg")).toContain("The writers are working");
   });
 
+  it("shows the question each episode leaves and where it is answered, and lets the owner rewrite it", async () => {
+    await ready();
+    const s: any = season();
+    expect(await get("/projects/rafi")).not.toContain("Leaves people asking"); // a plan from before there were questions
+    s.episodes[1].leaves = { question: "Whose <money> was it?", answered: 4 };
+    expect(seasonFromEngine(s)).not.toBeNull();
+    expect(seasonFromEngine({ ...s, episodes: s.episodes.map((e: any) => ({ ...e, leaves: { question: "Why?" } })) })).toBeNull();
+    await env.DB.prepare("UPDATE shows SET season = ? WHERE slug = 'rafi'").bind(JSON.stringify(s)).run();
+    const page = await get("/projects/rafi");
+    expect([page.includes("Whose &lt;money&gt; was it? (Answered in episode 4.)"), page.includes("Answers what episode 2 left open: Whose &lt;money&gt; was it?")]).toEqual([true, true]);
+    expect([(await get("/projects/rafi/story/edit/2")).includes("The question it leaves people with"), (await get("/projects/rafi/story/edit/3")).includes("The question it leaves people with")]).toEqual([true, false]);
+    await post("/projects/rafi/story/edit/2", { title: "Step 2", because: "Cause 2.", pitch: "Pitch 2.", changes: "Change 2.", feels: "uneasy", when: "", leaves: "Who paid?" });
+    expect((await context()).season.episodes[1].leaves).toEqual({ question: "Who paid?", answered: 4 });
+  });
+
   it("keeps what is made as it is", async () => {
     await ready();
     await post("/projects/rafi/story/next");
