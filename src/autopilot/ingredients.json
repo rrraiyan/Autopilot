@@ -228,7 +228,7 @@
    "says": "How it is filmed. Pick as many as you like.",
    "needs_3d": false,
    "many": true,
-   "cost": "The angles add about half a minute of work for each minute of film; the rest add next to nothing.",
+   "cost": "Tilted, from below and from above add 20 to 30 seconds of work for each minute of film; the rest add next to nothing.",
    "items": [
     {
      "key": "close_ups",
