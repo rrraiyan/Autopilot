@@ -29,7 +29,7 @@ from autopilot import captions
 from autopilot.builders import air, make, recipes, studio
 from autopilot.checks import ffmpeg_exe
 from autopilot.render import Shot, render_window
-from autopilot.sitcom import acts, cards, limbs, rig, sounds, stage
+from autopilot.sitcom import acts, cards, fluid, limbs, rig, sounds, stage
 from autopilot.sitcom.voices import character
 from autopilot.timeline import Spoken
 from autopilot.voice import join_wavs
@@ -58,7 +58,7 @@ class Line:
     end: float = 0.0
     pause: float = 0.0
     reactions: dict = field(default_factory=dict)  # cast key -> face
-    show: dict = field(default_factory=dict)  # {"phone": {"from", "text"}}, {"money": amount}, {"moment": {"kind", "what"}}, {"letter": {"from", "text"}}, {"news": text} or {"card": text}, during the pause
+    show: dict = field(default_factory=dict)  # {"phone": {"from", "text"}}, {"money": amount}, {"moment": {"kind", "what"}}, {"letter": {"from", "text"}}, {"news": text}, {"card": text} or {"force": "fire", "until": line}, during the pause
     sound: str = ""
     moves: tuple[bool, bool] = (False, False)  # someone comes in before this line, someone leaves after it
     offscreen: bool = False
@@ -107,6 +107,8 @@ def pause_of(ln: dict) -> float:
         return max(float(ln.get("pause") or 0), acts.time_of(ln))
     if show.get("moment"):
         return max(float(ln.get("pause") or 0), float(show["moment"].get("seconds", 2.4)))
+    if show.get("force"):
+        return max(float(ln.get("pause") or 0), fluid.SECONDS[show["force"]])
     for kind in cards.WORDS:
         if show.get(kind):
             return max(float(ln.get("pause") or 0), cards.seconds(kind, words_of(show)))
@@ -383,6 +385,24 @@ class Animator:
             return x[faces[0]], st["floor"] - self.stands(faces[0]) * 0.7, sizes["medium"] * 0.8
         return self.everyone(who, x, ln)
 
+    def force(self, ln: Line) -> str:
+        """Does the room burn, or stand under water, or is it full of smoke since an earlier line of this scene?"""
+        past = [p for p in self.lines[: ln.n] if p.scene == ln.scene and p.show.get("force") and ln.n <= p.show.get("until", len(self.lines))]
+        return past[-1].show["force"] if past else ""
+
+    @property
+    def inked(self) -> bool:
+        """Does this show draw with lines, and not in soft 3D or paint?"""
+        who = self.cast["characters"].values()
+        return not any(c.get("drawn") == "model" or c.get("art") for c in who)
+
+    def force_shot(self, ln: Line, r: float) -> Image.Image:
+        """Fire, an explosion or water, r seconds after it breaks into the room."""
+        room, (w, h) = self.rooms[self.staging["scenes"][ln.scene]["room"]], self.size
+        high = min(room.height * .94, room.width * h / w)
+        x = (room.width - high * w / h) / 2
+        return fluid.shot(ln.show["force"], room.resize((w, h), Image.BILINEAR, box=(x, room.height - high, x + high * w / h, room.height)), r, self.inked)
+
     def cuts_in(self, ln: Line) -> bool:
         """A line that starts with a hard cut: a punchline, or the room changed while the camera was elsewhere."""
         before = self.lines[ln.n - 1] if ln.n else None
@@ -431,6 +451,12 @@ class Animator:
         k = h / vh
         left, top = cx - vw / 2, by - vh / 2
         self.pass_by(frame, ln, t, (left, top, k))
+        force = self.force(ln)
+        if force == "fire":  # flames along the back of the room, and their light on everything
+            im = fluid.low_flames(f % fluid.LOOP, (round(room.width * .5), 600), self.inked)
+            lay(frame, im, -left * k, (st["floor"] - 90 - 1200 - top) * k, 2 * k)
+        elif force == "flood":
+            fluid.surface(frame, t, (st["floor"] - 330 - top) * k, (st["floor"] - 150 - top) * k, left, k, self.inked)
         for i, a in enumerate(self.people(ln, t, f)):
             c, where = self.cast["characters"][a.key], self.where(a.key, ln.scene)
             spr = self.hug(a, where) if a.hugs else self.sprite(a.key, a.expr, a.left, a.right, a.talk, a.blink, where, a.flip, a.step, a.turn)
@@ -442,7 +468,11 @@ class Animator:
             sd = stage.shadow(wide * (1.7 if a.hugs else 1))
             lay(frame, sd, (a.x - left) * k - sd.width * k / 2, (st["floor"] - 40 - top) * k, k)
             lay(frame, spr, sx, sy, k)
-        return air.over(frame, self.weather(ln.scene), f)
+        if force == "fire":
+            frame.alpha_composite(Image.new("RGBA", self.size, (255, 120, 30, round(34 + 9 * math.sin(f * .7) + 6 * math.sin(f * 1.9)))))
+        elif force == "flood":
+            fluid.body(frame, t, (st["floor"] - 150 - top) * k, left, k, self.inked)
+        return air.over(frame, self.weather(ln.scene) or ("smoke" if force in ("explosion", "fire") else ""), f)
 
     def weather(self, scene: int) -> str:
         """What is in the air of a scene. Fog, dust and smoke that are already drawn into the room as light are not added twice."""
@@ -679,6 +709,8 @@ class Animator:
         if "moment" in ln.show and ln.resting(t):
             shots = self.moment(ln.n)
             return shots[min(len(shots) - 1, int((t - ln.end - CUT) * 12))]  # drawn at 12 pictures a second
+        if "force" in ln.show and ln.resting(t):
+            return self.force_shot(ln, t - ln.end - CUT)
         if "card" in ln.show and ln.resting(t):  # out of the dark and back into it
             r, im = t - ln.end - CUT, self.insert(ln.n)
             k = min(1.0, r / .35, (ln.pause + GAP - CUT - r) / .35)

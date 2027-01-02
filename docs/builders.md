@@ -18,10 +18,10 @@ guessed from the description, so an episode never waits for one.
 | The same place at dawn, dusk, night or in a power cut | `time` on a scene; drawn again with its own light, or re-coloured for a painted place | Built |
 | Weather and air: rain, snow, fog, dust, embers, smoke | `air.py` over any style; real light shafts in 3D places | Built |
 | Furniture, vehicles, trees, shops, props | 61 ready-made things in `items.txt`; the AI can describe new ones in up to 90 simple parts | Built |
-| Something breaks, falls, topples, rains down, or is covered | `moment.py`, real physics, as a shot of 2 to 3 seconds | Built for ink cartoon and 3D shows, at most two in an episode; left out of drawn and painted shows, where it would be a second style |
+| Something breaks, falls, topples, rains down, or is covered | `moment.py`, real physics, as a shot of 2 to 3 seconds | Built for ink cartoon and 3D shows, at most two in an episode together with fire and water; left out of drawn and painted shows, where it would be a second style |
 | People who walk in and out, go to someone, hold, hand over and hug | `sitcom/acts.py` (who, where, when), `sitcom/limbs.py` (2D), `blender/kit/figure.py` (3D) | Works. 13 things fit in a hand. Painted people only walk |
 | People who sit, run, fight or dance | | Not yet |
-| Water, fire and explosions that flow | | Not yet |
+| Fire, explosions and water that flow | `sitcom/fluid.py`, a small fluid solver, for every look | Works. It breaks out in the room, and the room burns, smokes or stands under water for the lines after it. People don't get wet or burnt, and nothing floats |
 | Phone messages, banknotes, video calls, slides | `sitcom/stage.py` | Built before this |
 | Letters, TV news, "Three years later" cards | `sitcom/cards.py`, words in the show's language | Works, at most three in an episode |
 | Newspapers and maps | | Not yet |

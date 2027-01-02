@@ -1,6 +1,6 @@
 """The art department for one episode. One AI reads the finished script and says what each scene needs beyond the talk: the hour,
 the weather, sounds, music, people passing by, other clothes, a letter or a headline to read,
-and at most two short shots where things move by real physics. Code builds all of it.
+and at most two moments where things break and fall, or the room burns, smokes or is flooded. Code builds all of it.
 
 Everything here is extra. Whatever the AI gets wrong is left out, and without an AI the episode is filmed plainly.
 
@@ -15,7 +15,7 @@ from PIL import Image
 
 from autopilot import captions
 from autopilot.builders import make, recipes, studio
-from autopilot.sitcom import acts, cards, music, sounds
+from autopilot.sitcom import acts, cards, fluid, music, sounds
 
 MOMENTS = ("shatter", "fall", "topple", "rain_of", "cover")
 LOOKS = ("flashback", "dream")
@@ -29,8 +29,8 @@ For a scene, leave out whatever stays ordinary:
 - "look": flashback or dream, only if the script says it is one   - "crowd": 0 to {crowd} people passing behind, only in public places
 - "wear": {{"<who>": {{fields that differ from their usual clothes or age}}}}, only if the story needs it: {wear}
 Sounds after a line, at most {sounds} in all: {once}
-Moments, at most {moments} in all: a 2 to 3 second close shot right after a line that says it happens. "what" is one of: {things}
-  shatter = one falls and breaks, fall = one drops, topple = a pile falls over, rain_of = many rain down, cover = a cloth falls over one
+Moments, at most {moments} in all: what the viewer sees happen right after a line that says it happens. "kind" is one of:
+{breaks}  fire, explosion, flood = it breaks out in this very room, and the room burns, smokes or stands under water until line "until"; no "what"
 Shown on the whole screen right after a line, at most {shown} in all, only when the script itself says it is there. Words in {tongue}:
   letter = a letter, note or paper someone reads, at most {letter} words, and "from" if it is signed; news = a television's headline, at most {news} words;
   card = time has passed before the next scene ("three years later"), at most {card} words, on the last line of a scene
@@ -40,8 +40,11 @@ SCRIPT (scene number, place; then line numbers)
 
 Answer as JSON only:
 {{"scenes": [{{"scene": 0, "time": "", "air": "", "bed": "", "music": "", "look": "", "crowd": 0, "wear": {{}}}}],
-  "sounds": [{{"line": 0, "sound": ""}}], "moments": [{{"line": 0, "kind": "", "what": ""}}],
+  "sounds": [{{"line": 0, "sound": ""}}], "moments": [{{"line": 0, "kind": "", "what": "", "until": 0}}],
   "shown": [{{"line": 0, "kind": "", "text": "", "from": ""}}]{more}}}"""
+BREAKS = """  shatter = one falls and breaks, fall = one drops, topple = a pile falls over, rain_of = many rain down, cover = a cloth falls over one
+  "what" is one of: {things}
+"""
 BODIES = """What people do with their bodies, where the words ask for it. Both must be in the room. They walk in and out by themselves: never list that.
 - "acts" right after a line, at most {acts} in all: {hands}walk_to = "who" goes to stand by "to", to comfort, confront or look at something together
 """
@@ -66,13 +69,13 @@ def prompt(ep: dict, own: dict, shots: bool = True, hands: bool = True, tongue: 
     say = ", ".join
     bodies = BODIES.format(acts=MOST_ACTS, hands=HANDS if hands else "") + (HELD.format(held=MOST_HELD, things=say(recipes.HAND)) if hands else "")
     more = ',\n  "acts": [{"line": 0, "do": "", "who": "", "to": "", "what": ""}]' + (', "holds": [{"from": 0, "to": 0, "who": "", "what": ""}]' if hands else "")
-    return PROMPT.format(bodies=bodies, more=more, moods=say(music.MOODS), shown=MOST_SHOWN, tongue=tongue, **cards.WORDS, times=say(recipes.TIMES), airs=say(recipes.AIR), beds=say(sounds.BEDS), crowd=MOST_CROWD, sounds=MOST_SOUNDS, moments=MOST_MOMENTS if shots else "0 (not in this show)",
-                         once=say(k for k in sounds.ONCE if k not in sounds.OWN), things=say([*recipes.library(), *own]), script=numbered(ep),
+    return PROMPT.format(bodies=bodies, more=more, moods=say(music.MOODS), shown=MOST_SHOWN, tongue=tongue, **cards.WORDS, times=say(recipes.TIMES), airs=say(recipes.AIR), beds=say(sounds.BEDS), crowd=MOST_CROWD, sounds=MOST_SOUNDS, moments=MOST_MOMENTS,
+                         once=say(k for k in sounds.ONCE if k not in sounds.OWN), breaks=BREAKS.format(things=say([*recipes.library(), *own])) if shots else "", script=numbered(ep),
                          wear="; ".join(f"{k}: {'a colour' if 'navy' in recipes.FIGURE[k] else ' '.join(recipes.FIGURE[k])}" for k in ("age", "top", "top_color", "head", "extra")))
 
 
 def put_in(ep: dict, a: dict, own: dict, cast: dict, shots: bool = True, hands: bool = True) -> dict:
-    """The script with the usable parts of the answer in it. shots: physics shots fit this show; hands: its people can hold things. Returns what was added, in numbers."""
+    """The script with the usable parts of the answer in it. shots: 3D physics shots fit this show; hands: its people can hold things. Returns what was added, in numbers."""
     from autopilot.sitcom.voices import character
     done = {"scenes": 0, "sounds": 0, "moments": 0, "shown": 0, "acts": 0}
     lines = [ln for sc in ep["scenes"] for ln in sc["lines"]]
@@ -102,14 +105,23 @@ def put_in(ep: dict, a: dict, own: dict, cast: dict, shots: bool = True, hands: 
         if n is not None and x.get("sound") in sounds.ONCE and x["sound"] not in sounds.OWN and not lines[n].get("sound"):
             lines[n]["sound"] = x["sound"]
             done["sounds"] += 1
-    for x in rows("moments")[:MOST_MOMENTS] if shots else []:
-        n = at(x, "line", len(lines))
-        known = x.get("what") in recipes.library() or x.get("what") in own
-        if n is None or x.get("kind") not in MOMENTS or not known or lines[n].get("show"):
+    scene = [n for n, sc in enumerate(ep["scenes"]) for _ in sc["lines"]]
+    for x in rows("moments")[:MOST_MOMENTS]:
+        n, kind = at(x, "line", len(lines)), str(x.get("kind"))
+        if n is None or lines[n].get("show"):
             continue
-        lines[n]["show"] = {"moment": {"kind": x["kind"], "what": x["what"], "seconds": 2.4}}
-        if not lines[n].get("sound"):
-            lines[n]["sound"] = {"shatter": "glass", "rain_of": "whoosh", "cover": "whoosh"}.get(x["kind"], "thud")
+        if kind in fluid.KINDS:
+            if any("force" in (ln.get("show") or {}) for ln, s in zip(lines, scene) if s == scene[n]):
+                continue  # one disaster is enough for a room
+            until = at(x, "until", len(lines))
+            last = max(k for k, s in enumerate(scene) if s == scene[n])
+            lines[n]["show"] = {"force": kind, "until": min(until, last) if until is not None and until > n else last}
+        elif shots and kind in MOMENTS and (x.get("what") in recipes.library() or x.get("what") in own):
+            lines[n]["show"] = {"moment": {"kind": kind, "what": x["what"], "seconds": 2.4}}
+            if not lines[n].get("sound"):
+                lines[n]["sound"] = {"shatter": "glass", "rain_of": "whoosh", "cover": "whoosh"}.get(kind, "thud")
+        else:
+            continue
         done["moments"] += 1
     shown(rows("shown"), ep, lines, done)
     move(rows, ep, cast, lines, hands, done)
@@ -188,7 +200,7 @@ def dress(ep: dict, show, llm=None, log=print) -> dict:
             hands = make.drawn_as(show) != "painted"
             a = ask_json(llm, prompt(ep, own, shots, hands, show.tongue), lambda x: [] if isinstance(x, dict) else ["not a JSON object"], tries=2)
             done = put_in(ep, a, own, cast, shots, hands)
-            log(f"art department: {done['scenes']} scene(s) dressed, {done['sounds']} sound(s), {done['moments']} physics shot(s), {done['shown']} letter(s), headline(s) or card(s), {done['acts']} thing(s) done or held")
+            log(f"art department: {done['scenes']} scene(s) dressed, {done['sounds']} sound(s), {done['moments']} moment(s), {done['shown']} letter(s), headline(s) or card(s), {done['acts']} thing(s) done or held")
         except Exception as e:
             log(f"art department: no usable answer ({type(e).__name__}); filmed plainly")
             return ep
