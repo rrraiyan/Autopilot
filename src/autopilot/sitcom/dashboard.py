@@ -242,12 +242,41 @@ def build_new(dash: "Dashboard", run_id: str, show: Path, wants: dict) -> None:
     dash.report(run_id, detail="The writers' room is writing and judging the script.")
 
 
+def rule_book(dash: "Dashboard", run_id: str, series: str, file: Path) -> Path | None:
+    """What people said since the last episode is read first, then the show's rules are fetched for the writers' room. Learning
+    never stops an episode: when it can't be done, the episode is written with the rules there are."""
+    from autopilot import choices
+    from autopilot.engine.learn import learn_books
+    try:
+        learn_books(lambda path, body: dash._call(path, body), lambda: choices.chain("learn.rules"), series)
+    except Exception as e:
+        print(f"The rule book could not be brought up to date ({type(e).__name__}).", flush=True)
+    rules = (dash._call(f"/api/rules/{series}/take", {"ref": f"e:{run_id}"}) or {}).get("rules")
+    if not rules:
+        file.unlink(missing_ok=True)
+        return None
+    file.write_text(json.dumps(rules, ensure_ascii=False, indent=1), encoding="utf-8")
+    dash.report(run_id, log_append=f"writers' room: {len(rules)} rules from the rule book")
+    return file
+
+
+def panel_score(room: Path) -> float | None:
+    """What the judges gave the script that is used, on average; None for a saved script nobody judged."""
+    from autopilot.writers_room import Round, best
+    try:
+        rounds = [Round({}, v) for v in json.loads((room / "script-panel.json").read_text(encoding="utf-8")) if v]
+    except (OSError, ValueError):
+        return None
+    return round(best(rounds).average(), 2) if rounds else None
+
+
 def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resume: bool = False) -> int:
     """A story started from the dashboard's New page: the writers' room writes it from the idea, then the run goes on.
     resume (the dashboard's Continue): keep a script already written, and take Continue on a script that waited for
     sign-off as the owner's go-ahead."""
     from autopilot import alive, choices, parts, trace
     from autopilot.sitcom import kept
+    from autopilot.writers_room import saved_script
     trace.start(f"e:{run_id}")
     if not alive.hold(alive.marker(Path("out", run_id))):
         return 1
@@ -289,16 +318,19 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
             dash.report(run_id, status="failed", detail="Someone or somewhere new in this episode could not be built. Tap Continue to try again.", log_append=f"build: {e}")
             return 1
         facts = look_up(dash, run_id, brief, show, room / "facts.json") if info.get("research") else None
+        # a saved script is used as it is, so no rule shapes it
+        rules = None if saved_script(show, brief) else rule_book(dash, run_id, str(info.get("series") or show.name), room / "rules.json")
         with (out / "room.log").open("a", encoding="utf-8") as log:
             code = run([sys.executable, "-m", "autopilot.writers_room", "write", "--bible", str(show / "bible.md"), "--brief", brief,
                         "--out", str(room), "--name", "script", *(["--facts", str(facts)] if facts else []), *(["--story", str(so_far)] if so_far else []),
-                        *(["--length", length] if length else [])], stdout=log, stderr=subprocess.STDOUT).returncode
+                        *(["--length", length] if length else []), *(["--rules", str(rules)] if rules else [])], stdout=log, stderr=subprocess.STDOUT).returncode
     if code != 0 or not script.exists():
         tail = (out / "room.log").read_text(encoding="utf-8")[-600:]
         stop = "not signed in" if "Not logged in" in tail else "failed"
         dash.report(run_id, status="failed", detail=f"The writers' room {stop}; see the log.", log_append=tail)
         return 1
     parts.stage("script", done=True)
+    score = panel_score(room)
     ep = json.loads(script.read_text(encoding="utf-8"))
     panel = (room / "script.md").read_text(encoding="utf-8") if (room / "script.md").exists() else ""
     if ep.get("flags") and resume:
@@ -307,14 +339,14 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
         send_script(dash, run_id, out, ep, show)
         dash.report(run_id, stage="script", status="stopped", title=ep.get("title"),
                     detail="The script touches religion or a group of people: it waits for your sign-off before voicing.",
-                    logic_report=panel, log_append="writers' room: needs the owner's sign-off: " + ", ".join(ep["flags"]))
+                    logic_report=panel, score=score, log_append="writers' room: needs the owner's sign-off: " + ", ".join(ep["flags"]))
         return 1
     episode = out / "episode.json"
     if read_first:
         ep["read_first"] = True
     episode.write_text(json.dumps(ep, ensure_ascii=False, indent=1), encoding="utf-8")
     dash.report(run_id, stage="logic", status="running", title=ep.get("title"), episode_file=episode.as_posix(),
-                log_append="writers' room: script ready")
+                score=score, log_append="writers' room: script ready")
     if runner is None:
         from autopilot.sitcom.run import Runner
         runner = Runner(episode, out, [], dashboard=dash, show=str(show))

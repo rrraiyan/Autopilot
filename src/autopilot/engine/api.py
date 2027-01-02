@@ -87,9 +87,6 @@ class Api:
     def set_comment(self, comment_id: str, reply_status: str, reply: str = "") -> None:
         self._call("POST", f"/api/comments/{comment_id}", {"reply_status": reply_status, "reply": reply})
 
-    def set_notes(self, text: str) -> None:
-        self._call("POST", "/api/settings", {"key": "learned_notes", "value": text})
-
     def run(self, job: str, status: str, detail: str = "") -> None:
         self._call("POST", f"/api/runs/{job}", {"status": status, "detail": detail})
 

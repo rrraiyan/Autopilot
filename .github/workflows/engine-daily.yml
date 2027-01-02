@@ -32,6 +32,8 @@ jobs:
         # dashboard's password, whose keys are named by the OWNER_KEYS variable (PRANGON when unset).
         run: |
           name="${PERSON:-raiyan}"
+          if [ "$name" = owner ]; then person=""; else person="$name"; fi
+          echo "person=$person" >> "$GITHUB_OUTPUT"
           if [ "$name" = owner ]; then name="${OWNER_KEYS:-PRANGON}"; fi
           keys=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9\n' '_')
           echo "keys=$keys" >> "$GITHUB_OUTPUT"
@@ -65,11 +67,17 @@ jobs:
       - name: Read and answer comments
         if: always()
         run: uv run python -m autopilot.engine comments
-      - name: Learn from decisions (Sundays only)
+      - name: Turn new feedback into rules for the next videos
+        # nothing new means no AI call; the AI is the one picked on the dashboard's AIs page, on this person's own keys
         if: always()
-        run: |
-          if [ "$(date -u +%u)" = "7" ]; then
-            uv run python -m autopilot.engine learn
-          else
-            echo "Not Sunday (UTC); skipping learn."
-          fi
+        env:
+          DASHBOARD_PERSON: ${{ steps.who.outputs.person }}
+          GROQ_API_KEY: ${{ secrets[format('GROQ_API_KEY_{0}', steps.who.outputs.keys)] || secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets[format('OPENROUTER_API_KEY_{0}', steps.who.outputs.keys)] || secrets.OPENROUTER_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets[format('ANTHROPIC_API_KEY_{0}', steps.who.outputs.keys)] }}
+          OPENAI_API_KEY: ${{ secrets[format('OPENAI_API_KEY_{0}', steps.who.outputs.keys)] }}
+          DEEPSEEK_API_KEY: ${{ secrets[format('DEEPSEEK_API_KEY_{0}', steps.who.outputs.keys)] }}
+          MISTRAL_API_KEY: ${{ secrets[format('MISTRAL_API_KEY_{0}', steps.who.outputs.keys)] }}
+          CUSTOM_AI_BASE_URL: ${{ secrets[format('CUSTOM_AI_BASE_URL_{0}', steps.who.outputs.keys)] }}
+          CUSTOM_AI_API_KEY: ${{ secrets[format('CUSTOM_AI_API_KEY_{0}', steps.who.outputs.keys)] }}
+        run: uv run python -m autopilot.engine learn

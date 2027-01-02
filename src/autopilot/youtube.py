@@ -29,7 +29,9 @@ SCOPE = " ".join("https://www.googleapis.com/auth/" + s for s in ("youtube.uploa
 UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
 API = "https://www.googleapis.com/youtube/v3"
 ANALYTICS = "https://youtubeanalytics.googleapis.com/v2/reports"
-CATEGORY = {"comedy": "23"}  # anything else: Entertainment
+CATEGORY = {"comedy": "23", "explainer": "27"}  # anything else: Entertainment
+TEXT_LIMIT = 5000  # bytes YouTube takes in a description
+TAGS_LIMIT = 450  # characters for all tags together; YouTube takes 500, counting quotes and commas
 STATS_EVERY = 6 * 3600
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,60}")
 
@@ -74,11 +76,19 @@ def reason(r: httpx.Response) -> str:
 
 
 def tagged(post: dict) -> tuple[str, list[str]]:
-    """The description with up to three hashtags under it, and the tags."""
-    tags = [t for t in str(post.get("tags") or "").split() if t]
-    hashtags = " ".join("#" + t for t in tags[:3])
+    """The description with up to three hashtags under it, and the tags. An explainer's tags come as a list, since they can be
+    several words; its description holds the sources and picture credits and gets no hashtags."""
+    listed = [re.sub(r"[<>,\"]", "", str(t)).strip() for t in post.get("tag_list") or []]
+    tags, room = [], TAGS_LIMIT
+    for t in listed or str(post.get("tags") or "").split():
+        if t and len(t) + 3 <= room:
+            tags.append(t)
+            room -= len(t) + 3
+    hashtags = "" if listed else " ".join("#" + t for t in tags[:3])
+    tail = f"\n\n{hashtags}" if hashtags else ""
     text = re.sub(r"[<>]", "", str(post.get("description") or "")).strip()
-    return (f"{text}\n\n{hashtags}".strip() if hashtags else text), tags
+    text = text.encode()[:TEXT_LIMIT - len(tail.encode())].decode(errors="ignore")
+    return f"{text}{tail}".strip(), tags
 
 
 def details(post: dict) -> dict:
@@ -87,7 +97,8 @@ def details(post: dict) -> dict:
     return {
         "snippet": {"title": re.sub(r"[<>]", "", post["title"]).strip()[:100], "description": description, "tags": tags,
                     "categoryId": CATEGORY.get(post.get("genre", ""), "24"), "defaultLanguage": language, "defaultAudioLanguage": language},
-        "status": {"privacyStatus": "private", "publishAt": post["slot_at"], "selfDeclaredMadeForKids": False},
+        "status": {**({"privacyStatus": "public"} if post.get("go_now") else {"privacyStatus": "private", "publishAt": post["slot_at"]}),
+                   "selfDeclaredMadeForKids": False, **({"containsSyntheticMedia": True} if post.get("synthetic") else {})},
     }
 
 
@@ -97,6 +108,8 @@ def video_file(post: dict) -> Path:
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", run) or run.strip(".") == "":
         raise NotSent("bad episode name")
     out = Path("out", run)
+    if post.get("file_key") and (stored := out / Path(str(post["file_key"])).name).exists():
+        return stored  # the very file that was watched and approved
     path = out / ("episode.mp4" if n == 0 else f"short {n}.mp4")
     if not path.exists():
         raise NotSent("the video file is not on this PC")
@@ -151,7 +164,7 @@ def upload(client: httpx.Client, bearer: str, path: Path, body: dict, sleep=time
 
 def post_one(dash: Dashboard, client: httpx.Client, bearer: str, post: dict, sleep=time.sleep) -> str:
     say = lambda **k: dash._call(f"/api/posts/{post['id']}", k)  # noqa: E731
-    if say(status="uploading") is None:  # taken by another copy, moved, or the dashboard is out of reach: leave it alone
+    if say(status="uploading", slot_at=post["slot_at"]) is None:  # taken by another copy, moved, or the dashboard is out of reach: leave it alone
         return "skipped"
     try:
         yt = upload(client, bearer, video_file(post), details(post), sleep)
@@ -264,7 +277,7 @@ def connect(dash: Dashboard, slug: str, client: httpx.Client | None = None, sign
     HOME.mkdir(exist_ok=True)
     (HOME / f"{slug}.json").write_text(json.dumps({"refresh_token": refresh, "channel": name, "channel_id": items[0]["id"]}), encoding="utf-8")
     told = dash._call(f"/api/youtube/{slug}", {"channel": name})
-    print(f"Connected: {name}. Approved videos of {slug} now go out in its posting slots." + ("" if told else " (The dashboard could not be told.)"))
+    print(f"Connected: {name}. Approved videos of {slug} go out at its publishing times." + ("" if told else " (The dashboard could not be told.)"))
     return 0
 
 

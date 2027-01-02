@@ -10,10 +10,12 @@ import { choicesPanel } from "./stages";
 import { ART, artOf, engineNote, EngineState, engineWords, EpisodeRow, pcStatus, runCard } from "./episodes";
 import { languageName, languageOf, languageSelect } from "./languages";
 import { BAD_LENGTH, lengthField, lengthOf, lengthWords, reviewField, usualLength } from "./length";
+import { hear } from "./rules";
 import { quiet } from "./signal";
 import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
 import { nextWords, tale, updatesOf } from "./series";
 import { nextStep, noStory, planFrom, startStep, StoryRow, suggestDue, takeSeason } from "./story";
+import { parseSlots, slotWords } from "./plan";
 import { askAndStart, nextEpisode, queueEpisode, startIdea } from "./studio";
 import { DAY_NAMES, dhaka, listed } from "./subjects";
 import { by, cameFrom, count, esc, form, live, notFound, page, picture, redirect, thumb } from "./ui";
@@ -183,6 +185,8 @@ export async function handleShowPages(request: Request, env: Env, who: string): 
   if (st && request.method === "POST") return saveSettings(request, env, st[1], who);
   if (path === "/projects/new" && request.method === "GET") return newShow(msg, url.searchParams.get("genre") ?? "");
   if (path === "/projects/new" && request.method === "POST") return createShow(request, env, who);
+  const n = /^\/projects\/([a-z0-9-]+)\/rename$/.exec(path);
+  if (n && request.method === "POST") return rename(request, env, n[1], who);
   const m = /^\/projects\/([a-z0-9-]+)$/.exec(path);
   if (m && request.method === "GET") return showPage(env, m[1], msg);
   const c = /^\/projects\/([a-z0-9-]+)\/comment$/.exec(path);
@@ -288,7 +292,7 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const conversation = !ready || told || said.length ? talk(said, `${base}/comment`, told ? { hint: "Everything that happened to the story, newest last. A note here is for everyone who signs in. To change the story, edit a part or tell the writers." } : { hint: "Notes stay with the show for everyone who signs in. Before the writers start, they are added to its story too." }) : "";
   const cover = (media.results as any[]).find((r) => r.kind === "place");
   return page(s.name, "/projects", `${cover ? `<div class="thumb" style="border-radius:20px;max-height:300px;width:100%"><img src="${base}/art/place/${esc(cover.name)}" alt=""></div>` : ""}
-    <h1 style="margin-top:16px">${esc(s.name)}</h1><p><span class="chip">${esc(genreLabel(s.genre))}</span> <span class="chip">${esc(languageName(s.language))}</span></p>
+    <h1 style="margin-top:16px">${esc(s.name)}</h1>${renameFold(s)}<p><span class="chip">${esc(genreLabel(s.genre))}</span> <span class="chip">${esc(languageName(s.language))}</span></p>${ready ? `<p><a href="/rules/${esc(s.slug)}">What the writers have learned from you</a></p>` : ""}
     ${story ? `${ready ? "" : make}${story.html}${ready ? make : ""}<div id="updates">${conversation}</div>${episodes ? `<h2>Beside the story</h2>${live("episodes", `<div class="grid">${episodes}</div>`)}` : ""}` : `<p class="lead pre">${esc(s.premise)}</p>
     <h2>The story</h2>${noStory(slug)}${make}
     ${ready ? "" : conversation}
@@ -298,7 +302,7 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
     ${story ? `${story.told}${s.premise ? `<details class="card fold"><summary>What the series started from</summary><p class="pre">${esc(s.premise)}</p></details>` : ""}` : ready ? conversation : ""}
     ${choicesPanel(keptOf(s.parts), SHOW_JOBS)}
     ${await stepsPanel(env, `s:${slug}`, !ready)}
-    <h2>Posting</h2>${projectStrip(s)}`, { msg, heading: false, poll: !ready && s.status !== "failed" ? 8 : s.season_status === "wanted" ? 15 : (eps.results as any[]).some((e) => ["queued", "running", "waiting"].includes(e.status)) ? 10 : undefined, back: ["/projects", "Shows"] });
+    <h2>YouTube</h2>${projectStrip(s)}`, { msg, heading: false, poll: !ready && s.status !== "failed" ? 8 : s.season_status === "wanted" ? 15 : (eps.results as any[]).some((e) => ["queued", "running", "waiting"].includes(e.status)) ? 10 : undefined, back: ["/projects", "Shows"] });
 }
 
 async function showComment(request: Request, env: Env, slug: string, who: string): Promise<Response> {
@@ -306,14 +310,14 @@ async function showComment(request: Request, env: Env, slug: string, who: string
   if (!s) return redirect("/projects", "That show is not here.");
   const text = await commentText(request), author = by(who), t = now();
   if (!text) return redirect(`/projects/${slug}`, "Write something first.");
-  let kept = "Noted, for everyone who signs in.";
+  let kept = "Noted. It is read before the next episode is written, and can become a rule.";
   if (s.status === "queued" && !isQuestion(text)) {
     const r = await env.DB.prepare("UPDATE shows SET premise = substr(premise || ?, 1, 4000) WHERE slug = ? AND status = 'queued'").bind(`\n\nAlso, from ${author}: ${text}`, slug).run();
     if (r.meta.changes) kept = "Added to the show's story, so the writers will see it.";
   }
   const w = showWhere(s, await pcStatus(env)), next = await nextStep(env, slug), status = s.status === "ready" && next ? nextWords(next) : s.status === "ready" ? "The show is ready. You can start an episode at the top of this page." : s.status === "queued" ? `The show is in line and hasn't been started. ${await runnerWords(env, s.run_by ?? "") ?? engineWords(await pcStatus(env)).text}`
     : s.status === "failed" ? `Setting up the show failed. ${s.detail}` : `The show is on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now}`;
-  await env.DB.batch([noteStatement(env, `s:${slug}`, "comment", text, { author, at: t }), noteStatement(env, `s:${slug}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(t) + 1).toISOString() })]);
+  await env.DB.batch([hear(env, slug, `s:${slug}`, who, "comment", text), noteStatement(env, `s:${slug}`, "comment", text, { author, at: t }), noteStatement(env, `s:${slug}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(t) + 1).toISOString() })]);
   return redirect(`/projects/${slug}`, "Comment added.", "#comments");
 }
 
@@ -343,25 +347,26 @@ const autoWords = (s: ShowRow): string => s.auto_days ? `One is made by itself e
 
 // ---------- project settings ----------
 
-export interface Slot { days: string; time: string; type: string }
-const DAYS: [string, string][] = [["daily", "Every day"], ["weekdays", "Sun to Thu"], ["weekend", "Fri and Sat"], ["sat", "Saturday"], ["sun", "Sunday"], ["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"]];
-const TYPES: [string, string][] = [["short", "a Short"], ["video", "a full video"], ["any", "anything ready"]];
-const SLOT_ROWS = 6;
-
-export function parseSlots(raw: string | undefined): Slot[] {
-  try {
-    const v = JSON.parse(raw || "[]");
-    return Array.isArray(v) ? v.filter((x) => x && DAYS.some(([k]) => k === x.days) && /^([01]\d|2[0-3]):[0-5]\d$/.test(x.time) && TYPES.some(([k]) => k === x.type)) : [];
-  } catch { return []; }
+function projectStrip(s: ShowRow): string {
+  const slots = parseSlots(s.slots);
+  return `<div class="card"><p style="margin-top:0"><small>YouTube channel</small><br>${s.yt_channel ? `<b>${esc(s.yt_channel)} ✓</b>` : `${s.youtube ? `<b>${esc(s.youtube)}</b>, ` : ""}not connected yet`} · <a href="/channels">${s.yt_channel ? "Change" : "Connect"}</a></p>
+    <p><small>Publishing times, Dhaka</small><br>${slots.length ? slots.map((x) => esc(slotWords(x))).join("<br>") : "None set"}</p>
+    <div class="row"><a class="btn" href="/calendar/times/${esc(s.slug)}">Change times</a><a class="btn" href="/calendar">Publishing queue</a><a class="btn" href="/projects/${esc(s.slug)}/settings">Show settings</a></div></div>`;
 }
 
-const slotWords = (x: Slot) => `${DAYS.find(([k]) => k === x.days)?.[1]} at ${x.time}: ${TYPES.find(([k]) => k === x.type)?.[1]}`;
+const renameFold = (s: ShowRow): string => `<details class="help"><summary>Rename</summary><form method="post" action="/projects/${esc(s.slug)}/rename"><label>New name<input type="text" name="name" required maxlength="80" value="${esc(s.name)}"></label><p class="muted">Changes the name here and for the writers. Its episodes, story and YouTube channel stay as they are, and titles already on YouTube don't change.</p><button>Save the name</button></form></details>`;
 
-function projectStrip(s: ShowRow): string {
-  const slots = parseSlots(s.slots), series = (s.kind ?? "series") === "series";
-  return `<div class="card"><p style="margin-top:0"><small>YouTube channel</small><br>${s.yt_channel ? `<b>${esc(s.yt_channel)} ✓</b>` : `${s.youtube ? `<b>${esc(s.youtube)}</b>, ` : ""}not connected yet`}${series ? ` · <a href="/channels">${s.yt_channel ? "Change" : "Connect"}</a>` : ""}</p>
-    <p><small>Posting times, Dhaka</small><br>${!series ? "Explainers are uploaded by hand after you approve them." : slots.length ? slots.map((x) => esc(slotWords(x))).join("<br>") : "None set, so nothing is scheduled"}</p>
-    <a class="btn" href="/projects/${esc(s.slug)}/settings">Change settings</a></div>`;
+async function rename(request: Request, env: Env, slug: string, who: string): Promise<Response> {
+  let name = "";
+  try { name = String((await request.formData()).get("name") ?? "").replace(/\s+/g, " ").trim().slice(0, 80); } catch { /* said below */ }
+  if (!name) return redirect(`/projects/${slug}`, "A show needs a name.");
+  const old = await env.DB.prepare("SELECT name, kind FROM shows WHERE slug = ?").bind(slug).first<{ name: string; kind: string }>();
+  if (!old) return redirect("/projects", "That show is not here.");
+  if (old.name === name) return redirect(`/projects/${slug}`, "Nothing changed.");
+  // the engine writes the new name into the show's own file at its next run, so the writers use it too
+  await env.DB.prepare("UPDATE shows SET name = ?, settings_dirty = CASE WHEN kind = 'series' THEN 1 ELSE settings_dirty END, updated_at = ? WHERE slug = ?").bind(name, now(), slug).run();
+  await did(env, `s:${slug}`, who, `Renamed it from "${old.name}" to "${name}".`).run();
+  return redirect(`/projects/${slug}`, "Renamed.");
 }
 
 async function explainersPage(env: Env, s: ShowRow, msg: string): Promise<Response> {
@@ -370,33 +375,29 @@ async function explainersPage(env: Env, s: ShowRow, msg: string): Promise<Respon
     env.DB.prepare("SELECT COUNT(*) AS n, SUM(status IN ('awaiting_approval','needs_attention')) AS waiting, SUM(status = 'published') AS live FROM videos"),
   ]);
   const t = topics.results[0] as any, v = videos.results[0] as any;
-  return page(s.name, "/projects", `<p class="lead">Research, script, pictures and voice, with a source for every claim.</p>
+  return page(s.name, "/projects", `${renameFold(s)}<p class="lead">Research, script, pictures and voice, with a source for every claim.</p>
     <div class="card facts"><div><small>Videos made</small><br><b>${v.n}</b></div><div><small>To review</small><br><b>${v.waiting ?? 0}</b></div><div><small>Published</small><br><b>${v.live ?? 0}</b></div><div><small>Topics lined up</small><br><b>${t.lined ?? 0}</b></div></div>
     <div class="row"><a class="btn main" href="/new?kind=explainer">New explainer</a><a class="btn" href="/videos">Videos</a><a class="btn" href="/topics">Topics</a><a class="btn" href="/comments">YouTube replies</a><a class="btn" href="/settings">Explainer settings</a></div>
-    <h2>Posting</h2>${projectStrip(s)}`, { msg, back: ["/projects", "Shows"] });
+    <p><a href="/rules/explainers">What the writers have learned from you</a></p>
+    <h2>YouTube</h2>${projectStrip(s)}`, { msg, back: ["/projects", "Shows"] });
 }
 
 async function settingsPage(env: Env, slug: string, msg: string): Promise<Response> {
   const s = await env.DB.prepare("SELECT * FROM shows WHERE slug = ?").bind(slug).first<ShowRow>();
   if (!s) return notFound("/projects", "See all shows");
-  const slots = parseSlots(s.slots);
-  const sel = (name: string, opts: [string, string][], v: string, blank = false) =>
-    `<select name="${name}">${blank ? `<option value="">(none)</option>` : ""}${opts.map(([k, l]) => `<option value="${k}"${k === v ? " selected" : ""}>${l}</option>`).join("")}</select>`;
-  const rows = Array.from({ length: SLOT_ROWS }, (_, i) => {
-    const x = slots[i];
-    return `<div class="slot">${sel(`days${i}`, DAYS, x?.days ?? "", true)}<input type="time" aria-label="Time" name="time${i}" value="${esc(x?.time ?? "")}">${sel(`type${i}`, TYPES, x?.type ?? "short")}</div>`;
-  }).join("");
+  const sel = (name: string, opts: [string, string][], v: string) =>
+    `<select name="${name}">${opts.map(([k, l]) => `<option value="${k}"${k === v ? " selected" : ""}>${l}</option>`).join("")}</select>`;
   const series = (s.kind ?? "series") === "series";
   return page(`${s.name}: settings`, "/projects", `<form method="post" action="/projects/${esc(s.slug)}/settings">
     <label>Name<input type="text" name="name" required maxlength="80" value="${esc(s.name)}"></label>
     ${series ? `<label>Look (every new picture is painted in this style)<textarea name="look" rows="3" maxlength="300">${esc(s.look)}</textarea></label>
     <label>Language${languageSelect(s.language)}</label>` : ""}
-    <label>YouTube channel <small>its name or @handle, for your own reference</small><input type="text" name="youtube" maxlength="100" value="${esc(s.youtube ?? "")}" placeholder="@yourchannel"></label>
+    <label>YouTube channel <small>a note for yourself; the real one is chosen under YouTube channels</small><input type="text" name="youtube" maxlength="100" value="${esc(s.youtube ?? "")}" placeholder="@yourchannel"></label>
     ${series ? `<h2 id="episodes">New episodes</h2><label style="margin-top:0">Who starts them?${sel("episodes", [["manual", "Manual: only when I start one"], ["auto", "Automatic: on the days I pick"]], s.auto_days ? "auto" : "manual")}</label>
     <div class="ifauto"><p class="muted">On these days the next episode of the story is made, or the show's next idea if it has no storyline, on your own keys and Claude plan. If one is still being made, or its script waits for you to read it, no new one starts. You still watch and approve every video before it is posted.</p>
     <div class="ticks">${DAY_NAMES.map((d, i) => `<label><input type="checkbox" name="ep${i + 1}" value="1"${(s.auto_days ?? "").includes(String(i + 1)) ? " checked" : ""}>${d}</label>`).join("")}</div></div>
     ${lengthField(s.length ?? "", `Automatic: ${lengthWords(usualLength(s.slug))}`)}${reviewField(s.review ? "1" : "0")}<p class="muted">These are for every new episode. You can choose differently when you start one yourself.</p>
-    <h2>Posting times (Dhaka)</h2><p class="muted">Approved videos fill these slots in order. Choose (none) to remove one.</p>${rows}` : `<p class="muted">Explainers are uploaded by hand, so they have no posting times.</p>`}
+` : ""}<p><a href="/calendar/times/${esc(s.slug)}">Publishing times</a> · <a href="/channels">YouTube channel</a></p>
     <button class="big">Save</button></form>`, { msg, back: [`/projects/${s.slug}`, s.name] });
 }
 
@@ -414,17 +415,13 @@ async function saveSettings(request: Request, env: Env, slug: string, who: strin
   const series = (s.kind ?? "series") === "series";
   const look = series ? get("look", 300) || s.look : s.look;
   const language = series ? (f.has("language") ? languageOf(get("language", 30)) : s.language) : s.language;
-  const slots = parseSlots(JSON.stringify(Array.from({ length: SLOT_ROWS }, (_, i) => ({ days: get(`days${i}`, 10), time: get(`time${i}`, 5), type: get(`type${i}`, 10) }))));
-  const kept = series ? JSON.stringify(slots) : (s.slots ?? "[]"); // an explainer project shows no posting rows
-  const half = Array.from({ length: SLOT_ROWS }, (_, i) => i).filter((i) => !!get(`days${i}`, 10) !== !!get(`time${i}`, 5)).map((i) => i + 1);
-  const note = half.length ? ` Posting row ${half.join(" and ")} was left out: it needs both a day and a time.` : "";
   const dirty = series && (name !== s.name || look !== s.look || language !== s.language) ? 1 : (s.settings_dirty ?? 0);
-  await env.DB.prepare("UPDATE shows SET name = ?, look = ?, language = ?, youtube = ?, slots = ?, settings_dirty = ?, length = ?, review = ?, updated_at = ? WHERE slug = ?")
-    .bind(name, look, language, get("youtube", 100), kept, dirty, length, f.has("review") ? Number(get("review", 1) === "1") : s.review ?? 0, now(), slug).run();
+  await env.DB.prepare("UPDATE shows SET name = ?, look = ?, language = ?, youtube = ?, settings_dirty = ?, length = ?, review = ?, updated_at = ? WHERE slug = ?")
+    .bind(name, look, language, get("youtube", 100), dirty, length, f.has("review") ? Number(get("review", 1) === "1") : s.review ?? 0, now(), slug).run();
   if (f.has("episodes") && days !== (s.auto_days ?? "")) {
     // on the keys of whoever turned it on; switching it off also drops an episode that was only waiting for an idea
     await env.DB.prepare("UPDATE shows SET auto_days = ?1, auto_by = CASE WHEN auto_days = '' THEN ?2 ELSE auto_by END, start_first = CASE WHEN ?1 = '' THEN NULL ELSE start_first END WHERE slug = ?3").bind(days, runnerOf(who), slug).run();
     await did(env, `s:${slug}`, who, days ? "Set the show to make episodes by itself on chosen days." : "Set the show back to making episodes only when asked.").run();
   }
-  return redirect(`/projects/${slug}`, `${dirty && series ? "Saved. The cloud updates the show at its next run, and new pictures use the new look." : "Saved."}${note}`);
+  return redirect(`/projects/${slug}`, `${dirty && series ? "Saved. The cloud updates the show at its next run, and new pictures use the new look." : "Saved."}`);
 }

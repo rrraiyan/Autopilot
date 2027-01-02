@@ -2,7 +2,8 @@ import { noteStatement } from "./activity";
 import { requireEngine } from "./auth";
 import { engineImprovement, engineImprovementReport } from "./improve";
 import { whereTopic } from "./pages";
-import { Env, getSettings, now, setSetting } from "./db";
+import { Env, getSettings, now } from "./db";
+import { EXPLAINERS, ruleLines, takeRules } from "./rules";
 import { due, engineSubjects, lookFor } from "./subjects";
 
 const json = (data: unknown, status = 200): Response =>
@@ -58,7 +59,6 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
   if ((m = /^\/api\/videos\/(\d+)$/.exec(path))) return updateVideo(env, Number(m[1]), body);
   if (path === "/api/comments") return addComments(env, body);
   if ((m = /^\/api\/comments\/([^/]+)$/.exec(path))) return setComment(env, decodeURIComponent(m[1]), body);
-  if (path === "/api/settings") return settings(env, body);
   if ((m = /^\/api\/runs\/([^/]+)$/.exec(path))) return setRun(env, decodeURIComponent(m[1]), body);
   if ((m = /^\/api\/improve\/(\d+)$/.exec(path))) return engineImprovementReport(env, Number(m[1]), body);
   return json({ error: "not found" }, 404);
@@ -69,7 +69,7 @@ async function state(env: Env): Promise<Response> {
   const db = env.DB;
   const cutoff = new Date(Date.now() - 30 * 86400_000).toISOString();
   const today = now().slice(0, 10), look = lookFor(settings);
-  const [topics, videos, replies, known, posted, decisions] = await db.batch([
+  const [topics, videos, replies, known, posted] = await db.batch([
     db
       // an approved topic is made whatever subject is chosen now: the subject only steers new suggestions. One asked for by
       // someone who was removed since is in line like any other
@@ -83,11 +83,9 @@ async function state(env: Env): Promise<Response> {
     ),
     db.prepare("SELECT id FROM comments"),
     db.prepare("SELECT COUNT(*) AS n FROM comments WHERE posted_at LIKE ?").bind(`${today}%`),
-    // only the explainers' own: the engine learns its video rules from these, and decisions on show episodes would crowd them out
-    db.prepare("SELECT * FROM decisions WHERE kind IN ('video','topic','reply') ORDER BY id DESC LIMIT 50"),
   ]);
   return json({
-    settings,
+    settings: { ...settings, learned_notes: await ruleLines(env, EXPLAINERS) },  // the explainers' rule book, for the writer, the topic search and the replies
     look_for: look,
     subjects: await engineSubjects(env),
     topics: (topics.results as any[]).map(({ asker_gone, ...t }) => (asker_gone ? { ...t, make_now_by: null } : t)),
@@ -95,7 +93,6 @@ async function state(env: Env): Promise<Response> {
     replies: replies.results,
     known_comment_ids: (known.results as { id: string }[]).map((r) => r.id),
     replies_posted_today: (posted.results[0] as { n: number }).n,
-    decisions: decisions.results,
   });
 }
 
@@ -174,6 +171,7 @@ async function newVideo(env: Env, body: any): Promise<Response> {
     .bind(topicId, profile, stamp, stamp)
     .run();
   await env.DB.prepare("UPDATE topics SET status = 'making', make_now_by = NULL, resume = '' WHERE id = ?").bind(topicId).run();
+  await takeRules(env, EXPLAINERS, `t:${topicId}`);
   return json({ id: insert.meta.last_row_id });
 }
 
@@ -273,13 +271,6 @@ async function setComment(env: Env, id: string, body: any): Promise<Response> {
     .run();
   if (res.meta.changes && ["posted", "failed"].includes(status)) await noteStatement(env, `r:${id}`, "step", status === "posted" ? "Posted the reply on YouTube." : "The reply could not be posted.", { status }).run();
   return res.meta.changes ? json({ ok: true }) : json({ error: "conflict" }, 409);
-}
-
-async function settings(env: Env, body: any): Promise<Response> {
-  // A leaked engine token must not be able to turn approvals off: only learned_notes is accepted.
-  if (body.key !== "learned_notes" || typeof body.value !== "string") return bad("only learned_notes can be set");
-  await setSetting(env, "learned_notes", body.value);
-  return json({ ok: true });
 }
 
 async function setRun(env: Env, job: string, body: any): Promise<Response> {

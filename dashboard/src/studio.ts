@@ -194,7 +194,7 @@ async function home(env: Env, msg: string): Promise<Response> {
     ideasOf(env),
     env.DB.prepare("SELECT slug, name, status, detail, run_by, updated_at FROM shows WHERE kind = 'series' AND status <> 'ready' ORDER BY updated_at DESC"),
     env.DB.prepare(`SELECT (SELECT COUNT(*) FROM posts WHERE status IN ('scheduled','uploading') OR (status = 'uploaded' AND slot_at > ?1)) AS planned,
-      (SELECT COUNT(*) FROM posts WHERE status = 'uploaded' AND slot_at <= ?1 AND slot_at > ?2) + (SELECT COUNT(*) FROM videos WHERE status = 'published' AND updated_at > ?2) AS posted`).bind(now(), since),
+      (SELECT COUNT(*) FROM posts WHERE status = 'uploaded' AND slot_at <= ?1 AND slot_at > ?2) + (SELECT COUNT(*) FROM videos v WHERE status = 'published' AND updated_at > ?2 AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.episode = 'explainer-' || v.id)) AS posted`).bind(now(), since),
     env.DB.prepare("SELECT slug, name, season, season_status, season_error FROM shows WHERE season_status IN ('draft','failed') ORDER BY season_asked DESC"),
   ]);
   const [pc, explainers, posts] = await Promise.all([pcStatus(env), attention(env), comingPosts(env)]);
@@ -238,7 +238,7 @@ async function home(env: Env, msg: string): Promise<Response> {
     ${more("line", "Waiting", "One explainer and one episode are made side by side for each person. Two of the same kind go one after the other, so pause the one being made to let the next one start.")}
     ${more("paused", "Paused", "These stay as they are until you press Resume.")}`)}
     ${ideas.results.length ? `<h2>Ideas ready to make</h2>${ideaCards((ideas.results as any[]).slice(0, 3))}` : ""}
-    <h2>Going out next</h2>${posts ? `<div class="list">${posts}</div>` : `<p class="muted">Nothing is scheduled. Approve a video and it takes the next free posting time.</p>`}
+    <h2>Going out next</h2>${posts ? `<div class="list">${posts}</div>` : `<p class="muted">Nothing is in the publishing queue. <a href="/calendar#choose">Choose videos to publish</a>.</p>`}
     ${await spendHtml(env)}${await budgetHtml(env)}`, { msg, heading: false, poll: cards.length ? 10 : 60 });
 }
 

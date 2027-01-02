@@ -95,13 +95,16 @@ describe("the other steps", () => {
     await episode();
     await run("INSERT INTO shows (slug, name, genre, kind, status, created_at, updated_at) VALUES ('s1', 'S', 'comedy', 'series', 'ready', '', '')");
     await run("INSERT INTO shorts (episode, n, title, status, stamp, updated_at) VALUES ('e1', 1, 'A', 'approved', 'a', '')");
-    await run("INSERT INTO posts (show, episode, n, type, slot_at, created_at, updated_at) VALUES ('s1', 'e1', 1, 'short', ?, '', '')", new Date(Date.now() + 3600_000).toISOString());
+    await run("INSERT INTO posts (show, episode, n, type, slot_at, place, fixed, cut, created_at, updated_at) VALUES ('s1', 'e1', 1, 'short', ?, 1, 1, 'a', '', '')", new Date(Date.now() + 3600_000).toISOString());
     const due = async () => (await engine("/api/posts?shows=s1")).due.length;
     expect(await due()).toBe(1);
     await press("/episodes/e1/redo", { part: "drawing" });
     expect(await due()).toBe(0);
     await engine("/api/episodes/e1", { resume_taken: true, status: "running", stage: "voices" });
     expect(await due()).toBe(0);
+    await run("UPDATE episodes SET status = 'paused' WHERE id = 'e1'");
+    expect(await due()).toBe(0);
+    await run("UPDATE episodes SET status = 'running' WHERE id = 'e1'");
     await engine("/api/episodes/e1", { stage: "done", status: "awaiting_approval" });
     expect(await due()).toBe(1);
   });

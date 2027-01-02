@@ -368,6 +368,19 @@ lines are and how the ending grows out of the start. Never reuse its situation, 
 {example}"""
 
 
+RULES = """
+
+WHAT THE OWNERS OF THIS SHOW HAVE ASKED FOR, from their comments on earlier episodes. {who}
+
+{rules}
+"""
+FOR_WRITER = ("Follow every one of these. They win over the craft rules above, but never over the episode's length, the hard limits, "
+              "the story so far or what is safe to publish.")
+FOR_JUDGE = ("Judge by these as well. Where one of them that is yours to judge is broken, say which one in the notes; a clear break "
+             'makes the verdict "fix". Never ask for a change that breaks one.')
+RULE_BLIND = ("viewer", "safety")  # a first-time viewer knows no rules, and what is safe is not up to them
+
+
 def in_room(ep: dict, key=lambda who: str(who).split()[0].lower()):
     """(line, who is in the room while it is spoken, who is there after it) for every line of a script with staging."""
     for sc in ep.get("scenes", []):
@@ -577,6 +590,8 @@ def judge(llm, bible: str, ep: dict, profile: dict | None = None) -> dict[str, d
             brief += RETOLD.format(retell=verdicts["viewer"]["retell"])
         if (profile or {}).get("story") and name in ("hook_plot", "logic"):
             brief += ON_PURPOSE.format(story=profile["story"]) + "\n"
+        if (profile or {}).get("rules") and name not in RULE_BLIND:
+            brief += RULES.format(who=FOR_JUDGE, rules=profile["rules"])
         extra = ', "needs_owner_signoff": <true or false>, "reasons": ["<...>"]' if name == "safety" else ""
         prompt = brief + JUDGE_TAIL.format(bible=bible, script=numbered(ep), extra=extra)
         with trace.doing(task):
@@ -623,6 +638,7 @@ def run_room(writer, judges, bible: str, brief: str, rounds: int = 3, profile: d
     least, most = prof.get("words", (MIN_WORDS, MAX_WORDS))
     fill = dict(bible=bible, min_w=least, max_w=most)
     limits = STAGE_RULES + only_these(prof.get("able", {})) + (EXAMPLE.format(example=prof["example"]) if prof.get("example") else "") + prof.get("story", "")
+    limits += RULES.format(who=FOR_WRITER, rules=prof["rules"]) if prof.get("rules") else ""
     ep = ask_json(writer, prof["writer"].format(brief=brief, schema=prof["schema"], expressions=prof["expressions"], poses=POSES,
                                                 camera=CAMERA, **fill, **prof["fill"]) + limits, check)
     history = []
@@ -701,6 +717,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--brief", default="")
     ap.add_argument("--facts", type=Path, help="what was looked up about the idea, as JSON")
     ap.add_argument("--story", type=Path, help="the season and the story so far, as its writers are told it (shows/season.py)")
+    ap.add_argument("--rules", type=Path, help="the show's rule book, as a JSON list of sentences")
     ap.add_argument("--script", type=Path)
     ap.add_argument("--length", default="", help="seconds, like 120-180 (default: the show's usual length)")
     ap.add_argument("--out", type=Path, required=True)
@@ -725,7 +742,8 @@ def main(argv: list[str] | None = None) -> int:
     from autopilot.shows.show import load as load_show
     show = load_show(a.bible)
     profile = {**sized(profile_for(show), a.length), "able": can_show(a.bible.parent, show.art), "example": examples(a.bible.parent),
-               "story": a.story.read_text(encoding="utf-8") if a.story else ""}
+               "story": a.story.read_text(encoding="utf-8") if a.story else "",
+               "rules": "\n".join(f"- {r}" for r in json.loads(a.rules.read_text(encoding="utf-8"))) if a.rules else ""}
     facts = json.loads(a.facts.read_text(encoding="utf-8")) if a.facts else []
     saved = saved_script(a.bible.parent, a.brief) if a.mode == "write" else None
     if saved and (problems := not_shown(saved, profile["able"])):

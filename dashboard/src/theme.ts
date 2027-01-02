@@ -80,7 +80,7 @@ button.quiet{border-color:transparent;background:transparent;color:var(--soft)}
 .pill{display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;border:1px solid var(--line);border-radius:99px;color:var(--ink);text-decoration:none;font-weight:600;font-size:15px;background:var(--card)}.pill:hover,.pill.on{background:var(--ink);color:var(--bg)}
 .scroll{display:flex;gap:8px;overflow-x:auto;margin:0 -16px 18px;padding:2px 16px 6px;scrollbar-width:none}.scroll a{flex:none}nav.scroll{flex-wrap:wrap;padding-top:8px}
 label{display:block;font-weight:600;font-size:15px;margin:16px 0 0}label small{font-weight:400}
-input[type=text],input[type=number],input[type=password],input[type=time],textarea,select{display:block;width:100%;min-height:48px;margin:6px 0 0;padding:11px 13px;font-family:inherit;font-size:16px;line-height:1.4;color:var(--ink);background:var(--card);border:1px solid var(--soft);border-radius:12px}
+input[type=text],input[type=number],input[type=password],input[type=time],input[type=date],textarea,select{display:block;width:100%;min-height:48px;margin:6px 0 0;padding:11px 13px;font-family:inherit;font-size:16px;line-height:1.4;color:var(--ink);background:var(--card);border:1px solid var(--soft);border-radius:12px}
 textarea{min-height:7em;resize:vertical}form>button{margin-top:14px}form+.card{margin-top:14px}.row form>button,.item form>button{margin-top:0}
 .pick{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:8px 0}.pick label{margin:0;cursor:pointer;font-weight:400}.pick input{position:absolute;opacity:0}
 .pick .opt{height:100%;border:2px solid var(--line);border-radius:16px;overflow:hidden;background:var(--card)}.pick .opt .tx{padding:12px 14px;font-size:14px;line-height:1.4;color:var(--soft)}.pick .opt b{display:block;font-size:17px;color:var(--ink);overflow-wrap:anywhere}
@@ -88,6 +88,8 @@ textarea{min-height:7em;resize:vertical}form>button{margin-top:14px}form+.card{m
 form:has(input[value=explainer]:checked) .foryarn,form:not(:has(input[value=explainer]:checked)) .forfact{display:none}
 form:has(option[value=auto]:checked) .ifcustom,form:not(:has(option[value=auto]:checked)) .ifauto,form:not(:has(option[value=custom]:checked)) .ifdays{display:none}
 form:not(:has(option[value=own]:checked)) .ifown{display:none}
+form:not(:has(option[value=at]:checked)) .ifat,.repeat:not(:has(option[value=pick]:checked)) .ifpick,.repeat:not(:has(option[value=every]:checked)) .ifevery,.repeat:not(:has(option[value=monthly]:checked)) .ifmonthly{display:none}
+.own{display:grid;grid-template-columns:1fr 1fr;gap:0 12px;align-items:end}.own>button,.item .own>button{margin-top:10px;justify-self:start}label.tick{color:var(--ink);font-size:16px}@media(max-width:619px){.item .own{grid-template-columns:1fr}}
 .help{margin:4px 0 0}.help summary{padding:10px 0;font-size:15px;font-weight:550;color:var(--soft)}
 .script{max-width:760px}.line{display:grid;gap:4px;margin:12px 0}.who{overflow-wrap:anywhere}.line textarea,.new textarea{field-sizing:content;min-height:48px;margin:0;line-height:1.6}.line p{margin:0;line-height:1.6}.phone{margin:8px 0 0}
 .stage{margin:10px 0;padding-left:12px;border-left:3px solid var(--line);color:var(--soft);font-size:15px}.hole{margin:8px 0 0;padding:10px 12px;border-radius:12px;background:var(--tint);font-size:15px}.hole button{display:flex;margin-top:8px;min-height:44px}.hole button[hidden]{display:none}
@@ -145,7 +147,7 @@ meter{width:100%;height:12px}.foot{margin-top:48px;color:var(--soft);font-size:1
 `;
 
 const MAIN: [string, string, string][] = [["/", "Home", "home"], ["/projects", "Shows", "shows"], ["/new", "Create", "add"], ["/calendar", "Schedule", "calendar"], ["/results", "Results", "results"]];
-const MORE: [string, string, string][] = [["/activity", "Activity", "activity"], ["/library", "Library", "library"], ["/ais", "AIs", "ais"], ["/settings", "Settings", "settings"]];
+const MORE: [string, string, string][] = [["/activity", "Activity", "activity"], ["/library", "Library", "library"], ["/rules", "Rule book", "library"], ["/ais", "AIs", "ais"], ["/settings", "Settings", "settings"]];
 /** Menu items that hold more than one page, each a tab at the top of it. */
 const SECTIONS: Record<string, [string, string][]> = {
   "/results": [["/results", "Results"], ["/comments", "YouTube replies"]],

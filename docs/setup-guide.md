@@ -84,7 +84,7 @@ Access asks for your email and sends a one-time code. The free plan covers up to
 
 ## Part 6. Turning on the schedules
 
-The two workflows are `engine-daily.yml` (every day 06:00 UTC: trends, comments, and learning on Sundays) and `engine-make.yml` (one explainer on each day chosen under Settings, Monday, Wednesday and Friday unless changed; and every 3 hours a check for explainers asked for by hand). GitHub often starts timed runs hours late. The dashboard has to be updated, with its migrations, before the new workflow reaches `main`, because the workflow asks it what to make. Scheduled runs and the dashboard's "Make now" button only work once these files are on the `main` branch. Merging to `main` needs the owner's go-ahead; nobody will do it without it.
+The two workflows are `engine-daily.yml` (every day 06:00 UTC: trends, comments, and turning new feedback into rules) and `engine-make.yml` (one explainer on each day chosen under Settings, Monday, Wednesday and Friday unless changed; and every 3 hours a check for explainers asked for by hand). GitHub often starts timed runs hours late. The dashboard has to be updated, with its migrations, before the new workflow reaches `main`, because the workflow asks it what to make. Scheduled runs and the dashboard's "Make now" button only work once these files are on the `main` branch. Merging to `main` needs the owner's go-ahead; nobody will do it without it.
 
 1. After the merge, open the repository's Actions tab, choose "Engine daily", then "Run workflow". Check the run turns green and the dashboard shows the run. (not tried yet)
 2. Approve a topic on the dashboard, press "Make now", and check the "Engine make video" run starts. (not tried yet)
