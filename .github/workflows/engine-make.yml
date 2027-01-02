@@ -51,6 +51,7 @@ jobs:
       group: engine-make-${{ needs.look.outputs.person }}${{ needs.look.outputs.improve_video && format('-improve-{0}', needs.look.outputs.improve_video) || '' }}
       cancel-in-progress: false
     steps:
+      - uses: actions/checkout@v4  # first, so that the last step can always say how the run ended
       - name: Whose keys
         id: who
         env:
@@ -89,7 +90,6 @@ jobs:
           if [ "$OPENVERSE_PAIR" = true ]; then echo "::warning::OPENVERSE_CLIENT_ID has this person's own value but OPENVERSE_CLIENT_SECRET does not, so the team's pair is used. Add both, or neither."; fi
       - name: Check the upload tool
         run: aws --version
-      - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -109,6 +109,7 @@ jobs:
             autopilot-cache-v2-
             autopilot-cache-v1
       - name: Make the video
+        id: work
         env:
           TOPIC_ID: ${{ needs.look.outputs.topic_id }}
           SUBJECT: ${{ needs.look.outputs.subject }}
@@ -160,3 +161,16 @@ jobs:
             ~/.cache/huggingface
             cache
           key: autopilot-cache-v2-${{ github.run_id }}
+      - name: Say how it ended
+        # also after a cancel, a timeout or a failed step: nothing may stop without its reason on the dashboard
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          JOB_MINUTES: 300
+          ENGINE_RAN: ${{ steps.work.outcome != 'skipped' && steps.work.outcome != '' }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          DASHBOARD_ENGINE_TOKEN: ${{ secrets.ENGINE_TOKEN }}
+          TOPIC_ID: ${{ needs.look.outputs.topic_id }}
+          IMPROVE_VIDEO: ${{ needs.look.outputs.improve_video }}
+          DASHBOARD_PERSON: ${{ needs.look.outputs.person != 'owner' && needs.look.outputs.person || '' }}
+        run: PYTHONPATH=src python3 -m autopilot.ended explainer

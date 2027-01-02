@@ -34,6 +34,31 @@ def find_claude() -> str:
     raise ClaudeError("the claude command-line tool was not found; set CLAUDE_BIN")
 
 
+KEY = "CLAUDE_CODE_OAUTH_TOKEN"
+KEY_START = "sk-ant-oat"  # how every key printed by `claude setup-token` begins
+
+
+def _key_in(saved: str) -> str:
+    """The key alone, out of whatever was saved with it. Copying can add a line break (a terminal wraps the long line), quotes, the
+    command around it, or a character nobody can see, and Claude refuses a good key for any of them."""
+    found = re.search(KEY_START + r"\d\d-[\w-]+", "".join(c for c in saved if c.isprintable() and not c.isspace()), re.ASCII)
+    return found[0] if found else ""
+
+
+def tidy_key() -> None:
+    saved = os.environ.get(KEY, "")
+    if _key_in(saved) not in ("", saved):
+        os.environ[KEY] = _key_in(saved)
+
+
+def key_problem(env=None) -> str:
+    """Why the saved key can't work, in plain words without any of it. "" when it has the right shape or none is saved."""
+    saved = (os.environ if env is None else env).get(KEY, "")
+    if not saved.strip() or _key_in(saved):
+        return ""
+    return f"the saved Claude key isn't complete: it must start with {KEY_START}01-"
+
+
 def strip_fences(text: str) -> str:
     """The answer without a ```json fence around it, if it has one."""
     m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
@@ -44,6 +69,7 @@ class ClaudeCLI:
     provider = "claude"
 
     def __init__(self, model: str = "opus", timeout: float = 900, run=subprocess.run, binary: str | None = None, role: str = "", web: bool = False):
+        tidy_key()
         self.role = role or "Claude"
         self.model, self.timeout, self._run, self._bin = model, timeout, run, binary
         self.web = web  # may search the web, and nothing else

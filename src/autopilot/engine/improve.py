@@ -11,10 +11,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from autopilot import trace
+from autopilot import ended, trace
 from autopilot.engine.api import Api
 from autopilot.engine.make import S3_KEYS, _sub_env
 from autopilot.profile import install
@@ -49,11 +50,14 @@ def _exists(run, env: Mapping[str, str], sub, key: str) -> bool:
 def improve_video(api: Api, env: Mapping[str, str], video_id: int, run=subprocess.run) -> str:
     api = _Round(api)
     try:
-        return _improve(api, env, video_id, run)
+        said = _improve(api, env, video_id, run)
+        ended.done()
+        return said
     except Exception as e:  # the page must never wait for a job that died
         try:
             api.report_improvement(video_id, "failed", {"note": f"it stopped before it finished ({type(e).__name__})"})
-        except Exception:
+            ended.done()
+        except Exception:  # the job's last step tries again
             pass
         raise
 
@@ -72,6 +76,7 @@ def _improve(api: Api, env: Mapping[str, str], video_id: int, run) -> str:
         api.report_improvement(video_id, "failed", {"note": "this video was made before improvements were possible"})
         return Failed(f"Video {video_id}: no kit")
     trace.start(f"t:{job['topic_id']}")  # every paid call is logged, with its cost, on this explainer
+    ended.take("improve", video_id, round=job.get("round"), began=time.time())
     api.report_improvement(video_id, "running", {})
     sub, cache_key = _sub_env(env), f"videos/{video_id}/improve-cache.tar"
 

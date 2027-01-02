@@ -2,19 +2,20 @@
 // an explainer in one step) and Library (everything made). Explainer data and actions are Raiyan's, reused as they are.
 import { Activity, did, roadCard } from "./activity";
 import { Env, decide, getSettings, now } from "./db";
-import { ART, artOf, budgetHtml, spendHtml, engineNote, EpisodeRow, engineWords, pcStatus, runCard, STATUS_WORDS } from "./episodes";
+import { ART, artOf, budgetHtml, spendHtml, engineNote, EpisodeRow, engineWords, pcStatus, runCard, STATUS_WORDS, wakeQuiet } from "./episodes";
 import { makeNow, startShowsEngine } from "./github";
-import { attention, JOBS, nextTopic, sel, startTopic, VIDEO_WORDS, whereTopic } from "./pages";
+import { attention, JOBS, nextTopic, sel, startTopic, VIDEO_WORDS, videoTitle, whereTopic } from "./pages";
 import { comingPosts, when } from "./posts";
 import { runnerOf } from "./runners";
 import { BAD_LENGTH, lengthField, lengthOf, lengthWords, reviewField, usualLength } from "./length";
 import { showWhere } from "./shows";
 import { nextWords } from "./series";
 import { nextStep, startStep } from "./story";
-import { ASKED, quiet, quietExplainer } from "./signal";
+import { ASKED, quiet, quietExplainer, signals } from "./signal";
 import { subjects } from "./subjects";
 import { icon } from "./theme";
-import { by, count, esc, form, live, page, redirect, thumb } from "./ui";
+import { by, cameFrom, count, esc, form, live, page, redirect, thumb } from "./ui";
+import { plain } from "./words";
 
 export async function handleStudio(request: Request, env: Env, who: string): Promise<Response | null> {
   const url = new URL(request.url);
@@ -25,8 +26,9 @@ export async function handleStudio(request: Request, env: Env, who: string): Pro
   if (url.pathname === "/new" && request.method === "GET") return newPage(env, msg, url.searchParams.get("kind") ?? "story", url.searchParams.get("show") ?? "", url.searchParams.get("how") ?? "");
   if (url.pathname === "/new" && request.method === "POST") return start(request, env, who);
   if (url.pathname === "/engine/start" && request.method === "POST") {
-    await did(env, "c:", who, "Asked the cloud to start now.").run();
-    return redirect("/", (await startShowsEngine(env))?.message ?? "The cloud can't be started from here yet. It checks for new work by itself every few hours.");
+    const woken = await wakeQuiet(env, who), started = await startShowsEngine(env), result = started?.message ?? "The cloud can't be started from here yet. It checks for new work by itself every few hours.";
+    await did(env, "c:", who, `Asked the cloud to start now. ${result}`, started?.ok === false ? { status: "failed" } : {}).run();
+    return redirect(cameFrom(request, "/"), `${result}${woken ? ` ${count(woken, "episode")} that had gone quiet ${woken === 1 ? "goes" : "go"} on.` : ""}`);
   }
   return null;
 }
@@ -238,10 +240,22 @@ async function home(env: Env, msg: string): Promise<Response> {
 const LINES: [string, string, string][] = [["", "Everything", "escjtr"], ["shows", "Shows", "esc"], ["explainers", "Explainers", "tjr"]];
 const PER_PAGE = 100;
 
+/** What should be moving but has gone quiet. It can't write its own line below, so it is shown above them. */
+async function quietNow(env: Env, refs: string): Promise<string> {
+  const heard = await signals(env), [eps, tops, shows] = await env.DB.batch([
+    env.DB.prepare("SELECT id, title, status, detail, run_by, updated_at FROM episodes WHERE status IN ('queued','running')"), explainersOf(env),
+    env.DB.prepare("SELECT slug, name, status, detail, run_by, updated_at FROM shows WHERE kind = 'series' AND status IN ('queued','building','painting')")]);
+  const found = [
+    ...(refs.includes("e") ? (eps.results as unknown as EpisodeRow[]).map((e) => ({ href: `/episodes/${encodeURIComponent(e.id)}`, title: e.title || e.id, q: quiet(e, heard) })) : []),
+    ...(refs.includes("s") ? (shows.results as any[]).map((s) => ({ href: `/projects/${s.slug}`, title: s.name, q: quiet(s, heard) })) : []),
+    ...(refs.includes("t") ? (tops.results as any[]).map((t) => ({ href: t.video ? `/videos/${t.video}` : `/topics/${t.id}`, title: t.title, q: quietExplainer(t, heard) })) : [])].filter((x) => x.q);
+  return found.length ? `<div class="card"><h3>Needs a look now</h3>${found.map((x) => `<div class="item"><div class="body"><a class="t" href="${esc(x.href)}">${esc(x.title)}</a> <span class="chip stopped">${esc(x.q!.chip)}</span><br>${esc(x.q!.text)} Open it to see what you can do.</div></div>`).join("")}</div>` : "";
+}
+
 /** Everything that happened, newest first, with who did it. */
 async function activityPage(env: Env, line: string, asked: number): Promise<Response> {
   const [key, , refs] = LINES.find(([k]) => k === line) ?? LINES[0], n = Number.isInteger(asked) && asked > 1 ? Math.min(asked, 10_000) : 1;
-  const found = (await env.DB.prepare(`SELECT l.*, CASE substr(ref, 1, 1) WHEN 'e' THEN (SELECT COALESCE(NULLIF(post_title, ''), title) FROM episodes WHERE id = substr(ref, 3))
+  const found = (await env.DB.prepare(`SELECT l.*, CASE substr(ref, 1, 1) WHEN 'e' THEN (SELECT title FROM episodes WHERE id = substr(ref, 3))
       WHEN 's' THEN (SELECT name FROM shows WHERE slug = substr(ref, 3)) WHEN 't' THEN (SELECT title FROM topics WHERE id = CAST(substr(ref, 3) AS INTEGER)) END AS title,
       (SELECT w.name FROM episodes e JOIN shows w ON w.slug = e.series WHERE ref LIKE 'e:%' AND e.id = substr(ref, 3)) AS show_name,
       CASE substr(ref, 1, 1) WHEN 'e' THEN (SELECT series FROM episodes WHERE id = substr(ref, 3)) WHEN 's' THEN substr(ref, 3) END AS show
@@ -257,7 +271,7 @@ async function activityPage(env: Env, line: string, asked: number): Promise<Resp
     // entries from before names were kept: a person's own step has none to show, the rest are the cloud's
     const name = a.author || (["owner", "queued"].includes(a.status) ? "" : "The cloud"), who = name.charAt(0).toUpperCase() + name.slice(1);
     const bad = ["failed", "stopped"].includes(a.status) ? "Went wrong" : a.status === "needs_attention" ? "Needs a look" : "";
-    return `<div class="item"><span class="when">${esc(when(a.created_at).split(", ")[1])}</span><div class="body"><a class="t" href="${href}">${esc(title)}</a>${bad ? ` <span class="chip failed">${bad}</span>` : ""}<br>${a.kind === "comment" ? `“${esc(a.text)}”` : esc(a.text)}<br><small>${who ? `${esc(who)} · ` : ""}${esc(kind)}</small></div></div>`;
+    return `<div class="item"><span class="when">${esc(when(a.created_at).split(", ")[1])}</span><div class="body"><a class="t" href="${href}">${esc(title)}</a>${bad ? ` <span class="chip failed">${bad}</span>` : ""}<br>${a.kind === "comment" ? `“${esc(a.text)}”` : esc(plain(a.text))}<br><small>${who ? `${esc(who)} · ` : ""}${esc(kind)}</small></div></div>`;
   };
   // a fold for each show and one for the explainers, the one with the latest news first
   const folds = new Map<string, { name: string; n: number; last: string; day: string; rows: string }>();
@@ -270,6 +284,7 @@ async function activityPage(env: Env, line: string, asked: number): Promise<Resp
   const to = (k: string, p: number) => { const q = new URLSearchParams({ ...(k ? { line: k } : {}), ...(p > 1 ? { page: String(p) } : {}) }).toString(); return `/activity${q ? `?${esc(q)}` : ""}`; };
   return page("Activity", "/activity", `<p class="lead">Everything that happened and who did it. Tap a show to open or close it. Times are Dhaka time.</p>
     <div class="scroll">${LINES.map(([k, label]) => `<a class="pill${k === key ? " on" : ""}" href="${to(k, 1)}"${k === key ? ' aria-current="true"' : ""}>${label}</a>`).join("")}</div>
+    ${n === 1 ? live("quiet", await quietNow(env, refs)) : ""}
     ${live("feed", [...folds].map(([k, f], i) => `<details class="card fold" data-k="${esc(k)}"${i ? "" : " open"}><summary><b>${esc(f.name)}</b> <small>${count(f.n, "entry", "entries")}, last ${esc(when(f.last))}</small></summary>${f.rows}</details>`).join("") || `<p class="muted">Nothing here yet.</p>`)}
     <div class="row">${n > 1 ? `<a class="btn" href="${to(key, n - 1)}">Newer</a>` : ""}${found.length > PER_PAGE ? `<a class="btn" href="${to(key, n + 1)}">Older</a>` : ""}</div>`, { poll: n === 1 ? 30 : undefined });
 }
@@ -278,17 +293,17 @@ async function activityPage(env: Env, line: string, asked: number): Promise<Resp
 
 async function library(env: Env, msg: string): Promise<Response> {
   const [eps, vids] = await env.DB.batch([
-    env.DB.prepare(`SELECT e.id, e.title, e.status, e.series, e.updated_at, ${ART("e.series", "e.id")} AS art, (SELECT name FROM shows w WHERE w.slug = e.series) AS show_name FROM episodes e ORDER BY updated_at DESC LIMIT 100`),
-    env.DB.prepare("SELECT id, slug, status, metadata, updated_at FROM videos ORDER BY id DESC LIMIT 100"),
+    env.DB.prepare(`SELECT e.id, e.title, e.status, e.series, e.detail, e.run_by, e.updated_at, ${ART("e.series", "e.id")} AS art, (SELECT name FROM shows w WHERE w.slug = e.series) AS show_name FROM episodes e ORDER BY updated_at DESC LIMIT 100`),
+    env.DB.prepare("SELECT id, slug, status, metadata, updated_at, (SELECT title FROM topics t WHERE t.id = topic_id) AS topic FROM videos ORDER BY id DESC LIMIT 100"),
   ]);
+  const heard = await signals(env);
   const item = (href: string, src: string, title: string, kind: string, status: string, words: string) =>
     `<div class="item">${thumb(href, src, title)}<div class="body"><a class="t" href="${href}">${esc(title)}</a><br><small>${esc(kind)}</small><br><span class="chip ${esc(status)}">${esc(words)}</span></div></div>`;
   const items = [
-    ...(eps.results as any[]).map((e) => ({ at: String(e.updated_at), html: item(`/episodes/${encodeURIComponent(e.id)}`, artOf(e.series, e.art, e.id), e.title || e.id, e.show_name || e.series || "Episode", e.status, STATUS_WORDS[e.status] ?? e.status) })),
+    ...(eps.results as any[]).map((e) => ({ at: String(e.updated_at), html: item(`/episodes/${encodeURIComponent(e.id)}`, artOf(e.series, e.art, e.id), e.title || e.id, e.show_name || e.series || "Episode", quiet(e, heard) ? "stopped" : e.status, quiet(e, heard)?.chip ?? STATUS_WORDS[e.status] ?? e.status) })),
     ...(vids.results as any[]).map((v) => {
-      let title = v.slug || `Video ${v.id}`;
-      try { title = JSON.parse(v.metadata).title || title; } catch { /* keep slug */ }
-      return { at: String(v.updated_at), html: item(`/videos/${v.id}`, "", title, "Explainer", v.status, VIDEO_WORDS[v.status] ?? v.status) };
+      const silent = quietExplainer({ status: v.status, video: v.id, updated_at: v.updated_at }, heard);
+      return { at: String(v.updated_at), html: item(`/videos/${v.id}`, "", videoTitle(v), "Explainer", silent ? "stopped" : v.status, silent?.chip ?? VIDEO_WORDS[v.status] ?? v.status) };
     }),
   ].sort((a, b) => b.at.localeCompare(a.at));
   return page("Library", "/library", (items.length ? `<div class="list">${items.map((i) => i.html).join("")}</div>` : `<p class="muted">Nothing made yet. <a href="/new">Create your first video</a>.</p>`), { msg });

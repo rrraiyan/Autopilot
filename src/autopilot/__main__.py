@@ -11,16 +11,16 @@ from pathlib import Path
 import httpx
 
 from autopilot.footage import pexels_candidates, pick_clip, pixabay_candidates
-from autopilot import aiimage, archives, calllog, captions, choices, library, music, nasa, relevance, trace
+from autopilot import aiimage, archives, calllog, captions, choices, library, music, nasa, parts, relevance, trace
 from autopilot.images import STILL_SECONDS, _words, pick_image
 from autopilot.images import search as search_images
 from autopilot.maps import map_clip
 from autopilot.models import Clip
 from autopilot.decisions import DECISION_MODEL, GeminiDecision
 from autopilot.judge import PictureJudge
-from autopilot.providers import OPENROUTER_VISION_BACKUP, build_models, check_models, openrouter_vision
+from autopilot.providers import OPENROUTER_VISION_BACKUP, build_models, chain, check_models, openrouter_vision
 from autopilot.llm import DEFAULT_CHEAP, Fallback, GeminiLLM, TryEach, _leaf, _names, tiny_jpeg
-from autopilot.package import slugify
+from autopilot.package import slugify, write_package
 from autopilot import pipeline
 from autopilot.pipeline import _direct_sections, _write_reels, load_avoid, load_package, make_video, music_track, render_package, save_directed
 from autopilot.profile import Profile, load_profile
@@ -350,15 +350,23 @@ class Kit:
 
 
 def _lead(job: str, role: str, usual, env):
-    """The AI chosen on the dashboard in front of the usual ones, which take over call by call when it fails."""
+    """The AI chosen on the dashboard first. When it fails, the free ones below it take over call by call, strongest first, and
+    the usual ones after those."""
     ai = choices.picked(job)
     if not ai:
         return usual
+    line = []
+    for name in choices.below(ai):
+        try:
+            line.append(choices.text_ai(name, role, env, waits=(10,)))
+        except choices.NotConnected:  # no key for this one: the next in line stands in
+            continue
+    line = [*line, usual]
     try:
-        return Fallback(choices.text_ai(ai, role, env), usual)
+        line.insert(0, choices.text_ai(ai, role, env, waits=(10,)))
     except choices.NotConnected as e:
-        trace.switch(role, ai, trace.name_of(_leaf(usual)), "it isn't connected", str(e))
-        return usual
+        trace.switch(role, ai, trace.name_of(_leaf(line[0])), trace.why(e), str(e))
+    return chain(*line)
 
 
 def build_kit(profile: Profile, env=None) -> Kit:
@@ -371,6 +379,7 @@ def build_kit(profile: Profile, env=None) -> Kit:
         raise RunStopped(f"the picture-relevance model (CLIP) is not available ({seen.get('reason', 'unknown reason')}): "
                          "without it no picture is checked against its description")
     calllog.step("Checking which AI models answer")
+    parts.chosen(choices.picks())
     # Which Gemini models, best first: the first of each list that answers the preflight below writes (or checks); the later ones
     # back it up. GEMINI_WRITER_MODEL / GEMINI_WRITER_BACKUP / GEMINI_MODEL, when set and the new lists are not, still work.
     writer_names = _names(env, "GEMINI_WRITER_MODELS", DEFAULT_WRITERS, "GEMINI_WRITER_MODEL", "GEMINI_WRITER_BACKUP")
@@ -546,6 +555,10 @@ def _rerender(args, profile: Profile, playbook_text: str) -> int:
         script, sources = load_package(args.from_package)
         avoid = load_avoid(args.from_package)
         kit = build_kit(profile)
+        parts.sources(sources)
+        if args.from_package.resolve() != out_dir.resolve():  # kept from the start, so a run that stops again can be gone on with too
+            write_package(out_dir, script, sources, [], [], 0)
+            save_directed(out_dir, script, avoid)
         future = None
         if any(s.narration.strip() and not s.shots for s in script.sections):  # an older package: no picture description per phrase
             calllog.step("Pictures: the director describes a picture for every spoken phrase")

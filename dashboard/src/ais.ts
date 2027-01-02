@@ -22,6 +22,11 @@ export const aiName = (ai: string): string => AI_NAMES[ai] ?? (ai.includes(":") 
   ? `${ai.slice(ai.indexOf(":") + 1).replace(/:free$/, "")} (${PROVIDERS[providerOf(ai)].name})` : ai.replace(/^[^:]*:/, "").replace(/:free$/, "") || "an AI");
 
 const options = (kind: string, only?: string[]): string[] => MODELS.filter((m) => m.kinds.includes(kind) && (!only || only.includes(providerOf(m.id)))).map((m) => m.id);
+/** What asking an AI costs: nothing, nothing beyond the Claude plan, or money. */
+export const billed = (ai: string): "free" | "plan" | "paid" => {
+  const m = MODELS.find((x) => x.id === ai), b = PROVIDERS[providerOf(ai)]?.billing;
+  return b === "plan" ? "plan" : m?.free || b === "free" || (!m && b === "free_tier") || /:free$/.test(ai) ? "free" : "paid";
+};
 const isFree = (ai: string): boolean => { const m = MODELS.find((x) => x.id === ai); const b = PROVIDERS[providerOf(ai)]?.billing; return !!m?.free || b === "free" || b === "plan"; };
 
 /** What a paid model costs, in a few words, from the price list (ais.json). */

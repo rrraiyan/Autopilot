@@ -41,6 +41,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
   if (request.method === "GET" && path === "/api/due") return due(env, url.searchParams.get("slot") ?? "", url.searchParams.get("fixes") === "1");
   let im: RegExpExecArray | null;
   if (request.method === "GET" && (im = /^\/api\/improve\/(\d+)$/.exec(path))) return engineImprovement(env, Number(im[1]));
+  if (request.method === "GET" && (im = /^\/api\/videos\/(\d+)$/.exec(path))) return videoSoFar(env, Number(im[1]));
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   let body: any;
   try {
@@ -157,17 +158,34 @@ async function newVideo(env: Env, body: any): Promise<Response> {
   if (!Number.isInteger(topicId) || !profile) return bad("topic_id and profile are required");
   const stamp = now();
   await sweepStuck(env);
+  if (body.continue !== undefined) {  // Continue or Redo the voice: the same video goes on, and keeps what it has until something new replaces it
+    const res = await env.DB.prepare("UPDATE videos SET status = 'making', issues = '[]', updated_at = ? WHERE id = ? AND topic_id = ? AND status IN ('needs_attention','awaiting_approval','making')")
+      .bind(stamp, num(body.continue, -1), topicId).run();
+    if (!res.meta.changes) {  // approved or closed since: nothing to make, and it must not be picked up again
+      await env.DB.prepare("UPDATE topics SET status = 'made', make_now_by = NULL, resume = '' WHERE id = ? AND resume <> ''").bind(topicId).run();
+      return json({ error: "nothing to go on with" }, 409);
+    }
+    await env.DB.prepare("UPDATE topics SET status = 'making', make_now_by = NULL, resume = '' WHERE id = ?").bind(topicId).run();
+    return json({ id: num(body.continue) });
+  }
   const insert = await env.DB.prepare(
     "INSERT INTO videos (topic_id, profile, created_at, updated_at) VALUES (?, ?, ?, ?)",
   )
     .bind(topicId, profile, stamp, stamp)
     .run();
-  await env.DB.prepare("UPDATE topics SET status = 'making', make_now_by = NULL WHERE id = ?").bind(topicId).run();
+  await env.DB.prepare("UPDATE topics SET status = 'making', make_now_by = NULL, resume = '' WHERE id = ?").bind(topicId).run();
   return json({ id: insert.meta.last_row_id });
 }
 
+/** What there is of a video, for an engine that goes on with it. */
+async function videoSoFar(env: Env, id: number): Promise<Response> {
+  const v = await env.DB.prepare("SELECT status, script, metadata, parts FROM videos WHERE id = ?").bind(id).first<Record<string, string>>();
+  const read = (s: string) => { try { return JSON.parse(s) ?? {}; } catch { return {}; } };
+  return v ? json({ status: v.status, script: read(v.script), metadata: read(v.metadata), parts: read(v.parts) }) : json({ error: "not found" }, 404);
+}
+
 async function updateVideo(env: Env, id: number, body: any): Promise<Response> {
-  const row = await env.DB.prepare("SELECT topic_id, status, issues, metadata FROM videos WHERE id = ?").bind(id).first<{ topic_id: number; status: string; issues: string; metadata: string }>();
+  const row = await env.DB.prepare("SELECT topic_id, status, issues, metadata, files FROM videos WHERE id = ?").bind(id).first<{ topic_id: number; status: string; issues: string; metadata: string; files: string }>();
   if (!row) return json({ error: "not found" }, 404);
   const sets: string[] = [];
   const vals: unknown[] = [];
@@ -177,7 +195,7 @@ async function updateVideo(env: Env, id: number, body: any): Promise<Response> {
   };
   if (typeof body.slug === "string") put("slug", body.slug);
   for (const col of ["issues", "files"]) if (body[col] !== undefined) put(col, JSON.stringify(body[col]));
-  for (const col of ["metadata", "script"]) if (body[col] !== undefined) put(col, JSON.stringify(body[col]));
+  for (const col of ["metadata", "script", "parts"]) if (body[col] !== undefined) put(col, JSON.stringify(body[col]));
   if (body.ai_calls !== undefined) put("ai_calls", Math.trunc(num(body.ai_calls)));
   if (body.minutes !== undefined) put("minutes", num(body.minutes));
   if (body.status !== undefined) {
@@ -196,7 +214,7 @@ async function updateVideo(env: Env, id: number, body: any): Promise<Response> {
   let before: any = {};
   try { before = JSON.parse(row.metadata) ?? {}; } catch { /* nothing yet */ }
   const to = body.metadata?.progress ? step(body.metadata.progress) : null;
-  if (ended && body.status !== "making") await noteStatement(env, `t:${row.topic_id}`, "step", body.status === "needs_attention" ? "It finished, but something needs a look before you approve it." : "It's ready to watch.", { stage: "5", status: body.status }).run();
+  if (ended && body.status !== "making") await noteStatement(env, `t:${row.topic_id}`, "step", body.status === "needs_attention" ? (Array.isArray(body.files) ? body.files : parseList(row.files)).some((f: any) => f?.key && /\.mp4$/.test(f.file ?? "")) ? "The video is made, but something needs a look before you approve it." : "It stopped before the video was finished. Its page says why, and how to go on." : "It's ready to watch.", { stage: "5", status: body.status }).run();
   else if (to && (!before.progress || step(before.progress).at !== to.at)) await noteStatement(env, `t:${row.topic_id}`, "step", to.now, { stage: String(to.at), status: "making" }).run();
   return json({ ok: true });
 }

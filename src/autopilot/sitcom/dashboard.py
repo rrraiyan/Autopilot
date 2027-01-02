@@ -16,7 +16,9 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -55,8 +57,33 @@ def stage_of(msg: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+WAITS = (2, 5, 15, 30, 60)  # seconds between tries, for a dashboard that is being updated or is down for a moment
+FINAL = (400, 403, 404, 405, 409, 413, 422)  # an answer that asking again won't change
+
+
+def trouble(e: BaseException) -> str:
+    """What went wrong with a call, without the address or anything else that is private: the cloud's logs are public."""
+    if isinstance(e, urllib.error.HTTPError):
+        return f"HTTP {e.code}"
+    if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError):
+        return "no answer in time"
+    if isinstance(e, ValueError):
+        return "an answer that is not JSON"
+    return f"no connection ({type(getattr(e, 'reason', e)).__name__})" if isinstance(e, OSError) else type(e).__name__
+
+
+class NoAnswer(ConnectionError):
+    """The dashboard could not be asked. Never to be taken for "there is nothing"."""
+
+
 class Dashboard:
-    def __init__(self, url: str | None = None, token: str | None = None, opener=urllib.request.urlopen):
+    """`patient`: for the cloud, where a dashboard that is gone for a moment used to end the whole run without a word. Its
+    main thread then tries again for about two minutes, and keeps a run's report that still didn't arrive for later."""
+
+    def __init__(self, url: str | None = None, token: str | None = None, opener=urllib.request.urlopen, patient: bool = False, sleep=time.sleep):
+        self.patient, self._sleep = patient, sleep
+        self.why, self.missed, self._worn = "", 0, False  # the last trouble, tries missed since the last report, and "waiting didn't help"
+        self.unsent: dict[str, dict] = {}
         self.url = (url if url is not None else _setting("DASHBOARD_URL")).rstrip("/")
         self.token = token if token is not None else _setting("DASHBOARD_ENGINE_TOKEN")
         self.person = os.environ.get("DASHBOARD_PERSON", "")  # whose work this run does; empty is the owner's
@@ -74,14 +101,54 @@ class Dashboard:
                                      headers={"Authorization": f"Bearer {self.token}", "content-type": "application/json",
                                               "User-Agent": "youtube-autopilot",
                                               **({"X-Person": self.person} if self.person else {})})
-        try:
-            with self._open(req, timeout=timeout) as r:
-                return json.loads(r.read().decode("utf-8") or "{}")
-        except Exception:  # the dashboard must never stop a run
-            return None
+        waiting = self.patient and threading.current_thread() is threading.main_thread()
+        for wait in (*(WAITS if waiting and not self._worn else ()), None):
+            try:
+                with self._open(req, timeout=timeout) as r:
+                    answer = json.loads(r.read().decode("utf-8") or "{}")
+                if waiting:
+                    self._worn = False
+                return answer
+            except Exception as e:  # the dashboard must never stop a run
+                if not waiting:
+                    return None
+                self.why, final = trouble(e), getattr(e, "code", 0) in FINAL
+                self.missed += 1
+                print(f"cloud: the dashboard did not answer ({self.why})" + ("" if final or wait is None else f"; trying again in {wait} s"), flush=True)
+                if final:
+                    return None
+                if wait is None:
+                    self._worn = True
+                    return None
+                self._sleep(wait)
+        return None
+
+    def rested(self) -> None:
+        """Waiting may help again."""
+        self._worn = False
 
     def report(self, run_id: str, **fields) -> dict | None:
-        return self._call(f"/api/episodes/{run_id}", {k: v for k, v in fields.items() if v is not None})
+        fields = {k: v for k, v in fields.items() if v is not None}
+        if not self.patient:
+            return self._call(f"/api/episodes/{run_id}", fields)
+        before = self.unsent.pop(run_id, {})
+        log = [before.get("log_append"), fields.get("log_append")]
+        if self.missed and self.why:
+            log.append(f"cloud: the dashboard did not answer {self.missed} time(s) ({self.why})")
+        body = {**before, **fields, **({"log_append": "\n".join(x for x in log if x)} if any(log) else {})}
+        missed, self.missed = self.missed, 0
+        answer = self._call(f"/api/episodes/{run_id}", body)
+        if answer is None and not re.search(rf"HTTP ({'|'.join(map(str, FINAL))})$", self.why):
+            kept = {**before, **fields, **({"log_append": "\n".join(x for x in log[:2] if x)} if any(log[:2]) else {})}
+            self.unsent[run_id], self.missed = kept, self.missed + missed
+        return answer
+
+    def settle(self) -> bool:
+        """One more patient try for every report that didn't arrive. False when some still didn't."""
+        self.rested()
+        for run_id in list(self.unsent):
+            self.report(run_id)
+        return not self.unsent
 
     def episodes(self) -> list[dict]:
         return (self._call("/api/episodes") or {}).get("episodes", [])
@@ -179,11 +246,14 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
     """A story started from the dashboard's New page: the writers' room writes it from the idea, then the run goes on.
     resume (the dashboard's Continue): keep a script already written, and take Continue on a script that waited for
     sign-off as the owner's go-ahead."""
-    from autopilot import alive, trace
+    from autopilot import alive, choices, parts, trace
+    from autopilot.sitcom import kept
     trace.start(f"e:{run_id}")
     if not alive.hold(alive.marker(Path("out", run_id))):
         return 1
-    info = dash._call(f"/api/episodes/{run_id}") or {}
+    info = dash._call(f"/api/episodes/{run_id}")
+    if info is None:
+        raise NoAnswer(getattr(dash, "why", "") or "no answer")
     brief = info.get("brief", "")
     show = show_dir(info.get("series"))
     if not brief:
@@ -192,6 +262,7 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
     out = Path("out", run_id)
     room = out / "room"
     room.mkdir(parents=True, exist_ok=True)
+    parts.begin(kept.folder(out))
     script = room / "script.json"
     length, read_first = str(info.get("length") or ""), bool(info.get("review"))
     if resume and script.exists() and not playable(script, show):
@@ -205,6 +276,10 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
         dash.report(run_id, stage="script", status="running", detail="The writers' room is writing and judging the script.",
                     log_append="writers' room: started")
         script.unlink(missing_ok=True)
+        trace.step(kept.STAGES["script"])
+        parts.forget(list(kept.STAGES))
+        parts.chosen(choices.picks())
+        parts.stage("script")
         try:
             so_far = story_so_far(dash, run_id, int(info.get("step") or 0), show, room / "story.txt")
         except LookupError as e:
@@ -223,6 +298,7 @@ def story(dash: "Dashboard", run_id: str, run=subprocess.run, runner=None, resum
         stop = "not signed in" if "Not logged in" in tail else "failed"
         dash.report(run_id, status="failed", detail=f"The writers' room {stop}; see the log.", log_append=tail)
         return 1
+    parts.stage("script", done=True)
     ep = json.loads(script.read_text(encoding="utf-8"))
     panel = (room / "script.md").read_text(encoding="utf-8") if (room / "script.md").exists() else ""
     if ep.get("flags") and resume:
@@ -363,8 +439,12 @@ def make_ideas(dash: "Dashboard", slug: str, llm=None) -> int:
     if llm is None:
         from autopilot import choices
         llm = choices.chain("show.ideas")
-    dash._call(f"/api/shows/{slug}/ideas", {"ideas": ideas.suggest(llm, load(d), context)})
-    return 0
+    try:
+        found = ideas.suggest(llm, load(d), context)
+    except Exception as e:  # said on the show's page; the button there asks again
+        dash._call(f"/api/shows/{slug}/ideas", {"failed": trace.why(e)})
+        return 1
+    return 0 if dash._call(f"/api/shows/{slug}/ideas", {"ideas": found}) is not None else 1
 
 
 def make_season(dash: "Dashboard", slug: str, llm=None, critic=None) -> int:

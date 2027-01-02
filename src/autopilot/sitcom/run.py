@@ -12,14 +12,17 @@ import re
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from autopilot import trace
+from autopilot import choices, parts, trace
+from autopilot.sitcom import kept
 
 SHOW = "series/bangla-comedy"
 CUT_ERRORS = ("listener", "no pause near", "cut looks wrong", "pauses for", "came out silent", "spoken before", "not in the script")
 FOR_OWNER = 3  # main()'s answer when the script waits for the owner: nothing went wrong
+SHORTS_READY = "its Shorts are ready too"
 MAX_RERECORDS = 2  # a recording that keeps cutting badly will not fix itself: stop rather than spend the allowance
 BUSY = re.compile(r"HTTP 5\d\d|imeout|request failed")  # the voice service, or the way to it, is down for a moment
 MAX_UNKNOWN = 3  # failures in a row that are neither a busy service nor a used-up allowance
@@ -62,6 +65,13 @@ class Runner:
         with self.log_path.open("a", encoding="utf-8") as f:
             r = subprocess.run([sys.executable, "-m", *args], stdout=f, stderr=subprocess.STDOUT)
         return r.returncode, tail_of(self.log_path, start)
+
+    @contextmanager
+    def stage(self, key: str):
+        """One stage of the episode, as its page lists them. It is only marked done by done(), so one that stops shows as stopped."""
+        trace.step(kept.STAGES[key])
+        parts.stage(key)
+        yield lambda: parts.stage(key, done=True)
 
     def prepare_step(self) -> bool:
         for attempt in range(1, 6):
@@ -221,7 +231,7 @@ class Runner:
                         return False
                     if whole:
                         self.log(f"voices: re-recording {whole.name}")
-                        whole.unlink()
+                        kept.turn_down(self.out, whole, error[0].partition("Error:")[2].strip() or "it couldn't be cut into lines")
                         rerecords += 1
                     cut_fails = 0
                 self._sleep(120)
@@ -280,6 +290,22 @@ class Runner:
             return not needed
         return True
 
+    def draw_step(self) -> bool:
+        with trace.work("Draw the episode") as drawn:
+            code, tail = self.run(["autopilot.sitcom.animate", "--episode", str(self.ready), "--cast", self.cast_path,
+                                   "--places", str(self.show_dir / "places"), "--voices", str(self.voices),
+                                   "--out", str(self.out), "--only", "episode"])
+            drawn.update(ok=code == 0, error="" if code == 0 else tail)
+        if code != 0:
+            self.log("render: FAILED, see the lines above")
+            return False
+        try:
+            kept.stills(self.out, json.loads(self.ready.read_text(encoding="utf-8")), json.loads(Path(self.cast_path).read_text(encoding="utf-8")))
+            kept.mark_drawn(self.out)
+        except Exception as e:  # the small pictures are only for the page
+            trace.note(f"The small pictures of the scenes could not be made ({type(e).__name__})", ok=False)
+        return True
+
     def shorts_step(self) -> str:
         """3 to 5 Shorts from the finished episode. Their failure never holds the episode back."""
         self.log("shorts: picking the best moments and drawing them")
@@ -287,7 +313,7 @@ class Runner:
             code, _ = self.run(["autopilot.sitcom.shorts", "--episode", str(self.ready), "--show", str(self.show_dir),
                                 "--voices", str(self.voices), "--out", str(self.out)])
             if code == 0:
-                return "its Shorts are ready too"
+                return SHORTS_READY
             if attempt == 1:
                 self._sleep(300)
         return "its Shorts could not be finished (see the log)"
@@ -296,6 +322,7 @@ class Runner:
         from autopilot import alive
         trace.start(f"e:{self.out.name}")
         self.out.mkdir(parents=True, exist_ok=True)
+        parts.begin(kept.folder(self.out))
         if not alive.hold(alive.marker(self.out)):
             print(f"{self.out} is already running in another process", flush=True)
             return 1
@@ -313,8 +340,11 @@ class Runner:
         info = info or {}
         if not self.take_answer(info):
             return FOR_OWNER
-        if not self.prepare_step():
-            return FOR_OWNER if self.held else 1
+        parts.chosen(choices.picks())
+        with self.stage("check") as done:
+            if not self.prepare_step():
+                return FOR_OWNER if self.held else 1
+            done()
         if info.get("review") and not info.get("script_ok"):
             if self.hold():
                 return FOR_OWNER
@@ -329,21 +359,23 @@ class Runner:
         self.remember_step(info)
         if self._script().get("owner") == "edited":  # checked now, so a later turn has nothing more to ask
             self._keep({**self._script(), "owner": "final"})
-        if not self.voices_step():
-            return 1
-        if not self.paint_step():
-            return 1
-        if not self.dress_step():
-            return 1
-        with trace.work("Draw the episode") as drawn:
-            code, tail = self.run(["autopilot.sitcom.animate", "--episode", str(self.ready), "--cast", self.cast_path,
-                                   "--places", str(self.show_dir / "places"), "--voices", str(self.voices),
-                                   "--out", str(self.out), "--only", "episode"])
-            drawn.update(ok=code == 0, error="" if code == 0 else tail)
-        if code != 0:
-            self.log("render: FAILED, see the lines above")
-            return 1
-        shorts = self.shorts_step()
+        with self.stage("voices") as done:
+            if not self.voices_step():
+                return 1
+            done()
+        if not kept.drawn(self.out):  # a turn that only has the Shorts left to do keeps the video
+            with self.stage("pictures") as done:
+                if not self.paint_step() or not self.dress_step():
+                    return 1
+                done()
+            with self.stage("drawing") as done:
+                if not self.draw_step():
+                    return 1
+                done()
+        with self.stage("shorts") as done:
+            shorts = self.shorts_step()
+            if shorts == SHORTS_READY:
+                done()
         (self.out / "DONE").write_text(datetime.now().isoformat(), encoding="utf-8")
         self.log(f"render: the episode is ready in {self.out}; {shorts}")
         return 0

@@ -56,6 +56,7 @@ jobs:
           uv sync
       - if: steps.look.outputs.work == 'true'
         name: Do the work
+        id: work
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets[format('CLAUDE_CODE_OAUTH_TOKEN_{0}', matrix.person)] }}
           GEMINI_API_KEY: ${{ secrets[format('GEMINI_API_KEY_{0}', matrix.person)] }}
@@ -81,3 +82,18 @@ jobs:
           S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
           S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
         run: uv run python -m autopilot.sitcom.cloud run
+      - name: Say how it ended
+        # also after a cancel, a timeout or a failed step: nothing may stop without its reason on the dashboard
+        if: always() && steps.look.outputs.work == 'true'
+        env:
+          JOB_STATUS: ${{ job.status }}
+          JOB_MINUTES: 345
+          ENGINE_RAN: ${{ steps.work.outcome != 'skipped' && steps.work.outcome != '' }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          DASHBOARD_ENGINE_TOKEN: ${{ secrets.ENGINE_TOKEN }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_REGION: ${{ secrets.S3_REGION }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+        run: PYTHONPATH=src python3 -m autopilot.ended shows

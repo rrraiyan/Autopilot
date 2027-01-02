@@ -188,8 +188,8 @@ def _leaf(m):
 
 
 def _is_daily(e: Exception) -> bool:
-    """Whether a failure says the model's DAILY quota is used up (it will not answer again today)."""
-    return bool(getattr(e, "daily", False)) or "daily" in str(e).lower()
+    """Whether a failure says the model will not answer again in this run: its DAILY quota is used up, or its key was refused."""
+    return bool(getattr(e, "daily", False)) or "daily" in str(e).lower() or "status 401" in str(e).lower()
 
 
 class AllModelsFailed(RuntimeError):

@@ -85,7 +85,7 @@ def _count_nothing_real(tmp_path_factory, monkeypatch):
 @pytest.fixture(autouse=True)
 def no_dashboard_log(monkeypatch):
     """Tests send nothing to a dashboard and read no choices from one; test_trace and test_choices turn their own fakes on."""
-    for name in ("AUTOPILOT_LOG_REF", "AUTOPILOT_NO_CLAUDE", "CLAUDE_CODE_OAUTH_TOKEN"):
+    for name in ("AUTOPILOT_LOG_REF", "AUTOPILOT_LOG_STEP", "AUTOPILOT_PARTS", "AUTOPILOT_NO_CLAUDE", "CLAUDE_CODE_OAUTH_TOKEN"):
         monkeypatch.setenv(name, "x")  # so that whatever a test sets is put back
         monkeypatch.delenv(name)
     monkeypatch.setenv("AUTOPILOT_LOG", "0")

@@ -31,6 +31,7 @@ import threading
 import time
 from pathlib import Path
 
+from autopilot import ended, parts
 from autopilot.sitcom import dashboard as pc
 
 S3_KEYS = ("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
@@ -43,6 +44,8 @@ LONG_WAIT = 15 * 60  # a wait this long is not worth holding a machine for
 SAVE_EVERY = 5 * 60
 SILENT = 60 * 60  # a run marked running that has said nothing for this long was cut off
 WAITING = "Waiting for a free daily allowance (voices reset at 14:00 Dhaka time). It continues by itself."
+NO_DASHBOARD = "The dashboard stopped answering{why}, so the cloud paused. It continues by itself at the cloud's next check."
+NO_STORAGE = "The cloud's file storage did not answer. Press Continue to go on from where it stopped."
 OUT_OF_TIME = "This cloud session's time ran out. The next one continues by itself."
 
 
@@ -117,6 +120,11 @@ class Storage:
         self._aws("sync", str(folder), self._url(f"{key}/"), *which)
         self._known.update(now)
 
+    def drop(self, key: str, names: list[str]) -> None:
+        """Takes single files out of a saved folder."""
+        for name in names:
+            self._aws("rm", self._url(f"{key}/{name}"))
+
     def put(self, file: Path, key: str) -> None:
         self._aws("cp", str(file), self._url(key), "--content-type", "video/mp4")
 
@@ -125,7 +133,7 @@ def waiting_work(dash) -> tuple[list[dict], list[dict]]:
     """(shows, episodes) that want something done. None from the dashboard (unreachable, refused) is an error, not 'nothing'."""
     shows, episodes = dash._call("/api/shows"), dash._call("/api/episodes")
     if shows is None or episodes is None:
-        raise ConnectionError("the dashboard did not answer")
+        raise pc.NoAnswer("the dashboard did not answer")
     return ([s for s in shows.get("shows", []) if (s.get("kind") or "series") == "series" and SLUG.fullmatch(s.get("slug", ""))
              and (s.get("status") in ("queued", "building", "painting") or s.get("settings_dirty") or ((s.get("ideas_wanted") or s.get("season_wanted")) and s.get("status") == "ready"))],
             [e for e in episodes.get("episodes", []) if RUN_ID.fullmatch(e.get("id", ""))
@@ -165,10 +173,13 @@ class Engine:
         self.person, self.usage = person, f"shows/usage-{person}" if person else "shows/usage"
         self.dash, self.storage, self.clock, self._runner, self._run, self.claude = dash, storage, clock, runner, run, claude
         self.current: str | None = None  # the run being worked on, saved by the background thread
+        self._cast: Path | None = None  # and its show's cast file
         self.seen: set[tuple] = set()  # each piece of work is tried once per job, so one that cannot start never loops
         self.parked: set[str] = set()  # left for a later job
         self.failed = 0
+        self.began = time.time()
         self._saving = threading.Lock()
+        self._shown: dict[str, str] = {}  # what each page was last told of its run's parts
 
     # ---- keeping things ----
 
@@ -179,13 +190,32 @@ class Engine:
             if self.current:
                 self.storage.save(Path("out", self.current), f"shows/out/{self.current}")
 
+    def show_parts(self) -> None:
+        """What the current run has made so far, to its page. The files go first, so the page never names one that isn't there."""
+        from autopilot.sitcom import kept
+        run_id = self.current
+        if not run_id:
+            return
+        try:
+            out = Path("out", run_id)
+            cast = json.loads(self._cast.read_text(encoding="utf-8")) if self._cast and self._cast.exists() else None
+            what = kept.manifest(out, cast)
+            text = json.dumps(what, ensure_ascii=False)
+            if text != self._shown.get(run_id):
+                self.save()
+                if self.dash._call(f"/api/episodes/{run_id}/parts", what) is not None:
+                    self._shown[run_id] = text
+        except Exception as e:  # a page that is a little behind must not stop an episode
+            print(f"cloud: an episode's page could not be updated ({type(e).__name__})", flush=True)
+
     def background(self, stop: threading.Event) -> None:
         """Tells the dashboard every minute that the cloud is at work, and saves every few minutes."""
         from autopilot import usage
         last = time.monotonic()
         while True:
             from autopilot import catalog
-            self.dash._call("/api/engine", {"detail": "cloud", "usage": usage.today(), "keys": catalog.keys_present(os.environ)})
+            self.dash._call("/api/engine", {"detail": "cloud", "working": self.current or "", "usage": usage.today(), "keys": catalog.keys_present(os.environ)})
+            self.show_parts()
             if time.monotonic() - last > SAVE_EVERY:
                 last = time.monotonic()
                 try:
@@ -216,6 +246,7 @@ class Engine:
             if (told := source.parent / "room" / "story.txt").exists():
                 (out / "room").mkdir(exist_ok=True)
                 shutil.copyfile(told, out / "room" / "story.txt")
+            self._cast = pc.show_dir(e.get("series")) / "cast.json"
             self.dash.report(e["id"], rerun_taken=True, log_append=f"start over: running in the cloud as {run_id}")
             self._work(run_id, lambda: self._runner(episode, out, self.dash, pc.show_dir(e.get("series")), self.clock).main())
             return
@@ -225,14 +256,21 @@ class Engine:
         if cut_off(e) and not e.get("resume") and not e.get("rerun"):
             self.dash.report(run_id, status="stopped", detail="The run was cut off. Tap Continue.", log_append="cloud: found cut off; marked stopped")
             return
-        fresh, asked = bool(e.get("rerun")) or e.get("status") == "queued", bool(e.get("resume"))
+        fresh, asked, part = bool(e.get("rerun")) or e.get("status") == "queued", bool(e.get("resume")), str(e.get("redo") or "")
+        self._cast = pc.show_dir(e.get("series")) / "cast.json"
+        if asked and part:  # Redo one part: it is taken out, here and in the storage, and the run goes on as if it was never made
+            from autopilot.sitcom import kept
+            try:
+                self.storage.drop(f"shows/out/{run_id}", kept.take_out(out, part))
+            except ValueError:
+                part = ""
         self.dash.report(run_id, status="running", detail="Picked up by the cloud.", rerun_taken=True if e.get("rerun") else None,
                          resume_taken=True if asked else None, log_append="cloud: started" if fresh else "cloud: continuing")
         named, own = Path(e.get("episode_file") or "-"), out / "episode.json"
         script = named if self._inside(named) else own if own.exists() else None
         runner = lambda path: self._runner(path, out, self.dash, pc.show_dir(e.get("series")), self.clock)  # noqa: E731
         # a script written here that the show cannot put on screen goes back to the writers instead of failing again
-        redo = asked and script and (out / "room" / "script.json").exists() and not pc.playable(script, pc.show_dir(e.get("series")))
+        redo = asked and not part and script and (out / "room" / "script.json").exists() and not pc.playable(script, pc.show_dir(e.get("series")))
         if script and not fresh and not redo:
             self._work(run_id, lambda: runner(script).main())
         else:
@@ -253,17 +291,26 @@ class Engine:
     def _work(self, run_id: str, job) -> None:
         from autopilot.sitcom.run import FOR_OWNER
         self.current = run_id
+        ended.take("episode", run_id, began=self.began)
+        if url := ended.run_url():
+            self.dash.report(run_id, log_append=f"cloud: this run on GitHub: {url}")
         try:
             code = job()
             if code == 0:
                 self._deliver(run_id)
             elif code != FOR_OWNER:
                 self.failed += 1
+                self._said_why(run_id)
+        except pc.NoAnswer as e:
+            self.parked.add(run_id)
+            self.failed += 1
+            self.dash.report(run_id, status="waiting", detail=NO_DASHBOARD.format(why=f" ({e})" if str(e) else ""), log_append=f"cloud: paused, the dashboard did not answer ({e})")
         except Paused as e:
             self.parked.add(run_id)
             self.dash.report(run_id, status="waiting", detail=str(e), log_append=f"cloud: {e}")
             print("cloud: an episode is parked; a later job continues it", flush=True)
-        except StorageError:
+        except StorageError as e:
+            self.dash.report(run_id, status="stopped", detail=NO_STORAGE, log_append=f"cloud: {e}")
             raise
         except Exception as e:
             self.failed += 1
@@ -272,8 +319,17 @@ class Engine:
         finally:
             try:
                 self.save()
+                self.show_parts()
             finally:
                 self.current = None
+
+    def _said_why(self, run_id: str) -> None:
+        """A run that ended without a video and still looks alive on its page gets the last lines of its log there."""
+        if (self.dash._call(f"/api/episodes/{run_id}") or {}).get("status") != "running":
+            return
+        logs = [f for f in (Path("out", run_id, n) for n in ("run.log", "room.log")) if f.exists()]
+        last = max(logs, key=lambda f: f.stat().st_mtime).read_text(encoding="utf-8", errors="replace")[-600:] if logs else "it left no log"
+        self.dash.report(run_id, status="failed", detail="It stopped without saying why. Press Continue to go on from where it stopped.", log_append=f"cloud: ended without a reason. The last lines:\n{last}")
 
     def _deliver(self, run_id: str) -> None:
         """The finished episode to where the dashboard plays videos from, with its index at the front so phones can start it."""
@@ -288,13 +344,14 @@ class Engine:
             key = f"episodes/{run_id}/episode-{hashlib.file_digest(f, 'sha256').hexdigest()[:8]}.mp4"
         self.storage.put(ready, key)
         ready.unlink(missing_ok=True)
-        if self.dash.report(run_id, stage="done", status="awaiting_approval", video_key=key, log_append="cloud: the video is in the storage") is None:
+        if self.dash.report(run_id, stage="done", status="awaiting_approval", video_key=key, log_append="cloud: the video is in the storage") is None and run_id not in self.dash.unsent:
             raise RuntimeError("the dashboard did not take the finished video")
 
     # ---- shows ----
 
     def show(self, s: dict) -> None:
         slug = s["slug"]
+        made = self._show_parts(slug)
         try:
             if s.get("settings_dirty"):
                 pc.apply_settings(self.dash, s)
@@ -310,7 +367,20 @@ class Engine:
         except Exception as e:
             self.failed += 1
             print(f"cloud: a show's step failed ({type(e).__name__})", flush=True)
+        if did := parts.read(made):
+            self.dash._call(f"/api/shows/{slug}/parts", did)
         self.save()
+
+    @staticmethod
+    def _show_parts(slug: str) -> Path:
+        """Where this turn's work on a show keeps which AI did what, for the show's page."""
+        from autopilot import choices, trace
+        where = Path("cache/show-parts") / slug
+        shutil.rmtree(where, ignore_errors=True)
+        trace.start(f"s:{slug}")
+        parts.begin(where)
+        parts.chosen(choices.picks())
+        return where
 
     # ---- posting ----
 
@@ -353,14 +423,20 @@ class Engine:
                         pc.sync_shows(self.dash)
                 except Exception as e:  # a preview picture that fails to send must not stop the work
                     print(f"cloud: a show's pictures could not be sent ({type(e).__name__})", flush=True)
-                while self.clock.left() > LAST_START and self.step():
-                    pass
+                try:
+                    while self.clock.left() > LAST_START and self.step():
+                        pass
+                except pc.NoAnswer as e:  # what this job already did is still told below
+                    print(f"cloud: {e}", flush=True)
+                    self.failed += 1
             else:
                 print("cloud: the Claude or Gemini key is not set, so shows and episodes wait", flush=True)
                 self.failed += 1
         finally:
             stop.set()
             beat.join(timeout=30)
+            if self.dash.unsent and not self.dash.settle():
+                ended.done(self.dash.unsent)  # the job's last step tries again
         print("cloud: finished" + (f"; {self.failed} piece(s) of work need a look on the dashboard" if self.failed else ""), flush=True)
         return 1 if self.failed else 0
 
@@ -374,12 +450,19 @@ class Engine:
                 if key in self.seen or name in self.parked:
                     continue
                 self.seen.add(key)
+                ended.take(kind, name, began=self.began)
                 print(f"cloud: working on {'a show' if kind == 'show' else 'an episode'}", flush=True)
                 if do:
                     do(x)
                 else:
                     every = self.dash.episodes()
-                    self.episode(x, {i.get("id", "") for i in every})
+                    try:
+                        self.episode(x, {i.get("id", "") for i in every})
+                    except StorageError as e:
+                        if name not in self.dash.unsent and (self.dash._call(f"/api/episodes/{name}") or {}).get("status") in ("queued", "running"):
+                            self.dash.report(name, status="stopped", detail=NO_STORAGE, log_append=f"cloud: {e}")
+                        raise
+                ended.done(self.dash.unsent)
                 return True
         return False
 
@@ -402,7 +485,7 @@ def knows(dash, person: str) -> bool:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    dash = pc.Dashboard()
+    dash = pc.Dashboard(patient=True)
     if argv not in (["check"], ["run"]):
         print(__doc__)
         return 2
@@ -428,6 +511,8 @@ def main(argv=None) -> int:
                       claude=bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") and os.environ.get("GEMINI_API_KEY"))).main()
     except (ConnectionError, StorageError) as e:  # both are our own words
         print(f"cloud: {e}", flush=True)
+        if dash.unsent and not dash.settle():
+            ended.done(dash.unsent)
         return 1
 
 

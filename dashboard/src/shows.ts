@@ -3,7 +3,10 @@
 // and sends back small preview pictures. Explainers are Raiyan's and stay on his pages.
 import { Activity, activityOf, answer, commentText, did, isQuestion, noteStatement, panel, reached, SHOW_STEPS, talk, Where } from "./activity";
 import { Env, now } from "./db";
-import { logPanel } from "./log";
+import { SHOW_JOBS } from "./ais";
+import { keptOf, partsFrom } from "./kept";
+import { stepsPanel } from "./log";
+import { choicesPanel } from "./stages";
 import { ART, artOf, engineNote, EngineState, engineWords, EpisodeRow, pcStatus, runCard } from "./episodes";
 import { languageName, languageOf, languageSelect } from "./languages";
 import { BAD_LENGTH, lengthField, lengthOf, lengthWords, reviewField, usualLength } from "./length";
@@ -21,7 +24,7 @@ const SHOW_STATUS = ["queued", "building", "painting", "ready", "failed"];
 const SLUG = /^[a-z0-9][a-z0-9-]{1,60}$/;
 const MEDIA_MAX = 400_000; // characters of a data: URL (about 300 kB of picture)
 
-export interface ShowRow { length?: string; review?: number; auto_days?: string; auto_by?: string; run_by?: string; yt_channel?: string; kind?: string; youtube?: string; slots?: string; settings_dirty?: number; season?: string; season_status?: string; season_by?: string; level?: string; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
+export interface ShowRow { parts?: string; ideas_error?: string; length?: string; review?: number; auto_days?: string; auto_by?: string; run_by?: string; yt_channel?: string; kind?: string; youtube?: string; slots?: string; settings_dirty?: number; season?: string; season_status?: string; season_by?: string; level?: string; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const genreLabel = (g: string) => GENRES.find(([k]) => k === g)?.[1] ?? g;
@@ -47,7 +50,7 @@ export function slugify(name: string): string {
 
 export async function handleShowsApi(request: Request, env: Env): Promise<Response | null> {
   const url = new URL(request.url);
-  const m = /^\/api\/shows(?:\/([^/]+))?(\/media|\/context|\/ideas|\/season)?$/.exec(url.pathname);
+  const m = /^\/api\/shows(?:\/([^/]+))?(\/media|\/context|\/ideas|\/season|\/parts)?$/.exec(url.pathname);
   if (!m) return null;
   const me = await requireRunner(request, env);
   if (me instanceof Response) return me;
@@ -56,7 +59,7 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
     await startDue(env, me.runner);
     const rows = (await env.DB.prepare("SELECT * FROM shows ORDER BY created_at").all<any>()).results;
     // the storyline itself is in /context; here only whether this person's run has one to plan
-    return json({ shows: forRunner(rows.map(({ season, talk, ...x }) => ({ ...x, season_wanted: Number(x.season_status === "wanted" && x.season_by === me.runner) })), me.runner) });
+    return json({ shows: forRunner(rows.map(({ season, talk, parts, ...x }) => ({ ...x, season_wanted: Number(x.season_status === "wanted" && x.season_by === me.runner) })), me.runner) });
   }
   if (!SLUG.test(slug)) return json({ error: "bad show" }, 400);
   if (request.method === "GET" && m[2] === "/context") {
@@ -76,7 +79,7 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
     return json({ ...plan, ...(await planFrom(env, slug, plan)), episodes: (eps.results as any[]).map((e) => ({ ...e, memory: e.memory ? JSON.parse(e.memory) : null, comments: byEp.get(e.id) ?? [], results: (seen.get(e.id) ?? []).join("; ") })), ideas: ideas.results });
   }
   if (request.method !== "POST") return json({ error: "not found" }, 404);
-  if (me.runner && !(await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ?1 AND (run_by = ?2 OR (?3 = '/ideas' AND ideas_by = ?2) OR (?3 = '/season' AND season_by = ?2))").bind(slug, me.runner, m[2] ?? "").first())) return json({ error: "someone else's show" }, 403);
+  if (me.runner && !(await env.DB.prepare("SELECT 1 FROM shows WHERE slug = ?1 AND (run_by = ?2 OR (?3 IN ('/ideas', '/parts') AND ideas_by = ?2) OR (?3 IN ('/season', '/parts') AND season_by = ?2))").bind(slug, me.runner, m[2] ?? "").first())) return json({ error: "someone else's show" }, 403);
   let body: any;
   try { body = await request.json(); } catch { return json({ error: "body must be JSON" }, 400); }
   if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "body must be an object" }, 400);
@@ -84,6 +87,18 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
   if (m[2] === "/season") {
     const r = await takeSeason(env, slug, body, cloudFor(me.runner));
     return json(r.error ? r : { ok: true }, r.error ? 400 : 200);
+  }
+  if (m[2] === "/parts") {
+    const text = partsFrom(body);
+    if (text === null) return json({ error: "bad parts" }, 400);
+    await env.DB.prepare("UPDATE shows SET parts = ? WHERE slug = ?").bind(text, slug).run();
+    return json({ ok: true });
+  }
+  if (m[2] === "/ideas" && typeof body.failed === "string") {  // said on the page, with a button to ask again; not tried again in silence
+    const w = await env.DB.prepare("SELECT start_first FROM shows WHERE slug = ?").bind(slug).first<{ start_first: string | null }>();
+    await env.DB.batch([env.DB.prepare("UPDATE shows SET ideas_wanted = 0, ideas_error = ?, start_first = NULL, start_with = '' WHERE slug = ?").bind(body.failed.slice(0, 300) || "it failed", slug),
+      noteStatement(env, `s:${slug}`, "step", `The AI couldn't think of ideas${w?.start_first != null ? ", so no episode was started" : ""}.`, { author: cloudFor(me.runner), status: "failed", at: t })]);
+    return json({ ok: true });
   }
   if (m[2] === "/ideas") {
     const ideas = Array.isArray(body.ideas) ? body.ideas : null;
@@ -94,7 +109,7 @@ export async function handleShowsApi(request: Request, env: Env): Promise<Respon
       env.DB.prepare("DELETE FROM show_ideas WHERE show = ? AND status = 'new'").bind(slug),
       ...ideas.map((i: any) => env.DB.prepare("INSERT INTO show_ideas (show, title, pitch, why, created_at) VALUES (?,?,?,?,?)")
         .bind(slug, i.title.slice(0, 200), i.pitch.slice(0, 1500), String(i.why ?? "").slice(0, 600), t)),
-      env.DB.prepare("UPDATE shows SET ideas_wanted = 0, ideas_at = ? WHERE slug = ?").bind(t, slug),
+      env.DB.prepare("UPDATE shows SET ideas_wanted = 0, ideas_error = '', ideas_at = ? WHERE slug = ?").bind(t, slug),
     ]);
     const waiting = await env.DB.prepare("SELECT start_first, start_with FROM shows WHERE slug = ? AND start_first IS NOT NULL").bind(slug).first<{ start_first: string; start_with: string }>();
     if (waiting) {
@@ -172,6 +187,13 @@ export async function handleShowPages(request: Request, env: Env, who: string): 
   if (m && request.method === "GET") return showPage(env, m[1], msg);
   const c = /^\/projects\/([a-z0-9-]+)\/comment$/.exec(path);
   if (c && request.method === "POST") return showComment(request, env, c[1], who);
+  const r = /^\/projects\/([a-z0-9-]+)\/again$/.exec(path);
+  if (r && request.method === "POST") {
+    const done = await env.DB.prepare("UPDATE shows SET status = 'queued', detail = '', run_by = ?, updated_at = ? WHERE slug = ? AND status = 'failed'").bind(runnerOf(who), now(), r[1]).run();
+    if (!done.meta.changes) return redirect(`/projects/${r[1]}`, "It didn't fail, so there is nothing to try again.");
+    await did(env, `s:${r[1]}`, who, "Asked to try again.", { status: "queued" }).run();
+    return redirect(`/projects/${r[1]}`, `Asked to try again. ${await engineNote(env, who)}`);
+  }
   const a = /^\/projects\/([a-z0-9-]+)\/ideas(?:\/(\d+)\/(start|dismiss))?$/.exec(path);
   if (a && request.method === "POST") return ideaAction(request, env, a[1], a[2] ? Number(a[2]) : 0, a[3] ?? "ask", who);
   return null;
@@ -258,11 +280,11 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const ready = s.status === "ready";
   const ideaCards = (ideas.results as any[]).map((i) => `<div class="card"><h3>${esc(i.title)}</h3><p>${esc(i.pitch)}</p>${i.why ? `<small>${esc(i.why)}</small>` : ""}
     <div class="row">${form(`${base}/ideas/${i.id}/start`, "Start this episode", "main")}${form(`${base}/ideas/${i.id}/dismiss`, "Not this one", "quiet")}</div></div>`).join("");
-  const thinking = s.ideas_wanted ? `<p class="msg">New ideas are on their way, based on the story so far and your comments. They come with the cloud's next run.</p>` : "";
+  const thinking = s.ideas_wanted ? `<p class="msg">New ideas are on their way, based on the story so far and your comments. They come with the cloud's next run.</p>` : s.ideas_error ? `<div class="card"><p class="bad" style="margin-top:0">The AI couldn't think of ideas: ${esc(s.ideas_error)}.</p><p class="muted">The log below shows which AIs were tried. Ask again with the button below.</p></div>` : "";
   const make = ready && told ? `<p class="muted">${esc(autoWords(s))} <a href="${base}/settings#episodes">Change</a></p><details><summary>Make a one-off beside the story</summary><p class="muted">For a holiday or a trending topic. It knows everything that has happened, and changes none of it.</p>${nextEpisode(s, true)}${thinking}${ideaCards ? `<h3 style="margin:22px 0 10px">Or pick an idea</h3><div class="grid">${ideaCards}</div>` : ""}</details>`
     : ready ? `<h2 id="make">Next episode</h2><p class="muted">${esc(autoWords(s))} <a href="${base}/settings#episodes">Change</a></p>${nextEpisode(s)}
     ${thinking}${ideaCards ? `<h3 style="margin:22px 0 10px">Or pick an idea</h3><div class="grid">${ideaCards}</div>` : ""}${s.ideas_wanted ? "" : form(`${base}/ideas`, ideaCards ? "Suggest different ideas" : "Suggest ideas")}`
-    : live("where", panel(showWhere(s, pc), reached(said, s.created_at, showStop), s.status === "failed" ? "" : theirs ? `<p>${esc(theirs)} <a href="/team">Team</a></p>` : `<p><span class="live ${engineWords(pc).dot}"></span>${esc(engineWords(pc).text)}</p>${pc.button && !pc.online ? `<div class="row">${form("/engine/start", "Start the cloud now")}</div>` : ""}`));
+    : live("where", panel(showWhere(s, pc), reached(said, s.created_at, showStop), s.status === "failed" ? `<p>What was already made stays, so it goes on from there.</p><div class="row">${form(`${base}/again`, "Try again", "main")}</div>` : theirs ? `<p>${esc(theirs)} <a href="/team">Team</a></p>` : `<p><span class="live ${engineWords(pc).dot}"></span>${esc(engineWords(pc).text)}</p>${pc.button && !pc.online ? `<div class="row">${form("/engine/start", "Start the cloud now")}</div>` : ""}`, false));
   const conversation = !ready || told || said.length ? talk(said, `${base}/comment`, told ? { hint: "Everything that happened to the story, newest last. A note here is for everyone who signs in. To change the story, edit a part or tell the writers." } : { hint: "Notes stay with the show for everyone who signs in. Before the writers start, they are added to its story too." }) : "";
   const cover = (media.results as any[]).find((r) => r.kind === "place");
   return page(s.name, "/projects", `${cover ? `<div class="thumb" style="border-radius:20px;max-height:300px;width:100%"><img src="${base}/art/place/${esc(cover.name)}" alt=""></div>` : ""}
@@ -274,7 +296,8 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
     <h2>Cast</h2>${live("cast", cast ? `<div class="gallery">${cast}</div>` : `<p class="muted">Pictures appear when the cast is painted.</p>`)}${s.characters ? `<details><summary>Character notes</summary><p class="pre">${esc(s.characters)}</p></details>` : ""}
     ${places ? `<h2>Places</h2><div class="gallery wide">${places}</div>` : ""}
     ${story ? `${story.told}${s.premise ? `<details class="card fold"><summary>What the series started from</summary><p class="pre">${esc(s.premise)}</p></details>` : ""}` : ready ? conversation : ""}
-    ${await logPanel(env, `s:${slug}`, !ready)}
+    ${choicesPanel(keptOf(s.parts), SHOW_JOBS)}
+    ${await stepsPanel(env, `s:${slug}`, !ready)}
     <h2>Posting</h2>${projectStrip(s)}`, { msg, heading: false, poll: !ready && s.status !== "failed" ? 8 : s.season_status === "wanted" ? 15 : (eps.results as any[]).some((e) => ["queued", "running", "waiting"].includes(e.status)) ? 10 : undefined, back: ["/projects", "Shows"] });
 }
 
@@ -299,7 +322,7 @@ async function ideaAction(request: Request, env: Env, slug: string, id: number, 
   if (!s) return redirect("/projects", "That show is not here.");
   const base = `/projects/${slug}`;
   if (action === "ask") {
-    await env.DB.prepare("UPDATE shows SET ideas_wanted = 1, ideas_by = ? WHERE slug = ?").bind(runnerOf(who), slug).run();
+    await env.DB.prepare("UPDATE shows SET ideas_wanted = 1, ideas_error = '', ideas_by = ? WHERE slug = ?").bind(runnerOf(who), slug).run();
     await did(env, `s:${slug}`, who, "Asked for new episode ideas.").run();
     return redirect(cameFrom(request, base), `Asked for new ideas. ${await engineNote(env, who)}`);
   }

@@ -75,12 +75,12 @@ describe("the log", () => {
     const all = await text("/log/e:ep1");
     expect(all).toContain("Gemini 3.8 Flash took over");
     expect(all).toContain("Claude Opus was doing &quot;Write the script&quot;, but its allowance is used up.");
-    expect(all).toContain("Ordinary code, no AI, 12 minutes");
+    expect(all).toContain("Done by the computer, no AI, 12 minutes");
     expect(all).toContain('data-poll="8"');
     const one = await text(/\/log\/entry\/\d+/.exec(all)![0]);
     expect(one).toContain("Write &lt;b&gt;it&lt;/b&gt;");
     expect(one).toContain("&quot;title&quot;: &quot;Phone&quot;");
-    expect(await text("/log")).toContain("2 AI requests, 1 failed, another AI took over once");
+    expect(await text("/log")).toContain("2 AI requests, 1 failed try, another AI took over once");
   });
 
   it("shows an AI at work, then its result, and keeps an entry sent twice once", async () => {
@@ -193,5 +193,13 @@ describe("the AIs page made simple", () => {
     expect(page).toContain("Use the free AIs everywhere");
     await go("/ais", { reset: "1" });
     expect(await (await go("/ais")).text()).toContain("Everything runs on free AIs.");
+  });
+
+  it("keeps the log of a teammate's second attempt at the same topic", async () => {
+    const t = (await env.DB.prepare("INSERT INTO topics (profile, title, source, status, asked_by, created_at) VALUES ('geography', 'T', 'manual', 'making', 'invite:rai', 'x')").run()).meta.last_row_id;
+    await env.DB.prepare("INSERT INTO videos (topic_id, profile, status, created_at, updated_at) VALUES (?, 'geography', 'needs_attention', 'x', 'x')").bind(t).run();
+    const res = await engine("/api/log", { ref: `t:${t}`, entries: [line()] }, KEY);
+    expect(res.status).toBe(200);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM ai_log WHERE ref = ?").bind(`t:${t}`).first<any>()).n).toBe(1);
   });
 });

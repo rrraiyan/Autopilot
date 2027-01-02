@@ -11,7 +11,7 @@ from typing import Callable, Protocol
 
 import httpx
 
-from autopilot import calllog, trace, usage
+from autopilot import calllog, parts, trace, usage
 from autopilot.align import MIN_RATIO, AlignerError, Alignment, SentenceTimes, Word, align_chunk, script_words, spread_words
 
 SAMPLE_RATE = 24000
@@ -32,6 +32,7 @@ HOP = 0.01  # seconds per step when looking for pauses
 RETRY_CAP = 30.0  # seconds: the longest a 429/5xx answer may ask us to wait before the one retry
 RETRY_DEFAULT = 5.0
 VOICE_RETRY_WAIT = 30.0  # seconds before a chunk that failed is asked once more of the same Gemini voice model
+FRESH_VOICE = "AUTOPILOT_FRESH_VOICE"  # "1": Redo the voice was asked for, so recordings saved by earlier runs are not used
 _sleep = time.sleep
 INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 GEMINI_URL ="https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -367,7 +368,7 @@ def speak_cached(voice: Voice, text: str, path: Path, cache: Path | None) -> boo
         return True
     key = hashlib.sha1(f"{type(voice).__name__}|{getattr(voice, 'name', '')}|{text}".encode("utf-8")).hexdigest()
     saved = cache / f"{key}.wav"
-    if saved.exists():
+    if saved.exists() and os.environ.get(FRESH_VOICE) != "1":
         shutil.copyfile(saved, path)
         return False
     cache.mkdir(parents=True, exist_ok=True)
@@ -553,11 +554,15 @@ class VoiceSlot:
         self.name = "slot:" + ",".join(v.name for v in gemini) + ("+kokoro" if kokoro else "")
         self._spent = 0  # Gemini requests made by the current script
         self._used = ""  # the engine that voiced the last script: the next one (the reels) starts with it, so one video never has two voices
+        self._made: set[str] = set()  # the saved recordings this run made or used
         self._listen = True  # False when no aligner could load: Gemini audio is kept and timed by letter count
+
+    def _kokoro_may(self) -> bool:
+        return self._kokoro is not None and os.environ.get("AUTOPILOT_ALLOW_KOKORO") == "1"
 
     def voice_script(self, texts: list[list[str]], work: Path, cache: Path | None) -> Narration:
         self._spent = 0
-        fell = False  # Kokoro is reached only after Gemini failed (a profile with no Gemini voice, or a video Kokoro already voiced, is on purpose)
+        fell, tried = False, []  # Kokoro is reached only after Gemini failed (a profile with no Gemini voice, or a video Kokoro already voiced, is on purpose)
         if self.gemini and self._used != "kokoro":
             self._listen = self._ready()  # before the first paid request, so a missing model cannot waste quota
             if not self._listen:
@@ -565,7 +570,7 @@ class VoiceSlot:
             # the engine that voiced the long video goes first, so the reels sound like it
             engines = sorted(self.gemini, key=lambda g: g.engine != self._used)
             for n, v in enumerate(engines):
-                last_resort = n == len(engines) - 1 and self._kokoro is None
+                last_resort = n == len(engines) - 1 and not self._kokoro_may()  # nobody is left to read it: a small flaw is reported, not fatal
                 try:
                     out = self._gemini_script(v, texts, work, cache, last_resort)
                     self._used = v.engine
@@ -576,14 +581,15 @@ class VoiceSlot:
                     if n + 1 < len(engines):
                         trace.switch("Speak the lines", f"{getattr(v, 'provider', 'gemini')}:{v.engine}",
                                      f"{getattr(engines[n + 1], 'provider', 'gemini')}:{engines[n + 1].engine}", trace.why(e), f"{type(e).__name__}: {e}")
+                    tried.append(f"{v.engine}: {str(e).replace(f'{v.engine}: ', '', 1)}")
                     print(f"Voice {v.engine} gave up ({type(e).__name__}: {e}); voicing the whole video again with the next engine")
             fell = True
         if self._kokoro is None:
-            raise VoiceError("no voice engine could voice the script")
+            raise VoiceError("no voice engine could voice the script" + (f" ({'; '.join(tried)})" if tried else ""))
         if fell:
-            if os.environ.get("AUTOPILOT_ALLOW_KOKORO") != "1":
+            if not self._kokoro_may():
                 raise VoiceError("every Gemini voice model failed and the Kokoro fallback is off (a different, flatter voice): "
-                                 "set AUTOPILOT_ALLOW_KOKORO=1 to allow it")
+                                 f"set AUTOPILOT_ALLOW_KOKORO=1 to allow it. What happened: {'; '.join(tried)}")
             calllog.degrade("voice", "every Gemini voice model failed; the whole video is voiced by Kokoro (AUTOPILOT_ALLOW_KOKORO=1)")
         result = voice_sentences(self._kokoro(), texts, work, cache)
         self._used = "kokoro" if self.gemini else self._used
@@ -624,8 +630,10 @@ class VoiceSlot:
                      last_resort: bool = False):
         """Returns (wav, alignment, indexes of sentences still missing). Missing ones are accepted only as a last resort."""
         saved = cache / f"{cache_key(v.engine, v.voice_name, v.style_tags, text)}.wav" if cache else None
+        fresh = os.environ.get(FRESH_VOICE) == "1" and saved is not None and str(saved) not in self._made  # asked to record again: only this run's own takes count
+        why = ""
         for attempt in (0, 1):  # a recording that does not match the script is made once more, then given up
-            if attempt == 0 and saved is not None and saved.exists():
+            if attempt == 0 and saved is not None and saved.exists() and not fresh:
                 shutil.copyfile(saved, path)
             else:
                 self._speak(v, text, path)
@@ -636,17 +644,22 @@ class VoiceSlot:
                 alignment, missing = estimated_alignment(path, lines), []
             matches = alignment.ratio >= MIN_RATIO and not alignment.extra
             if matches and (not missing or (last_resort and attempt == 1)):
-                if saved is not None and (attempt or not saved.exists()) and not missing:  # a new take replaces a bad saved one
+                if saved is not None and (attempt or fresh or not saved.exists()) and not missing:  # a new take replaces a bad saved one
                     cache.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(path, saved)
+                if saved is not None and saved.exists():
+                    self._made.add(str(saved))
+                    parts.keep_take(saved)
                 return path, alignment, missing
             if alignment.extra:
-                print(f"Voice {v.engine}: it spoke words that are not in the script: {alignment.extra[:120]!r}")
+                why = f"it added words that are not in the script: {alignment.extra[:120]!r}"
             elif matches:
-                print(f"Voice {v.engine}: {len(missing)} sentence(s) missing or cut short in the recording: {lines[missing[0]][-80:]!r}")
+                why = f"{len(missing)} sentence(s) missing or cut short in the recording: {lines[missing[0]][-80:]!r}"
             else:
-                print(f"Voice {v.engine}: the words heard match the script only {alignment.ratio:.0%}")
-        raise VoiceError(f"{v.engine}: recording does not match the script")
+                why = f"the words heard match the script only {alignment.ratio:.0%}"
+            print(f"Voice {v.engine}: {why}")
+            parts.rejected_take(path, v.engine, why)
+        raise VoiceError(f"{v.engine}: recording does not match the script ({why})")
 
     @staticmethod
     def _slice(path: Path, alignment: Alignment, chunk, work: Path, out: Narration) -> None:

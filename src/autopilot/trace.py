@@ -16,7 +16,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
+from autopilot import parts
+
 REF = "AUTOPILOT_LOG_REF"
+STEP = "AUTOPILOT_LOG_STEP"  # the step under way; child processes inherit it
 OFF = "AUTOPILOT_LOG"  # "0" sends nothing (tests)
 TEXT_MAX = 60_000  # characters kept of one question or answer
 BATCH, BATCH_CHARS = 20, 400_000
@@ -25,7 +28,7 @@ FLUSH = 20.0  # seconds a finished process waits for its last entries to arrive
 SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|ACCOUNT_ID|YOUTUBE_CHANNELS|S3_ENDPOINT|S3_BUCKET", re.I)
 SECRET_LOOK = re.compile(r"AIza[\w-]{30,}|sk-[\w-]{20,}|gsk_\w{20,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|te_[\w-]{30,}|Bearer\s+[\w.-]{16,}")
 # the AI will not answer again in this run: its allowance is used up, or nobody is signed in to it
-GONE = re.compile(r"daily|quota|usage limit|hit your|credit|not logged in|not found|not connected", re.I)
+GONE = re.compile(r"daily|quota|usage limit|hit your|credit|not logged in|not found|not connected|\b401\b|authenticat|invalid (?:api|bearer)|api key not valid", re.I)
 ROLES = {"writer": "Writing", "checks": "Checking", "judge": "Looking at pictures", "preflight": "Checking that it answers"}
 
 _doing: ContextVar[str] = ContextVar("doing", default="")
@@ -119,6 +122,7 @@ def start(ref: str) -> None:
     """From now on this process, and those it starts, log to this piece of work."""
     os.environ[REF] = ref
     _state["step"] = ""
+    os.environ.pop(STEP, None)
 
 
 def on() -> bool:
@@ -140,7 +144,7 @@ def _add(kind: str, *, at: float | None = None, uid: str = "", **fields) -> None
         return
     try:
         entry = {"uid": uid or uuid.uuid4().hex, "at": datetime.fromtimestamp(at or time.time(), timezone.utc).isoformat(timespec="milliseconds"),
-                 "kind": kind, "step": _state["step"], **{k: clean(v) if isinstance(v, str) else v for k, v in fields.items()}}
+                 "kind": kind, "step": _state["step"] or os.environ.get(STEP, ""), **{k: clean(v) if isinstance(v, str) else v for k, v in fields.items()}}
         SENDER.add(os.environ[REF], entry)
     except Exception:  # a log must never stop a run
         pass
@@ -157,6 +161,7 @@ def ai(role: str, provider: str, model: str, started: float, seconds: float, ok:
        uid: str = "", used: dict | None = None) -> None:
     """One question to one AI, and what became of it. `used` is what the service reported using (tokens, characters, seconds,
     images, or its own charge in "usd"); the entry then carries the cost in US dollars, and whether it is an estimate."""
+    parts.used(role, f"{provider}:{model}", ok, "" if ok else why(RuntimeError(error)))
     money = {}
     if ok and used is not None:
         try:  # a cost that can't be worked out never turns a good answer into an error: it is logged as not known
@@ -171,6 +176,7 @@ def ai(role: str, provider: str, model: str, started: float, seconds: float, ok:
 
 def switch(role: str, was: str, now: str, why: str, error: str = "") -> None:
     """Another AI takes over. `was` and `now` are "provider:model"."""
+    parts.not_used(role, was, why)
     provider, _, model = now.partition(":")
     _add("switch", task=_doing.get() or ROLES.get(role, role), provider=provider, model=model, was=was, note=why, error=error)
 
@@ -180,8 +186,8 @@ def note(text: str, ok: bool = True, error: str = "") -> None:
 
 
 def step(text: str) -> None:
-    """A new step of an explainer; the calls after it are listed under it."""
-    _state["step"] = text
+    """A new step of an explainer or an episode; the calls after it are listed under it."""
+    _state["step"] = os.environ[STEP] = text
     _add("step", task=text)
 
 
@@ -210,7 +216,11 @@ def name_of(model) -> str:
 def why(e: BaseException) -> str:
     """The reason of a failure in plain words. The exact error goes beside it in the log."""
     t = f"{type(e).__name__} {e}".lower()
-    if "not logged in" in t or "not found" in t or "not connected" in t or "401" in t:
+    if "key isn't complete" in t:
+        return "the saved Claude key isn't complete"
+    if "401" in t or "authenticat" in t or "invalid api" in t or "api key not valid" in t:
+        return "its key was refused"
+    if "not logged in" in t or "not found" in t or "not connected" in t:
         return "it isn't connected"
     if getattr(e, "daily", False) or "daily" in t or "quota" in t or "usage limit" in t or "hit your" in t or "credit" in t:
         return "its allowance is used up"

@@ -21,7 +21,7 @@ class FakeDash:
     def __init__(self, episodes=(), shows=()):
         self.eps = {e["id"]: {"updated_at": ago(minutes=1), **e} for e in episodes}
         self.shows = {s["slug"]: s for s in shows}
-        self.reports, self.calls = [], []
+        self.reports, self.calls, self.unsent, self.why = [], [], {}, ""
 
     def _call(self, path, body=None, timeout=15):
         self.calls.append((path, body))
@@ -237,7 +237,7 @@ def test_a_named_persons_run_leaves_posting_alone_and_counts_its_own_allowance(w
 def test_a_person_without_keys_is_skipped_quietly(monkeypatch, capsys):
     monkeypatch.setenv("DASHBOARD_PERSON", "rai")
     monkeypatch.setenv("KEYS_READY", "false")
-    monkeypatch.setattr(cloud.pc, "Dashboard", lambda: FakeDash([{"id": "a", "status": "queued"}]))
+    monkeypatch.setattr(cloud.pc, "Dashboard", lambda **k: FakeDash([{"id": "a", "status": "queued"}]))
     assert cloud.main(["check"]) == 0 and "work=false" in capsys.readouterr().out
 
 
@@ -249,7 +249,7 @@ def test_a_dashboard_that_does_not_know_the_person_gives_them_no_work(monkeypatc
             got = super()._call(path, body, timeout)
             return {**got, **answer} if path == "/api/episodes" else got
     monkeypatch.setenv("DASHBOARD_PERSON", "rai")
-    monkeypatch.setattr(cloud.pc, "Dashboard", lambda: Dash([{"id": "a", "status": "queued"}]))
+    monkeypatch.setattr(cloud.pc, "Dashboard", lambda **k: Dash([{"id": "a", "status": "queued"}]))
     assert cloud.main(["check"]) == 0 and f"work={work}" in capsys.readouterr().out
 
 

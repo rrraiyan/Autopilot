@@ -93,7 +93,7 @@ describe("explainers", () => {
     for (const progress of ["Research: planning the questions", "Research: reading the sources", "Reels: voicing 4 reels"]) await engine(`/api/videos/${video}`, { metadata: { title: "Black holes", progress } });
     expect(await text(`/videos/${video}`)).toContain("Recording the reels.");
     await engine(`/api/videos/${video}`, { status: "needs_attention", issues: [{ check: "x", detail: "y" }] });
-    expect((await acts(`t:${id}`)).filter((a) => a.kind === "step").map((a) => a.text)).toEqual(["Asked to make this one now.", "Finding and reading sources.", "Recording the reels.", "It finished, but something needs a look before you approve it."]);
+    expect((await acts(`t:${id}`)).filter((a) => a.kind === "step").map((a) => a.text)).toEqual(["Asked to make this one now.", "Finding and reading sources.", "Recording the reels.", "It stopped before the video was finished. Its page says why, and how to go on."]);
   });
 });
 
