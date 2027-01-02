@@ -30,7 +30,7 @@ async function ready(slug = "rafi", o: Record<string, string> = {}) {
 const finished = (id: string) => engine(`/api/episodes/${id}`, { stage: "done", status: "awaiting_approval", memory });
 
 beforeEach(async () => {
-  for (const t of ["shows", "episodes", "show_ideas", "story_chats", "activity", "invites"]) await env.DB.prepare(`DELETE FROM ${t}`).run();
+  for (const t of ["shows", "episodes", "show_ideas", "story_chats", "activity", "invites", "story_arcs"]) await env.DB.prepare(`DELETE FROM ${t}`).run();
 });
 
 /** Answers the whole chat; '' skips. Returns where the chat is. */
@@ -49,13 +49,13 @@ describe("the chat before a show", () => {
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM shows").first<any>()).n).toBe(0);
     const to = at(await post(`${path}/done`, { length: "60-90" }));
     const s = await env.DB.prepare("SELECT * FROM shows").first<any>();
-    expect(to.pathname).toBe(`/projects/${s.slug}/story`);
+    expect(to.pathname).toBe(`/projects/${s.slug}`);
     expect([s.name, s.language, s.status, s.season_status, s.season_length, s.auto_days, s.length, s.level]).toEqual(["New comedy show", "tamil", "queued", "wanted", 6, "5", "60-90", "painted"]);
     expect(s.talk).toContain("Answer: Comedy, in Tamil");
     expect(s.talk).toContain("Answer: he lost the job");
     expect(s.talk).toContain("Answer: (you decide)");
     expect(s.premise).toContain("Hides: he lost the job");
-    expect(await get(to.pathname)).toContain("The writers are planning your season.");
+    expect(await get(to.pathname)).toContain("The writers are planning the story");
     expect(at(await post(`${path}/done`)).searchParams.get("msg")).toContain("That chat is over"); // a second tap makes no second show
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM shows").first<any>()).n).toBe(1);
   });
@@ -89,7 +89,7 @@ describe("the chat before a show", () => {
 
   it("gives a show that exists its storyline, without asking what is known, and leaves its name and language", async () => {
     await engine("/api/shows/old-one", { name: "Old one", genre: "drama", language: "hindi", status: "ready" });
-    expect(await get("/projects/old-one")).toContain("This show has no storyline yet");
+    expect(await get("/projects/old-one")).toContain("This show has no story yet");
     const path = at(await post("/projects/old-one/story/chat")).pathname, page = await get(path);
     expect(page).toContain("What should the main character of Old one want");
     expect(page).not.toContain("which language");
@@ -138,9 +138,9 @@ describe("the season", () => {
     await engine(`/api/shows/${slug}`, { status: "ready" });
     expect((await show(slug)).ideas_wanted).toBe(0);
     expect((await show(slug)).name).toBe("The Empty Plate");
-    const page = await get(`/projects/${slug}/story`);
-    for (const words of ["Waiting", "Yes, this is our story", "Is the job really gone?", "Tell one episode backwards", "Why it happens: Cause 2.", "Plants: the blue envelope"].slice(1)) expect(page).toContain(words);
-    expect(await get("/")).toContain("Storylines waiting for your yes");
+    const page = await get(`/projects/${slug}`);
+    for (const words of ["Waiting", "Yes, this is our story", "Is the job really gone?", "Tell one episode backwards", "Cause 2.", "Planted here: the blue envelope"].slice(1)) expect(page).toContain(words);
+    expect(await get("/")).toContain("Stories waiting for your yes");
     expect(at(await post(`/projects/${slug}/story/next`)).searchParams.get("msg")).toContain("waiting for your yes");
     expect((await episodes()).length).toBe(0);
     const go = at(await post(`/projects/${slug}/story/yes`)); // it has a day to be made on, so the first one starts at once
@@ -160,7 +160,7 @@ describe("the season", () => {
     const s = await show("rafi");
     expect([s.season_status, s.season_note]).toEqual(["wanted", "Mina finds out later\nTell one episode backwards"]);
     await engine("/api/shows/rafi/season", { failed: "the AI is out", asked: s.season_asked });
-    expect(await get("/projects/rafi/story")).toContain("the AI is out");
+    expect(await get("/projects/rafi")).toContain("The AI is out.");
     await post("/projects/rafi/story/again");
     expect((await show("rafi")).season_note).toContain("Mina finds out later");
   });
@@ -170,10 +170,10 @@ describe("the season", () => {
     const fresh = { characters: [{ name: "Shirin <Khala>", who: "his aunt", look: "maroon sari" }], places: [{ key: "roof_top", look: "washing lines" }] };
     expect(seasonFromEngine({ ...season(), new: { characters: [{ name: "Shirin" }] } })).toBeNull();
     await env.DB.prepare("UPDATE shows SET season = ?, season_status = 'draft' WHERE slug = 'rafi'").bind(seasonFromEngine({ ...season(), new: fresh })).run();
-    const page = await get("/projects/rafi/story");
-    for (const words of ["New in this season", "Shirin &lt;Khala&gt;", "his aunt", "roof top"]) expect(page).toContain(words);
+    const page = await get("/projects/rafi");
+    for (const words of ["New in this story", "Shirin &lt;Khala&gt;", "his aunt", "roof top"]) expect(page).toContain(words);
     await env.DB.prepare("UPDATE shows SET season = ? WHERE slug = 'rafi'").bind(JSON.stringify(season())).run();
-    expect(await get("/projects/rafi/story")).not.toContain("New in this season");
+    expect(await get("/projects/rafi")).not.toContain("New in this story");
   });
 
   it("is planned on the keys of whoever asked", async () => {
@@ -202,7 +202,7 @@ describe("the episodes of a season", () => {
     await new Promise((r) => setTimeout(r, 5));
     await post("/new", { kind: "story", show: "rafi", how: "auto" });
     expect((await episodes()).map((e) => e.step)).toEqual([1, 2]);
-    expect(await get("/projects/rafi/story")).toContain("Rafi hid the envelope.");
+    expect(await get("/projects/rafi")).toContain("Rafi hid the envelope.");
     const told: any = await (await engine("/api/shows/rafi/context")).json();
     expect(told.episodes.map((e: any) => [e.step, e.memory?.knows[0].who])).toEqual([[1, "Mina"], [2, undefined]]);
   });
@@ -224,7 +224,7 @@ describe("the episodes of a season", () => {
     expect(await nextStep(env, "rafi")).toMatchObject({ step: { n: 1 } });
   });
 
-  it("start by themselves on the show's days, wait for a person without losing the day, and ask for the next season at the end", async () => {
+  it("start by themselves on the show's days, and wait for a person without losing the day", async () => {
     await ready("rafi", { days: "1,2,3,4,5,6,7" });
     await env.DB.prepare("UPDATE shows SET season_status = 'draft'").run();
     await engine("/api/shows");
@@ -233,11 +233,6 @@ describe("the episodes of a season", () => {
     await engine("/api/shows");
     await engine("/api/shows");
     expect((await episodes()).map((e) => e.step)).toEqual([1]);
-    for (let n = 2; n <= 4; n++) await env.DB.prepare("INSERT INTO episodes (id, series, step, stage, status, created_at, updated_at) VALUES (?, 'rafi', ?, 'done', 'approved', 'x', 'x')").bind(`e${n}`, n).run();
-    await env.DB.prepare("UPDATE episodes SET status = 'approved'").run();
-    await env.DB.prepare("UPDATE shows SET auto_last = ''").run();
-    await engine("/api/shows");
-    expect((await show("rafi")).season_status).toBe("wanted");
   });
 
   it("leave a one-off beside the story", async () => {
@@ -245,6 +240,94 @@ describe("the episodes of a season", () => {
     await post("/new", { kind: "story", show: "rafi", how: "custom", brief: "Eid morning" });
     expect((await episodes()).map((e) => [e.step, e.title])).toEqual([[0, "Eid morning"]]);
     expect(await nextStep(env, "rafi")).toMatchObject({ step: { n: 1 } });
+  });
+});
+
+describe("a series of stories", () => {
+  /** Every episode of the story made; the last one still to approve. */
+  async function told(slug = "rafi") {
+    await ready(slug);
+    for (let n = 1; n <= 4; n++) await env.DB.prepare("INSERT INTO episodes (id, series, step, title, stage, status, memory, created_at, updated_at) VALUES (?, ?, ?, ?, 'done', ?, ?, 'x', 'x')")
+      .bind(`e${n}`, slug, n, `Step ${n}`, n < 4 ? "approved" : "awaiting_approval", JSON.stringify({ ...memory, happened: `Event ${n}.`, open: [`Loose end ${n}`] })).run();
+  }
+  const context = async () => (await (await engine("/api/shows/rafi/context")).json()) as any;
+
+  it("goes on by itself: the last yes asks for the next story, which keeps the one before it, readable", async () => {
+    await told();
+    expect(await get("/projects/rafi")).toContain("Once you approve them all");
+    await engine("/api/shows");
+    expect((await show("rafi")).season_status).toBe("approved"); // not before the owner has seen the end
+    await post("/projects/rafi/story/wish", { note: "A wedding", size: "6" });
+    expect(at(await post("/episodes/e4/approve")).searchParams.get("msg")).toContain("the writers now think of the next one");
+    const s = await show("rafi"), c = await context();
+    expect([s.season_status, s.season_next, s.season_note, s.next_wish, s.season_length, c.season.title, c.arcs]).toEqual(["wanted", 1, "A wedding", "", 6, "The Empty Plate", []]);
+    expect(await get("/projects/rafi")).toContain("The writers are thinking of the next story");
+    await engine("/api/shows/rafi/season", { season: { ...season(5), title: "The Wedding" }, asked: s.season_asked });
+    const page = await get("/projects/rafi"), after = await context();
+    for (const words of ["Here is the next story", "Story 1: The Empty Plate", "Event 2.", "Loose end 2", "Story 2 · episodes 5 to 8", "The Wedding", "The next story is ready for you to read", "Episode 4: Approved."]) expect(page).toContain(words);
+    expect([after.season.title, after.arcs.map((a: any) => a.title)]).toEqual(["The Wedding", ["The Empty Plate"]]);
+    await post("/projects/rafi/story/yes");
+    expect(await nextStep(env, "rafi")).toMatchObject({ step: { n: 5 } });
+    await post("/episodes/e2/reject"); // an old episode that is taken back is made again before the story goes on
+    expect(await nextStep(env, "rafi")).toMatchObject({ step: { n: 2 } });
+  });
+
+  it("notices a story that ended unseen, on the keys it was planned with", async () => {
+    await told();
+    await env.DB.prepare("UPDATE episodes SET status = 'approved'").run();
+    await env.DB.prepare("UPDATE shows SET season_by = 'invite:Mitu'").run();
+    await env.DB.prepare("INSERT INTO invites (name, key_hash, created_at) VALUES ('Mitu', 'h', 'x')").run();
+    await engine("/api/shows");
+    expect((await show("rafi")).season_status).toBe("approved");
+    expect(((await (await engine("/api/shows", undefined, "Mitu")).json()) as any).shows[0].season_wanted).toBe(1);
+  });
+
+  it("takes another suggestion in place of one that isn't wanted, and never loses a story to a failure", async () => {
+    await told();
+    await post("/projects/rafi/story/season", { size: "8" });
+    await engine("/api/shows/rafi/season", { season: { ...season(5), title: "The Wedding" }, asked: (await show("rafi")).season_asked });
+    await post("/projects/rafi/story/other", { note: "Something lighter" });
+    const c = await context();
+    expect([c.season.title, c.arcs, c.season_next, c.season_note]).toEqual(["The Empty Plate", [], 1, 'Not this one, which was turned down: "The Wedding" (Who finds out first?). Bring a clearly different story.\nSomething lighter']);
+    await engine("/api/shows/rafi/season", { failed: "out of allowance", asked: c.season_asked });
+    expect(await get("/projects/rafi")).toContain("Keep the story as it was");
+    await post("/projects/rafi/story/again");
+    expect((await context()).season_note).toContain("Something lighter");
+    await engine("/api/shows/rafi/season", { season: { ...season(5), title: "The Kite" }, asked: (await show("rafi")).season_asked });
+    const last = await context();
+    expect([last.season.title, last.arcs.map((a: any) => a.title), (await show("rafi")).season_status]).toEqual(["The Kite", ["The Empty Plate"], "draft"]);
+  });
+
+  it("lets the owner rewrite what isn't made yet, says what changed, and can have the writers fit the rest", async () => {
+    await ready();
+    expect(await get("/projects/rafi/story/edit/2")).toContain("Pitch 2.");
+    const as = (o: Record<string, string> = {}) => ({ title: "Step 2", because: "Cause 2.", pitch: "Pitch 2.", changes: "Change 2.", feels: "uneasy", when: "That night", ...o });
+    expect(at(await post("/projects/rafi/story/edit/2", as({ pitch: " " }))).searchParams.get("msg")).toContain("can't be empty");
+    expect(at(await post("/projects/rafi/story/edit/2", as({ title: "step 3" }))).searchParams.get("msg")).toContain("already has that title");
+    await post("/projects/rafi/story/edit/2", as({ pitch: "Mina\r\nopens <it>." }));
+    let c = await context();
+    expect([c.season.episodes[1].pitch, c.season.episodes[1].own, (await show("rafi")).season_status]).toEqual(["Mina\nopens <it>.", true, "approved"]);
+    expect(seasonFromEngine(c.season)).not.toBeNull();
+    const page = await get("/projects/rafi");
+    expect([page.includes("opens &lt;it&gt;."), page.includes("Rewrote episode 2 by hand: when it happens; what happens.")]).toEqual([true, true]);
+    await post("/projects/rafi/story/edit", { title: "The Full Plate", question: "Who finds out first?", heart: "People hide what hurts to spare the ones it will hurt most.", ending: "Everyone knew.", "lead-wants": "to look successful", "lead-needs": "to be known", "lead-believes": "love is a prize", "p0-wants": "the truth", "p0-hides": "her own job", "p0-changes": "from judge to ally", fit: "1" });
+    c = await context();
+    expect([c.season.title, (await show("rafi")).season_status, c.season_next]).toEqual(["The Full Plate", "wanted", 0]);
+    expect(c.season_note).toContain("Keep those words");
+    expect(at(await post("/projects/rafi/story/edit/2", as())).searchParams.get("msg")).toContain("The writers are working");
+  });
+
+  it("keeps what is made as it is", async () => {
+    await ready();
+    await post("/projects/rafi/story/next");
+    expect(at(await post("/projects/rafi/story/edit/1", { title: "x" })).searchParams.get("msg")).toContain("already made or being made");
+    expect(at(await post("/projects/rafi/story/edit/9", { title: "x" })).searchParams.get("msg")).toContain("not in the story");
+  });
+
+  it("sends old links to the series", async () => {
+    await ready();
+    const r = await worker.fetch(new Request(`${L}/projects/rafi/story`, { redirect: "manual" }), owner);
+    expect(at(r).pathname + at(r).hash).toBe("/projects/rafi#story");
   });
 });
 

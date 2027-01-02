@@ -141,10 +141,11 @@ def story_so_far(dash: "Dashboard", run_id: str, step: int, show: Path, saved: P
     from autopilot.shows import season
     from autopilot.shows.show import load
     context = dash._call(f"/api/shows/{show.name}/context") or {}
-    if step and not season.step_of(context.get("season"), step):
+    plan = season.holding(context, step)
+    if step and not plan:
         raise LookupError("the storyline could not be read")
     if step:
-        build_new(dash, run_id, show, season.needed(context["season"], step))
+        build_new(dash, run_id, show, season.needed(plan, step))
     text = season.for_writer(context, step, load(show), run_id)
     if not text:
         return None

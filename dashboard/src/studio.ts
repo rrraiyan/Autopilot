@@ -9,6 +9,7 @@ import { comingPosts, when } from "./posts";
 import { runnerOf } from "./runners";
 import { BAD_LENGTH, lengthField, lengthOf, lengthWords, reviewField, usualLength } from "./length";
 import { showWhere } from "./shows";
+import { nextWords } from "./series";
 import { nextStep, startStep } from "./story";
 import { ASKED, quiet, quietExplainer } from "./signal";
 import { subjects } from "./subjects";
@@ -102,7 +103,7 @@ async function newPage(env: Env, msg: string, kind: string, show: string, how: s
     <div class="pick">${opt("story", "Episode", "A new story for one of your shows")}${opt("explainer", "Explainer", "One topic, researched and explained")}</div>
     <div class="foryarn"><h2>Which show?</h2><div class="pick three">${choices}</div><a class="btn" href="/projects/new">New show</a></div>
     ${howField(how, "Who decides what it's about?")}
-    <p class="muted ifauto"><span class="foryarn">The next step of the show's story. A show without a storyline gets its next idea, or a new one.</span><span class="forfact">The AI takes the first topic lined up, or its best suggestion.</span></p>
+    <p class="muted ifauto"><span class="foryarn">The next step of the show's story. A show without a story gets its next idea, or a new one.</span><span class="forfact">The AI takes the first topic lined up, or its best suggestion.</span></p>
     <div class="ifcustom"><p class="muted">Fill in what you care about. The AI decides whatever you leave empty.</p>
     <label><span class="foryarn">Your idea or topic</span><span class="forfact">What should it explain? <small>Topic on the first line, any notes or links below.</small></span>
     <textarea name="brief" rows="4" maxlength="2000" placeholder="A trending topic, or a sentence or two"></textarea></label>
@@ -138,7 +139,7 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
     const next = brief ? null : await nextStep(env, show); // a show with a storyline goes on with it
     if (next) {
       const made = await startStep(env, show, who, choices, tail);
-      return made ? redirect(`/episodes/${made}`, `Episode added. ${await engineNote(env, who)}`) : redirect(("wait" in next && next.href) || `/projects/${show}/story`, "wait" in next ? next.wait : "This season is complete. Plan the next one here.");
+      return made ? redirect(`/episodes/${made}`, `Episode added. ${await engineNote(env, who)}`) : redirect(("wait" in next && next.href) || `/projects/${show}`, "wait" in next ? next.wait : nextWords(next));
     }
     const id = brief ? await queueEpisode(env, show, brief + tail, who, { ...choices, research: get("research") === "1" }) : await startIdea(env, show, who, tail, choices);
     if (id) return redirect(`/episodes/${id}`, `Episode added. ${await engineNote(env, who)}`);
@@ -211,19 +212,19 @@ async function home(env: Env, msg: string): Promise<Response> {
   const nReview = review.length + explainers.toReview, nMaking = moving.filter((c) => !c.failed).length;
   const { planned, posted } = tally.results[0] as { planned: number; posted: number };
 
-  const plan = (x: any) => `<div class="card"><h3><a href="/projects/${esc(x.slug)}/story">${esc(x.name)}</a></h3>${x.season_status === "draft" ? `<p>${esc(JSON.parse(x.season).question)}</p><div class="row"><a class="btn main" href="/projects/${esc(x.slug)}/story">Read the storyline</a></div>` : `${chip("failed", "Failed")}<p>The storyline could not be planned. ${esc(x.season_error)}</p>`}</div>`;
+  const plan = (x: any) => `<div class="card"><h3><a href="/projects/${esc(x.slug)}">${esc(x.name)}</a></h3>${x.season_status === "draft" ? `<p><b>${esc(JSON.parse(x.season).title)}.</b> ${esc(JSON.parse(x.season).question)}</p><div class="row"><a class="btn main" href="/projects/${esc(x.slug)}">Read the story</a></div>` : `${chip("failed", "Failed")}<p>The story could not be planned. ${esc(x.season_error)}</p>`}</div>`;
   const plansOf = (status: string) => (plans.results as any[]).filter((x) => x.season_status === status), drafts = plansOf("draft"), unplanned = plansOf("failed").map(plan).join("");
 
-  const title = nReview ? `${count(nReview, "video")} ready to watch` : scripts.length ? `${count(scripts.length, "script")} to read` : drafts.length ? `${count(drafts.length, "storyline")} to read` : nMaking ? `${count(nMaking, "thing")} in the making` : "What shall we make next?";
+  const title = nReview ? `${count(nReview, "video")} ready to watch` : scripts.length ? `${count(scripts.length, "script")} to read` : drafts.length ? `${count(drafts.length, "story", "stories")} to read` : nMaking ? `${count(nMaking, "thing")} in the making` : "What shall we make next?";
   const s = engineWords(pc);
-  const cta = nReview ? `<a class="btn" href="#review">Review ${nReview === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : scripts.length ? `<a class="btn" href="${scripts.length === 1 ? `/episodes/${encodeURIComponent(scripts[0].id)}/script` : "#scripts"}">Read ${scripts.length === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : drafts.length ? `<a class="btn" href="${drafts.length === 1 ? `/projects/${esc(drafts[0].slug)}/story` : "#plans"}">Read ${drafts.length === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : `<a class="btn" href="/new">Create a video</a>`;
+  const cta = nReview ? `<a class="btn" href="#review">Review ${nReview === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : scripts.length ? `<a class="btn" href="${scripts.length === 1 ? `/episodes/${encodeURIComponent(scripts[0].id)}/script` : "#scripts"}">Read ${scripts.length === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : drafts.length ? `<a class="btn" href="${drafts.length === 1 ? `/projects/${esc(drafts[0].slug)}` : "#plans"}">Read ${drafts.length === 1 ? "it" : "them"}</a> <a class="btn alt" href="/new">Create</a>` : `<a class="btn" href="/new">Create a video</a>`;
   const hero = `<section class="hero"><h1>${title}</h1><p><span class="live ${s.dot}"></span>${esc(s.text)}</p><div class="row">${cta}${["stuck", "soon"].includes(pc.state) && pc.button ? `<form method="post" action="/engine/start"><button class="btn alt">Start the cloud now</button></form>` : ""}</div></section>
     <div class="flow"><a href="#making"><b>${nMaking}</b>Being made</a><a href="#${nReview || !scripts.length ? "review" : "scripts"}"${nReview + scripts.length ? ' class="hot"' : ""}><b>${nReview + scripts.length}</b>To review</a><a href="/calendar"><b>${planned}</b>Scheduled</a><a href="/results"><b>${posted}</b>Posted, 30 days</a></div>`;
 
   const making2 = moving.map((c) => c.html).join("");
   const grid = (x: string) => `<div class="grid">${x}</div>`;
   return page("Home", "/", `${live("top", hero)}
-    ${live("work", `${drafts.length ? `<h2 id="plans">Storylines waiting for your yes</h2>${grid(drafts.map(plan).join(""))}` : ""}${scripts.length ? `<h2 id="scripts">Scripts to read</h2>${grid(scripts.map((e) => runCard(e, pc)).join(""))}` : ""}<h2 id="review">To review</h2>${review.length || explainers.review ? grid(review.map((e) => runCard(e, pc)).join("") + explainers.review) : `<p class="muted">Nothing waiting for approval. Finished videos land here for you to watch.</p>`}
+    ${live("work", `${drafts.length ? `<h2 id="plans">Stories waiting for your yes</h2>${grid(drafts.map(plan).join(""))}` : ""}${scripts.length ? `<h2 id="scripts">Scripts to read</h2>${grid(scripts.map((e) => runCard(e, pc)).join(""))}` : ""}<h2 id="review">To review</h2>${review.length || explainers.review ? grid(review.map((e) => runCard(e, pc)).join("") + explainers.review) : `<p class="muted">Nothing waiting for approval. Finished videos land here for you to watch.</p>`}
     ${stuck.length || silentCards || unplanned || explainers.problems ? `<h2>Needs a hand</h2>${grid(stuck.map((e) => runCard(e, pc)).join("") + silentCards + unplanned + explainers.problems)}` : ""}
     <h2 id="making">Being made</h2>${making2 ? grid(making2) : `<p class="muted">Nothing is being made right now.</p>`}`)}
     ${ideas.results.length ? `<h2>Ideas ready to make</h2>${ideaCards((ideas.results as any[]).slice(0, 3))}` : ""}

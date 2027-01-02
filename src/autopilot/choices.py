@@ -45,7 +45,7 @@ JOBS = {
     "explainer.edit": {"kind": "edit", "options": _options("edit"), "order": ()},
 }
 NAMES = {"show.write": "Write the script", "show.judge": "Judge the script", "show.check": "Check the story", "show.direct": "Direct the lines",
-         "show.shorts": "Pick the Shorts", "show.ideas": "Suggest episode ideas", "show.create": "Create the show", "show.season": "Plan the storyline",
+         "show.shorts": "Pick the Shorts", "show.ideas": "Suggest episode ideas", "show.create": "Create the show", "show.season": "Plan the story",
          "show.voice": "Speak the lines", "show.listen": "Listen to the recordings"}
 
 
