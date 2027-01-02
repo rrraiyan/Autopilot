@@ -3,9 +3,13 @@ people come and go, the phone's ding, and the script's own "sting", "boing" or "
 bed of sound under the voices (BEDS), and the art department adds the rest of ONCE where the story has a reason for one."""
 import numpy as np
 
+from autopilot.sitcom import acts, music
+
 LEVEL = 0.22  # of full scale: clear, but under the voices
 ONCE = {"door": 0.45, "ding": 0.7, "sting": 0.9, "boing": 0.6, "crickets": 1.4, "knock": 0.8, "glass": 0.9, "thud": 0.6, "thunder": 2.6, "horn": 0.7,
-        "heartbeat": 1.8, "steps": 1.6, "whoosh": 0.7, "bell": 1.6, "gasp": 0.8}
+        "heartbeat": 1.8, "steps": 1.6, "whoosh": 0.7, "bell": 1.6, "gasp": 0.8, "paper": 0.6, "news": 1.5,
+        "fire": 2.6, "explosion": 2.6, "flood": 3.0}
+OWN = ("door", "ding", "paper", "news", "fire", "explosion", "flood")  # these come by themselves with what is on screen
 BEDS = ("rain", "wind", "city", "night", "crowd", "sea", "hum")
 BED_LEVEL = 0.05
 
@@ -62,6 +66,13 @@ EXTRA = {
     "bell": lambda t, rng: sum(np.sin(2 * np.pi * f * t) * np.exp(-t * d) for f, d in ((660, 2.5), (1322, 4), (1987, 6), (2640, 9))),
     "whoosh": lambda t, rng: _soft(rng.standard_normal(t.size), 14) * np.sin(np.pi * t / t[-1]) ** 2,
     "gasp": lambda t, rng: np.diff(_soft(rng.standard_normal(t.size + 1), 6)) * np.sin(np.pi * np.minimum(t / .45, 1)) ** 2,
+    "paper": lambda t, rng: np.diff(rng.standard_normal(t.size + 1)) * np.interp(t * 22, np.arange(16), rng.uniform(0, 1, 16) ** 2) * np.sin(np.pi * t / t[-1]),
+    "news": lambda t, rng: sum((t > a) * np.sin(2 * np.pi * f * t) * np.exp(-np.maximum(t - a, 0) * 5) for a, f in ((0, 587), (.16, 587), (.32, 784), (.48, 1175))),
+    "fire": lambda t, rng: _soft(rng.standard_normal(t.size), 30) * 1.6 * np.minimum(t, 1) + _soft((rng.random(t.size) < 14 / t.size * t[-1]) * rng.uniform(4, 16, t.size), 5) * 5,
+    "explosion": lambda t, rng: (_soft(rng.standard_normal(t.size), 9) * 2 * np.exp(-t * 9) + _soft(_soft(rng.standard_normal(t.size), 60), 40) * 26 * np.exp(-t * 1.9)
+                                 + 1.6 * np.sin(2 * np.pi * (62 * t - 9 * np.minimum(t, 2) ** 2)) * np.exp(-t * 3.2)) * np.minimum(t * 400, 1),
+    "flood": lambda t, rng: (_soft(rng.standard_normal(t.size), 5) + _soft(rng.standard_normal(t.size), 24) * 2.2) * np.minimum(t * 3, 1) * np.minimum((t[-1] - t) * 2, 1)
+    * (.8 + .2 * np.interp(t * 9, np.arange(40), rng.uniform(0, 1, 40))),
     "thunder": _thunder, "glass": _glass,
 }
 
@@ -100,14 +111,16 @@ def when(lines: list) -> list[tuple[str, float]]:
     for ln in lines:
         after = ln.end + 0.15
         out += [("door", max(0.0, ln.start - 0.25))] if ln.moves[0] else []
-        out += [("ding", after)] if "phone" in ln.show else []
-        out += [("door", after)] if ln.moves[1] else []
+        out += [(name, after) for kind, name in (("phone", "ding"), ("letter", "paper"), ("news", "news")) if kind in ln.show]
+        out += [(ln.show["force"], after)] if "force" in ln.show else []
+        out += [("door", after + (acts.time_of({"act": ln.act}) + 1.0 if not ln.show else 0))] if ln.moves[1] else []
+        out += [("steps", after)] if ln.act else []
         out += [(ln.sound, after)] if ln.sound else []
     return out
 
 
 def add(pcm: np.ndarray, rate: int, lines: list, beds: dict | None = None) -> bool:
-    """Mixes the sounds into 16-bit samples in place, and muffles a voice from behind the door. beds: scene -> a BEDS name.
+    """Mixes the sounds into 16-bit samples in place, and muffles a voice from behind the door. beds: scene -> a BEDS name, a mood of music, or both as "rain+sad".
     False: nothing to do."""
     todo = when(lines)
     for ln in lines:
@@ -120,7 +133,12 @@ def add(pcm: np.ndarray, rate: int, lines: list, beds: dict | None = None) -> bo
         pcm[a: a + x.size] += x
     for scene, name in (beds or {}).items():
         mine = [ln for ln in lines if ln.scene == scene]
-        if name not in BEDS or not mine:
+        if not mine:
+            continue
+        for mood in set(name.split("+")) & set(music.MOODS):
+            music.under(pcm, rate, mine, mood)
+        name = next((p for p in name.split("+") if p in BEDS), None)
+        if not name:
             continue
         a, b = round(mine[0].start * rate), min(len(pcm), round((mine[-1].end + mine[-1].gap) * rate))
         fade = np.minimum(np.minimum(np.arange(b - a), np.arange(b - a)[::-1]) / (rate * .5), 1)

@@ -193,17 +193,20 @@ def karaoke_ass(sentences: list[Spoken], start: float, end: float, vertical: boo
 
 
 def with_message(ass: str, sender: str, text: str, boxes: dict, start: float, end: float) -> str:
-    """The same captions plus a phone message inside its drawn bubble, with the sender above it; drawn here for the same
-    reason as the headline. boxes: "name" and "text", each (left, top, right, bottom) in the frame."""
-    events = ""
-    for part, words, size in (("name", sender, 60), ("text", text, 76)):
-        left, top, right, bottom = boxes[part]
-        width = int(re.search(r"PlayResX: (\d+)", ass)[1])
-        colour = WHITE if part == "name" else BLACK
+    """The same captions plus a phone message inside its drawn bubble, with the sender above it. boxes: "name" and "text",
+    each (left, top, right, bottom) in the frame."""
+    return with_words(ass, [(boxes["name"], sender, 60, WHITE), (boxes["text"], text, 76, BLACK)], start, end)
+
+
+def with_words(ass: str, items: list[tuple], start: float, end: float, fade: bool = False) -> str:
+    """The same captions plus words inside drawn shapes: (box, words, letter height, colour) each, in the middle of its box; drawn
+    here for the same reason as the headline. fade: they come and go softly."""
+    events, width = "", int(re.search(r"PlayResX: (\d+)", ass)[1])
+    for (left, top, right, bottom), words, size, colour in items:
         events += (f"Dialogue: 2,{_time(start)},{_time(end)},Message,,{left},{width - right},0,,"
-                   f"{{\\an5\\pos({(left + right) // 2},{(top + bottom) // 2})\\fs{size}\\c{colour}\\fn{font(words)[0]}}}{_clean(words)}\n")
+                   f"{{\\an5\\pos({(left + right) // 2},{(top + bottom) // 2})\\fs{size}\\c{colour}\\fn{font(words)[0]}{'\\fad(350,350)' if fade else ''}}}{_clean(words)}\n")
     if "Style: Message" not in ass:
-        style = f"Style: Message,{font(text)[0]},76,{BLACK},{BLACK},{BLACK},{BLACK},-1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1"
+        style = f"Style: Message,{font(items[-1][1])[0]},76,{BLACK},{BLACK},{BLACK},{BLACK},-1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1"
         ass = ass.replace("\n\n[Events]", f"\n{style}\n\n[Events]", 1)
     return ass + events
 

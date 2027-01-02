@@ -6,7 +6,8 @@ the call screen; staged slide lines show the shared slide. Mouths follow the lou
 and breathes; listeners show the reaction the script gives them, then settle.
 
 A line can be followed by a pause: the picture cuts to the people who heard it (after anyone leaving has left), or to a
-phone message, a banknote or a short physics shot filling the screen. A scene can have an hour, weather, people passing and a
+phone message, a banknote or a short physics shot filling the screen. People walk in and out, hold things, hand them over
+and hug (acts.py). A scene can have an hour, weather, people passing and a
 bed of sound (builders/dress.py). Doors, the phone's ding and the script's own sounds are added to the audio.
 
     python -m autopilot.sitcom.animate --episode series/bangla-comedy/episodes/ep01.json --voices out/.../voices --out out/...
@@ -28,7 +29,7 @@ from autopilot import captions
 from autopilot.builders import air, make, recipes, studio
 from autopilot.checks import ffmpeg_exe
 from autopilot.render import Shot, render_window
-from autopilot.sitcom import rig, sounds, stage
+from autopilot.sitcom import acts, cards, fluid, limbs, rig, sounds, stage
 from autopilot.sitcom.voices import character
 from autopilot.timeline import Spoken
 from autopilot.voice import join_wavs
@@ -57,10 +58,12 @@ class Line:
     end: float = 0.0
     pause: float = 0.0
     reactions: dict = field(default_factory=dict)  # cast key -> face
-    show: dict = field(default_factory=dict)  # {"phone": {"from", "text"}}, {"money": amount} or {"moment": {"kind", "what"}}, during the pause
+    show: dict = field(default_factory=dict)  # {"phone": {"from", "text"}}, {"money": amount}, {"moment": {"kind", "what"}}, {"letter": {"from", "text"}}, {"news": text}, {"card": text} or {"force": "fire", "until": line}, during the pause
     sound: str = ""
     moves: tuple[bool, bool] = (False, False)  # someone comes in before this line, someone leaves after it
     offscreen: bool = False
+    act: dict = field(default_factory=dict)  # {"do": "give", "who", "to", "what"}, right after the line (see acts.py)
+    holds: dict = field(default_factory=dict)  # cast key -> what they hold from this line on
 
     @property
     def gap(self) -> float:
@@ -72,11 +75,43 @@ class Line:
         return bool(self.pause) and t >= self.end + CUT
 
 
+@dataclass
+class Actor:
+    """One person in one frame."""
+    key: str
+    expr: str
+    left: str
+    right: str
+    talk: int = 0
+    blink: bool = False
+    x: float = 0.0
+    step: int | None = None  # which picture of a walk
+    turn: int = 0  # degrees a 3D person is turned away from the viewer
+    flip: bool = False
+    hugs: tuple = ()  # (the other's key, their face): both are in this one picture, and this one is on the left
+    moving: bool = False
+
+    def state(self) -> tuple:
+        return self.expr, self.left, self.right, self.talk, self.blink, self.step
+
+
+def words_of(show: dict) -> str:
+    """The words on a letter, a news band or a card."""
+    return show["letter"]["text"] if "letter" in show else str(show.get("news") or show.get("card") or "")
+
+
 def pause_of(ln: dict) -> float:
     """The script's pause, but never too short to read a phone message or see a banknote."""
     show = ln.get("show") or {}
+    if acts.time_of(ln):
+        return max(float(ln.get("pause") or 0), acts.time_of(ln))
     if show.get("moment"):
         return max(float(ln.get("pause") or 0), float(show["moment"].get("seconds", 2.4)))
+    if show.get("force"):
+        return max(float(ln.get("pause") or 0), fluid.SECONDS[show["force"]])
+    for kind in cards.WORDS:
+        if show.get(kind):
+            return max(float(ln.get("pause") or 0), cards.seconds(kind, words_of(show)))
     need = 1.2 + 0.35 * len(show["phone"]["text"].split()) if show.get("phone") else 1.5 if show else 0
     return max(float(ln.get("pause") or 0), need)
 
@@ -88,14 +123,16 @@ def load_lines(ep: dict, cast: dict) -> list[Line]:
             out.append(Line(n, character(cast, ln["who"]), s, ln["expression"], ln["pose"], ln["camera"], ln["text"],
                             pause=pause_of(ln), reactions={character(cast, w): face for w, face in (ln.get("reactions") or {}).items()},
                             show=ln.get("show") or {}, sound=ln.get("sound") or "", moves=(bool(ln.get("enter")), bool(ln.get("exit"))),
-                            offscreen=bool(ln.get("offscreen"))))
+                            offscreen=bool(ln.get("offscreen")), act={k: character(cast, v) if k in ("who", "to") else v for k, v in (ln.get("act") or {}).items()},
+                            holds={character(cast, w): what for w, what in (ln.get("holds") or {}).items()}))
             n += 1
     return out
 
 
 def beds_of(ep: dict) -> dict:
-    """Which sound goes on under which scene."""
-    return {n: sc["bed"] for n, sc in enumerate(ep["scenes"]) if sc.get("bed")}
+    """Which sound and which music go on under which scene, as sounds.add wants them."""
+    both = {n: "+".join(sc[k] for k in ("bed", "music") if sc.get(k)) for n, sc in enumerate(ep["scenes"])}
+    return {n: names for n, names in both.items() if names}
 
 
 def join_voices(lines: list[Line], wavs: list[Path], out: Path, beds: dict | None = None) -> np.ndarray:
@@ -210,9 +247,10 @@ class Animator:
         return im
 
     @lru_cache(maxsize=None)
-    def sprite(self, key: str, expr: str, left: str, right: str, talk: int, blink: bool, scene: int = 0, turned: bool = False) -> Image.Image:
+    def sprite(self, key: str, expr: str, left: str, right: str, talk: int, blink: bool, scene: int = 0, turned: bool = False,
+               step: int | None = None, turn: int = 0) -> Image.Image:
         c = self.cast["characters"][key]
-        im = self.light(stage.sized(self.figure(key, scene)(expr, talk / 3, left, right, blink=blink), c["height"]), scene)
+        im = self.light(stage.sized(self.figure(key, scene, turn)(expr, talk / 3, left, right, blink=blink, step=step), c["height"]), scene)
         return studio.mirrored(im) if turned else im
 
     def turned(self, key: str, st: dict) -> bool:
@@ -226,30 +264,30 @@ class Animator:
         c = self.cast["characters"][key]
         return c.get("stands") or c["height"]
 
-    def figure(self, key: str, scene: int = 0):
+    def kit(self, key: str) -> bool:
+        """Is this person built in 3D?"""
+        return self.cast["characters"][key].get("drawn") in studio.LOOKS
+
+    def figure(self, key: str, scene: int = 0, turn: int = 0):
         """The drawing function for a character: built from a recipe (builders/), a code-drawn rig, or a painted figure from the
         show's characters/. A scene can give someone other clothes ("wear")."""
         c = self.cast["characters"][key]
         wear = (self.ep["scenes"][scene].get("wear") or {}).get(key) if c.get("drawn") else None
-        if wear:
-            name = f"{key}-{studio.stamp(wear)}"
-            if name not in self._figures:
-                self._figures[name] = self.built(key, {**c, "recipe": c["recipe"] | wear})
-            return self._figures[name]
-        if key not in self._figures:
+        name = key + (f"-{studio.stamp(wear)}" if wear else "") + (f"-{turn}" if turn else "")
+        if name not in self._figures:
             if c.get("drawn"):
-                self._figures[key] = self.built(key, c)
+                self._figures[name] = self.built(key, {**c, "recipe": c["recipe"] | (wear or {})}, turn)
             elif c.get("art"):
                 from autopilot.shows.paint import PaintedFigure
-                self._figures[key] = PaintedFigure(self.show_dir / c["art"], c.get("faces", []))
+                self._figures[name] = limbs.Puppet(PaintedFigure(self.show_dir / c["art"], c.get("faces", [])), None)
             else:
-                self._figures[key] = rig.CAST[c["rig"]]
-        return self._figures[key]
+                self._figures[name] = limbs.Puppet(rig.CAST[c["rig"]], rig.LIMBS[c["rig"]])
+        return self._figures[name]
 
     def built(self, key: str, c: dict, turn: int = 0):
         if c["drawn"] == "flat":
             from autopilot.builders import figure2d
-            return figure2d.draw(c["recipe"])
+            return limbs.Puppet(figure2d.draw(c["recipe"]), figure2d.limbs(c["recipe"]))
         return studio.ModelFigure(self.show_dir, key, c["recipe"], c["drawn"], turn=turn)
 
     def extras(self, scene: int) -> list[tuple[int, Image.Image, int]]:
@@ -280,29 +318,90 @@ class Animator:
             return "call"
         return "room"
 
+    # ---- who stands where, and what they do (acts.py) ----
+
+    @lru_cache(maxsize=None)
+    def spots(self, n: int, after: bool = False) -> dict:
+        """Where everyone of the scene stands at line n, or in the pause after it once its act is over."""
+        st = self.staging["scenes"][self.lines[n].scene]
+        return acts.places(st["x"], self.lines, n, after, lambda k: present(self.staging, self.lines[k].scene, k, self.lines, after=False), self.near(st), self.rooms[st["room"]].width)
+
+    def near(self, st: dict) -> float:
+        return acts.NEAR["kit" if any(self.kit(k) for k in st["x"]) else "flat"]
+
+    def width(self, ln: Line) -> float:
+        return self.rooms[self.staging["scenes"][ln.scene]["room"]].width
+
+    def coming(self, ln: Line) -> dict:
+        """Who walks in as this line begins: key -> seconds it takes."""
+        if not ln.moves[0]:
+            return {}
+        x = self.spots(ln.n)
+        new = [w for w in self.staging["scenes"][ln.scene].get("enter", {}).get(str(ln.n), []) if w in x]
+        return {w: acts.walk_time(acts.edge(x[w], self.width(ln)), x[w], ln.end - ln.start) for w in new}
+
+    def going(self, ln: Line) -> dict:
+        """Who walks out in the pause after this line: key -> seconds it takes."""
+        if not ln.pause or ln.show:
+            return {}
+        x = self.spots(ln.n, True)
+        out = [w for w in self.staging["scenes"][ln.scene].get("exit", {}).get(str(ln.n), []) if w in x]
+        return {w: acts.walk_time(x[w], acts.edge(x[w], self.width(ln)), ln.pause - self.acting(ln)) for w in out}
+
+    def acting(self, ln: Line) -> float:
+        """Seconds of the pause that the line's act takes; 0 when one of the two is not there."""
+        here = present(self.staging, ln.scene, ln.n, self.lines) if ln.act else []
+        return acts.ACTS[ln.act["do"]] if ln.act and not ln.show and ln.act["who"] in here and ln.act["to"] in here else 0.0
+
+    def everyone(self, who: list[str], x: dict, ln: Line) -> tuple[float, float, float]:
+        """The whole room, seen from its middle."""
+        st, high = self.staging["scenes"][ln.scene], SHOTS[self.shape]["wide"]
+        xs = [x[w] for w in who if w in x] or [self.width(ln) / 2]
+        return (min(xs) + max(xs)) / 2, st["floor"] - high / 2 + 40, high
+
     def target(self, ln: Line) -> tuple[float, float, float]:
         """Camera centre x, centre y and view height for a room line."""
         st = self.staging["scenes"][ln.scene]
         sizes, floor = SHOTS[self.shape], st["floor"]
         who = present(self.staging, ln.scene, ln.n, self.lines)
-        if ln.camera == "wide" or ln.who not in st["x"] or ln.who not in who:
-            xs = [st["x"][w] for w in who] or [self.rooms[st["room"]].width / 2]
-            return (min(xs) + max(xs)) / 2, floor - sizes["wide"] / 2 + 40, sizes["wide"]
+        spots = self.spots(ln.n)
+        if ln.camera == "wide" or ln.who not in spots or ln.who not in who:
+            return self.everyone(who, spots, ln)
         h = self.stands(ln.who)
-        x = st["x"][ln.who]
+        x = spots[ln.who]
         if ln.camera == "cut_zoom":
             return x, floor - h * 0.86, sizes["close"]
         return x, floor - h * 0.62, sizes["medium"]
 
     def rest_target(self, ln: Line) -> tuple[float, float, float]:
         """Where the camera looks in the pause after a line: the one face that reacts, or everyone still in the room."""
-        st, sizes = self.staging["scenes"][ln.scene], SHOTS[self.shape]
+        st, sizes, x = self.staging["scenes"][ln.scene], SHOTS[self.shape], self.spots(ln.n, True)
         who = present(self.staging, ln.scene, ln.n, self.lines, after=True)
+        if self.acting(ln):  # the two of them, from the knees up
+            a, b = ln.act["who"], ln.act["to"]
+            return (x[a] + x[b]) / 2, st["floor"] - max(self.stands(a), self.stands(b)) * .58, sizes["medium"] * 1.12 if self.shape == "landscape" else sizes["wide"]
         faces = [w for w in ln.reactions if w in who]
         if len(faces) == 1 or faces and self.shape == "vertical":  # a 9:16 frame cannot hold the whole room
-            return st["x"][faces[0]], st["floor"] - self.stands(faces[0]) * 0.7, sizes["medium"] * 0.8
-        xs = [st["x"][w] for w in who] or [self.rooms[st["room"]].width / 2]
-        return (min(xs) + max(xs)) / 2, st["floor"] - sizes["wide"] / 2 + 40, sizes["wide"]
+            return x[faces[0]], st["floor"] - self.stands(faces[0]) * 0.7, sizes["medium"] * 0.8
+        return self.everyone(who, x, ln)
+
+    def force(self, ln: Line) -> str:
+        """Does the room burn, or stand under water, or is it full of smoke since an earlier line of this scene?"""
+        past = [p for p in self.lines[: ln.n] if p.scene == ln.scene and p.show.get("force") and ln.n <= p.show.get("until", len(self.lines))]
+        return past[-1].show["force"] if past else ""
+
+    @property
+    def inked(self) -> bool:
+        """Does this show draw with lines, and not in soft 3D or paint?"""
+        who = self.cast["characters"].values()
+        return not any(c.get("drawn") == "model" or c.get("art") for c in who)
+
+    def force_shot(self, ln: Line, r: float) -> Image.Image:
+        """Fire, an explosion or water, r seconds after it breaks into the room."""
+        room, (w, h) = self.rooms[self.staging["scenes"][ln.scene]["room"]], self.size
+        high = min(room.height * .94, room.width * h / w)
+        x = (room.width - high * w / h) / 2
+        return fluid.shot(ln.show["force"], room.resize((w, h), Image.BILINEAR, box=(x, room.height - high, x + high * w / h, room.height)), r, self.inked)
 
     def cuts_in(self, ln: Line) -> bool:
         """A line that starts with a hard cut: a punchline, or the room changed while the camera was elsewhere."""
@@ -312,11 +411,21 @@ class Animator:
     def camera(self, t: float) -> tuple[float, float, float]:
         ln = self.line_at(t)
         if ln.resting(t):
+            r, going = t - ln.end - CUT, self.going(ln)
+            if going and self.acting(ln) <= r < self.acting(ln) + max(going.values()):  # watch them leave
+                who = list(going) if self.shape == "vertical" else present(self.staging, ln.scene, ln.n, self.lines)
+                return self.everyone(who, self.spots(ln.n, True), ln)
             x, y, vh = self.rest_target(ln)
             return x, y, vh * (1 - 0.05 * min(1.0, (t - ln.end - CUT) / ln.pause))
         goal = self.target(ln)
         prev = next((p for p in reversed(self.lines[: ln.n]) if p.scene == ln.scene and self.view(p) == "room"), None)
         k = min(1.0, max(0.0, (t - ln.start) / max(0.1, ln.end - ln.start + GAP)))  # 0 before the line starts
+        coming = self.coming(ln)
+        if coming:  # see who comes in, then go to whoever speaks
+            all_ = self.everyone(list(coming) if self.shape == "vertical" else present(self.staging, ln.scene, ln.n, self.lines), self.spots(ln.n), ln)
+            e = ease((t - ln.start - max(coming.values())) / PAN)
+            if ln.camera != "cut_zoom" or not e:
+                return tuple(p + (g - p) * e for p, g in zip(all_, goal))
         if self.cuts_in(ln) or prev is None or self.view(self.lines[ln.n - 1]) != "room":
             return goal[0], goal[1], goal[2] * (1 - 0.06 * k)  # hard cut, then a slow push in
         a = self.camera(ln.start - 1e-3) if prev.n == ln.n - 1 else self.target(prev)
@@ -342,15 +451,28 @@ class Animator:
         k = h / vh
         left, top = cx - vw / 2, by - vh / 2
         self.pass_by(frame, ln, t, (left, top, k))
-        for i, (key, state) in enumerate(self.people(ln, t, f)):
-            spr = self.sprite(key, *state, *self.where(key, ln.scene, st))
-            breath = 4 * math.sin(2 * math.pi * t / 3.1 + i)
-            sx = (st["x"][key] - spr.width / 2 - left) * k
+        force = self.force(ln)
+        if force == "fire":  # flames along the back of the room, and their light on everything
+            im = fluid.low_flames(f % fluid.LOOP, (round(room.width * .5), 600), self.inked)
+            lay(frame, im, -left * k, (st["floor"] - 90 - 1200 - top) * k, 2 * k)
+        elif force == "flood":
+            fluid.surface(frame, t, (st["floor"] - 330 - top) * k, (st["floor"] - 150 - top) * k, left, k, self.inked)
+        for i, a in enumerate(self.people(ln, t, f)):
+            c, where = self.cast["characters"][a.key], self.where(a.key, ln.scene)
+            spr = self.hug(a, where) if a.hugs else self.sprite(a.key, a.expr, a.left, a.right, a.talk, a.blink, where, a.flip, a.step, a.turn)
+            breath = 4 * math.sin(2 * math.pi * t / 3.1 + i) - (9 * abs(math.sin(math.pi * a.step / acts.STEPS * 2)) if a.step is not None else 0)
+            sx = (a.x - spr.width / 2 - left) * k
             sy = (st["floor"] - spr.height + breath - top) * k
-            sd = stage.shadow(self.stands(key) * .36 if self.cast["characters"][key].get("stands") else spr.width * 0.8)
-            lay(frame, sd, (st["x"][key] - left) * k - sd.width * k / 2, (st["floor"] - 40 - top) * k, k)
+            plain = not (a.hugs or a.step is not None or ":" in a.left + a.right or "take" in a.left + a.right)
+            wide = self.stands(a.key) * .36 if c.get("stands") else spr.width * .8 if plain else c["height"] * .32
+            sd = stage.shadow(wide * (1.7 if a.hugs else 1))
+            lay(frame, sd, (a.x - left) * k - sd.width * k / 2, (st["floor"] - 40 - top) * k, k)
             lay(frame, spr, sx, sy, k)
-        return air.over(frame, self.weather(ln.scene), f)
+        if force == "fire":
+            frame.alpha_composite(Image.new("RGBA", self.size, (255, 120, 30, round(34 + 9 * math.sin(f * .7) + 6 * math.sin(f * 1.9)))))
+        elif force == "flood":
+            fluid.body(frame, t, (st["floor"] - 150 - top) * k, left, k, self.inked)
+        return air.over(frame, self.weather(ln.scene) or ("smoke" if force in ("explosion", "fire") else ""), f)
 
     def weather(self, scene: int) -> str:
         """What is in the air of a scene. Fog, dust and smoke that are already drawn into the room as light are not added twice."""
@@ -358,27 +480,127 @@ class Animator:
         drawn = "--" in self.staging["scenes"][scene]["room"] and any(c.get("drawn") == "model" for c in self.cast["characters"].values())
         return "" if drawn and what in ("fog", "smoke") else what
 
-    def where(self, key: str, scene: int, st: dict) -> tuple[int, bool]:
-        """What a person's picture depends on besides face and pose: the scene only if it changes them, and the side they stand on."""
+    def where(self, key: str, scene: int) -> int:
+        """The scene, where a person's picture depends on it (an hour, other clothes); else one scene for all that don't."""
         sc = self.ep["scenes"][scene]
-        return (scene if any(sc.get(k) for k in ("time", "look", "wear")) else self.plain), self.turned(key, st)
+        return scene if any(sc.get(k) for k in ("time", "look", "wear")) else self.plain
 
-    def people(self, ln: Line, t: float, f: int) -> list[tuple[str, tuple]]:
-        """Who is in the room at frame f, from left to right, each with face, left arm, right arm, mouth and blink."""
-        st, rest, out = self.staging["scenes"][ln.scene], ln.resting(t), []
+    @lru_cache(maxsize=None)
+    def _hug(self, a: str, b: str, faces: tuple, scene: int) -> Image.Image:
+        if self.kit(a) and self.kit(b):
+            job = self.pair(a, b, faces, scene)
+            studio.draw([job])
+            with Image.open(job["out"]) as im:
+                im = stage.sized(studio.on_feet(im.convert("RGBA")), self.cast["characters"][a]["height"])
+        else:
+            im = limbs.hug([(self.figure(k, scene), self.cast["characters"][k]["height"]) for k in (a, b)], list(faces))
+        return self.light(im, scene)
+
+    def hug(self, a: Actor, scene: int) -> Image.Image:
+        return self._hug(a.key, a.hugs[0], (a.expr, a.hugs[1]), scene)
+
+    def pair(self, a: str, b: str, faces: tuple, scene: int) -> dict:
+        return studio.pair_job(self.show_dir, [self.figure(k, scene).recipe for k in (a, b)], list(faces), self.cast["characters"][a]["drawn"])
+
+    def people(self, ln: Line, t: float, f: int) -> list[Actor]:
+        """Who is in the room at frame f: from left to right, and whoever moves in front."""
+        st, rest = self.staging["scenes"][ln.scene], ln.resting(t)
+        r = t - ln.end - CUT
         heard = t >= (ln.end if ln.pause else (ln.start + ln.end) / 2)
-        for i, key in enumerate(sorted(present(self.staging, ln.scene, ln.n, self.lines, after=rest), key=lambda q: st["x"][q])):
+        busy, going = self.acting(ln) if rest else 0.0, self.going(ln) if rest else {}
+        over = rest and r >= busy
+        x = dict(self.spots(ln.n, over))
+        here = present(self.staging, ln.scene, ln.n, self.lines, after=rest and not r < busy)
+        here += [w for w in going if over and r < busy + going[w] and w not in here]
+        has, out = acts.holding(self.lines, ln.n, over), []
+        for i, key in enumerate(sorted(here, key=lambda q: x[q])):
             expr, la, ra = (ln.expression, "stop" if ln.pose in ("stop", "shrug") else "down", ln.pose) \
                 if key == ln.who and not (rest and key in ln.reactions) else last_look(self.lines, key, ln.n, heard)
-            out.append((key, (expr, la, ra, self.mouth(key, ln, t, f), (f + 41 * i) % 115 < 4)))
-        return out
+            if has.get(key):  # the free arm makes the gesture
+                la, ra = ra if ra != "down" else la, f"hold:{has[key]}"
+            out.append(Actor(key, expr, la, ra, self.mouth(key, ln, t, f), (f + 41 * i) % 115 < 4, x[key], flip=self.turned(key, {"x": {k: x[k] for k in st["x"]}})))
+        who = {a.key: a for a in out}
+        for key, took in (self.coming(ln) if not rest else {}).items():
+            if key in who and t < ln.start + took:
+                self.walk(who[key], acts.edge(x[key], self.width(ln)), x[key], (t - ln.start) / took)
+        for key, took in going.items():
+            if key in who and over:
+                self.walk(who[key], x[key], acts.edge(x[key], self.width(ln)), (r - busy) / took)
+        if r < busy and rest:
+            out = self.together(ln, r, who, self.spots(ln.n, True))
+        return [a for a in out if not a.moving] + [a for a in out if a.moving]
+
+    def walk(self, a: Actor, start: float, end: float, at: float) -> None:
+        """Puts someone on their way from start to end; at: 0..1 of the way."""
+        a.x, a.moving, a.blink = start + (end - start) * at, True, False
+        a.step, a.left = acts.phase(a.x - start), "down"
+        a.right = a.right if ":" in a.right else "down"
+        if self.kit(a.key):
+            a.turn, a.flip = studio.PROFILE, end < start
+
+    def together(self, ln: Line, r: float, who: dict, then: dict) -> list[Actor]:
+        """The people of a scene, r seconds into the line's act."""
+        a, b, do = who[ln.act["who"]], who[ln.act["to"]], ln.act["do"]
+        goal, lead = then[a.key], acts.APPROACH[do]
+        far = abs(goal - a.x) > 30
+        lead = lead if far else 0
+        for p in who.values():  # a third person who stood in the way steps aside meanwhile
+            if p.key not in (a.key, b.key) and abs(then[p.key] - p.x) > 30:
+                if r < lead:
+                    self.walk(p, p.x, then[p.key], r / lead)
+                else:
+                    p.x = then[p.key]
+        if r < lead:
+            self.walk(a, a.x, goal, r / lead)
+            return list(who.values())
+        a.x, a.moving = goal, True
+        right = a.x < b.x  # b is on a's right
+        for one, faces_right in ((a, right), (b, not right)):
+            if self.kit(one.key):
+                one.flip = not faces_right
+        if do == "hug":
+            first, second = (a, b) if right else (b, a)
+            near, mid = acts.ACTS[do] - lead, (a.x + b.x) / 2
+            k = min(1.0, (r - lead) / .35, (near - (r - lead)) / .35)  # they close in, and let go at the end
+            if k < 1:
+                for one, side in ((first, -1), (second, 1)):
+                    self.walk(one, one.x, mid + side * 190, max(0.0, k) * .8)
+                return list(who.values())
+            glad = lambda p: p.expr if p.expr in ("sad", "worried", "embarrassed", "hurt", "relieved") else "happy"  # noqa: E731
+            both = Actor(first.key, glad(first), "down", "down", x=mid, hugs=(second.key, glad(second)), moving=True)
+            return [p for p in who.values() if p not in (a, b)] + [both]
+        if do == "give":
+            what = acts.holding(self.lines, ln.n).get(a.key) or ln.act.get("what", "")
+            u = r - lead
+            out = min(1.0, u / .35) if u < .8 else max(0.0, 1 - (u - .8) / .35)
+            mine, taken = u < .6, max(0.0, 1 - max(0.0, u - .6) / .4)
+            n = round(4 * out)
+            self.hand(a, right, f"give{n}:{what}" if mine else f"take{n}" if n else "down")
+            m = round(4 * (min(1.0, u / .45) if mine else taken))
+            self.hand(b, not right, f"take{m}" if mine and m else "down" if mine else f"give{m}:{what}" if m else f"hold:{what}")
+            b.moving = not mine  # whoever has the thing is in front
+            a.moving = mine
+        return list(who.values())
+
+    def hand(self, a: Actor, right: bool, pose: str) -> None:
+        """Gives someone's arm on the side of the other person a pose, and the other arm rests."""
+        if self.kit(a.key):  # a 3D person turns to the other, and the near arm is always the right one
+            word, _, what = pose.partition(":")
+            reach = word[:4] in ("give", "take") and int(word[-1]) > 1
+            a.left, a.right = "down", (word[:4] if reach else "hold" if what else "down") + (f":{what}" if what else "")
+            a.turn, a.blink = studio.PROFILE, False
+        elif pose.startswith("hold"):
+            a.left, a.right = "down", pose
+        else:
+            a.left, a.right = ("down", pose) if right else (pose, "down")
 
     def draw_ahead(self, first: int, last: int, log=print) -> None:
         """Draws every picture of the 3D people that frames [first, last) need, in one go: starting Blender for each would take hours."""
-        kit = {k for k, c in self.cast["characters"].items() if c.get("drawn") in studio.LOOKS}
+        kit = {k for k in self.cast["characters"] if self.kit(k)}
         if not kit:
             return
         want: dict[int, tuple] = {}
+        pairs: dict[str, dict] = {}
         for f in range(first, last):
             t = f / FPS
             ln = self.line_at(t)
@@ -387,17 +609,22 @@ class Animator:
             if view == "call":
                 who = self.staging["scenes"][ln.scene]["call"]["who"]
                 expr, la, ra = (ln.expression, "down", ln.pose) if ln.who == who else last_look(self.lines, who, ln.n)
-                seen = [(who, (expr, la, ra, self.mouth(who, ln, t, f), (f % 115) < 4))]
-            for key, state in seen:
-                if key in kit:
-                    fig = self.figure(key, ln.scene)
-                    want.setdefault(id(fig), (fig, set()))[1].add(state)
-        jobs = [j for fig, states in want.values() for j in fig.jobs(sorted(states))]
+                seen = [Actor(who, expr, la, ra, self.mouth(who, ln, t, f), (f % 115) < 4)]
+            for a in seen:
+                if a.hugs:
+                    job = self.pair(a.key, a.hugs[0], (a.expr, a.hugs[1]), ln.scene)
+                    pairs[job["out"]] = job
+                elif a.key in kit:
+                    fig = self.figure(a.key, ln.scene, a.turn)
+                    want.setdefault(id(fig), (fig, set()))[1].add(a.state())
+        jobs = [j for fig, states in want.values() for j in fig.jobs(sorted(states, key=str))] + list(pairs.values())
         for n, sc in enumerate(self.ep["scenes"]):
             for i in range(sc.get("crowd", 0)):
                 seed = (n * 3 + i) % 8
                 jobs += studio.ModelFigure(self.show_dir, f"_passer-{seed}", recipes.passer_by(100 + seed),
                                            self.cast["characters"][min(kit)]["drawn"], turn=PASSING).jobs([("neutral", "down", "down", 0, False)])
+        if any("news" in self.lines[n].show for n in {self.line_at(f / FPS).n for f in range(first, last)}) and isinstance(self.reader(), studio.ModelFigure):
+            jobs += self.reader().jobs([("neutral", "down", "down", k, False) for k in range(4)])
         studio.draw(list({j["out"]: j for j in jobs}.values()), log)
 
     def pass_by(self, frame: Image.Image, ln: Line, t: float, view: tuple[float, float, float]) -> None:
@@ -435,13 +662,26 @@ class Animator:
         return im
 
     @lru_cache(maxsize=None)
-    def insert(self, n: int) -> Image.Image:
-        """What fills the screen in the pause after line n. A message's words are added with the captions (see render)."""
+    def insert(self, n: int, talk: int = 0) -> Image.Image:
+        """What fills the screen in the pause after line n. Its words are added with the captions (see render)."""
         ln = self.lines[n]
         room = self.rooms[self.staging["scenes"][ln.scene]["room"]]
         if "moment" in ln.show:
             return self.moment(n)[0]
+        if "card" in ln.show:  # the place the story goes to next
+            after = next((p.scene for p in self.lines[n + 1:]), ln.scene)
+            return cards.card(self.rooms[self.staging["scenes"][after]["room"]], self.size)
+        if "letter" in ln.show:
+            return cards.letter(room, self.size)
+        if "news" in ln.show:
+            return cards.news(room, self.size, self.reader()("neutral", talk / 3, "down", "down"))
         return stage.phone_screen(room, self.size) if "phone" in ln.show else stage.money_screen(room, ln.show["money"], self.size)
+
+    @lru_cache(maxsize=None)
+    def reader(self):
+        """The newsreader on a television, in the look of the show's people."""
+        kind = next((c["drawn"] for c in self.cast["characters"].values() if c.get("drawn")), "flat")
+        return self.built("_newsreader", studio.cast_entry(recipes.figure(cards.READER), kind))
 
     @lru_cache(maxsize=None)
     def moment(self, n: int) -> list[Image.Image]:
@@ -469,8 +709,14 @@ class Animator:
         if "moment" in ln.show and ln.resting(t):
             shots = self.moment(ln.n)
             return shots[min(len(shots) - 1, int((t - ln.end - CUT) * 12))]  # drawn at 12 pictures a second
+        if "force" in ln.show and ln.resting(t):
+            return self.force_shot(ln, t - ln.end - CUT)
+        if "card" in ln.show and ln.resting(t):  # out of the dark and back into it
+            r, im = t - ln.end - CUT, self.insert(ln.n)
+            k = min(1.0, r / .35, (ln.pause + GAP - CUT - r) / .35)
+            return Image.blend(Image.new("RGBA", self.size, (0, 0, 0, 255)), im, max(0.0, k)) if k < 1 else im
         if ln.show and ln.resting(t):
-            return self.insert(ln.n)
+            return self.insert(ln.n, (1, 3, 2, 0, 2, 1, 3, 0)[f // 4 % 8] if "news" in ln.show else 0)
         view = self.view(ln)
         if view == "room":
             return self.room_frame(ln, t, f)
@@ -512,6 +758,10 @@ def render(anim: Animator, audio: Path, start: float, end: float, out: Path, hea
         if "phone" in ln.show and start <= ln.end < end:
             ass = captions.with_message(ass, ln.show["phone"]["from"], ln.show["phone"]["text"], stage.phone_boxes(anim.size),
                                         ln.end + CUT - start, min(ln.end + ln.gap, end) - start)
+        kind = next((k for k in cards.WORDS if k in ln.show), None)
+        if kind and start <= ln.end < end:
+            items = cards.words(kind, words_of(ln.show), ln.show["letter"].get("from", "") if kind == "letter" else "", anim.size)
+            ass = captions.with_words(ass, items, ln.end + CUT - start, min(ln.end + ln.gap, end) - start, fade=kind == "card")
     if headline:
         ass = captions.with_headline(ass, headline, headline_for)
     render_window(audio, start, end, [Shot(0, end - start, silent)], [], ass, out, vertical=h > w)
