@@ -135,3 +135,23 @@ def test_a_built_person_gets_one_picture_per_step_and_keeps_the_mouths(tmp_path)
     names = sorted(Path(j["out"]).name for j in jobs)
     assert names == ["happy-2.png", "happy-down-down.png", "happy-down-hold_cup-walk1.png"]
     assert [j.get("walk") for j in jobs if "walk" in j["out"]] == [round(1 / studio.WALK, 3)] and studio.WALK == acts.STEPS
+
+
+@pytest.mark.parametrize("who", list(rig.CAST))
+def test_everyone_of_the_comedy_has_feet_on_the_floor(who):
+    """The boss was first drawn for video calls only, as a suit that ran out of the picture."""
+    p = limbs.Puppet(rig.CAST[who], rig.LIMBS[who])
+    for more in ({}, {"step": 1}, {"right": "hip"}, {"right": "hold:cup"}):
+        a = np.asarray(p("neutral", 0, more.pop("left", "down"), more.pop("right", "down"), **more).getchannel("A"))
+        assert a[1440:1460].any() and not a[1495:].any(), (who, more)
+    legs = np.flatnonzero(np.asarray(p("neutral", 0, "down", "down", step=1).getchannel("A"))[1350] > 128)
+    if rig.LIMBS[who].get("hem"):  # with trousers on, a step parts the legs
+        assert np.diff(legs).max() > 20
+
+
+@pytest.mark.parametrize("top", recipes.FIGURE["top"])
+@pytest.mark.parametrize("bottom", recipes.FIGURE["bottom"])
+def test_every_drawn_person_has_feet_on_the_floor(top, bottom):
+    from autopilot.builders import figure2d
+    a = np.asarray(figure2d.draw({"top": top, "bottom": bottom})("neutral", 0, "down", "down").getchannel("A"))
+    assert a[round(a.shape[0] * .955):round(a.shape[0] * .98)].any() and not a[-3:].any()
