@@ -11,6 +11,7 @@ import { costs, PAUSED, pauseAsked, pausing, RESUMED } from "./pause";
 import { afterApproval, ON_YOUTUBE, publishesItself, publishPanel, unschedule, when } from "./posts";
 import { suggestNext } from "./story";
 import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
+import { respond } from "./assist";
 import { approvedWaiting, editable, fromEngine, saveScript, scriptOf, scriptPage, writeAgain } from "./script";
 import { cameOf, fixesOf, type Fix, fixWords, saveScenes, scenesPage } from "./scenes";
 import { shortsHtml } from "./shorts";
@@ -358,6 +359,12 @@ async function standing(env: Env, e: EpisodeRow, pc: EngineState, since = ""): P
 
 const stopOf = (a: Activity): number => a.status === "queued" ? 0 : a.stage === "done" ? 5 : 1 + STAGES.indexOf(a.stage);
 
+/** What can be done with an episode as it is now, as its page offers it. */
+export async function episodeWays(env: Env, e: EpisodeRow): Promise<{ goOn: boolean; resume: boolean; pause: boolean; keep: boolean; over: boolean }> {
+  const gone = e.status === "running" && Boolean(quiet(e, await signals(env))), stopped = ["stopped", "failed"].includes(e.status);
+  return { goOn: (stopped && !e.resume) || gone, resume: e.status === "paused", pause: pausable(e) && !e.pause && !gone, keep: stopped && !e.resume && Boolean(e.video_key), over: stopped && !e.resume && !e.rerun };
+}
+
 const chipOf = (e: EpisodeRow, pc?: EngineState): string => {
   const silent = pc && quiet(e, pc.signals);
   return silent ? `<span class="chip stopped">${silent.chip}</span>` : `<span class="chip ${esc(e.status)}">${esc(STATUS_WORDS[e.status] ?? e.status)}</span>`;
@@ -515,8 +522,7 @@ async function act(request: Request, env: Env, id: string, action: string, who =
       if (r.meta.changes) kept = "Added to the idea, so the writers will see it.";
     }
     const steps = reached(await activityOf(env, `e:${id}`), e.created_at, stopOf), pc = await pcStatus(env), w = whereIs(e, pc);
-    const after = new Date(Date.parse(t) + 1).toISOString();
-    await noteStatement(env, `e:${id}`, "reply", answer(await standing(env, e, pc, w ? steps.get(w.at) : ""), text, kept), { at: after }).run();
+    await respond(env, `e:${id}`, who, text, await standing(env, e, pc, w ? steps.get(w.at) : ""), kept, t);
     return redirect(base, "Comment added.", "#comments");
   }
   if (action === "approve" && e.resume) return redirect(base, "It is about to be made again. Watch the new version, then approve it.");

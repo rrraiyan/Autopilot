@@ -1,5 +1,7 @@
 export interface Env {
   DB: D1Database;
+  /** Cloudflare's own AI, for the assistant (assist.ts). */
+  AI?: { run(model: string, input: unknown): Promise<unknown> };
   DEV_NO_AUTH?: string;
   ENGINE_TOKEN?: string;
   GITHUB_TOKEN?: string;

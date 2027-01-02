@@ -9,6 +9,7 @@ import { costs, PAUSED, pausing } from "./pause";
 import { afterApproval, explainerPieces, explainerRef, publishesItself, publishPanel, releaseExplainer, when } from "./posts";
 import { runnerName, runnerOf } from "./runners";
 import { EXPLAINERS, hear, verdictCard } from "./rules";
+import { respond } from "./assist";
 import { ASKED, Quiet, quietExplainer, signals } from "./signal";
 import { DAY_NAMES, listed, lookFor, planOf, planWords, subjects } from "./subjects";
 import { by, cameFrom, count, esc, form as button, live, notFound, page, redirect } from "./ui";
@@ -89,6 +90,12 @@ function ways(v: VideoRow, silent = false): { goOn: boolean; voice: boolean; aga
   const spoken = Boolean(parts.voice || parts.takes?.length || files.some(watchable)), stopped = v.status === "needs_attention" || (silent && v.status === "making");
   return { goOn: open && (v.status === "paused" || (stopped && script)), voice: open && script && spoken && (stopped || v.status === "awaiting_approval"), again: open && stopped };
 }
+/** What can be done with an explainer as it is now, as its page offers it: `v` is its newest video, if there is one. */
+export async function explainerWays(env: Env, t: any, v: any): Promise<{ goOn: boolean; voice: boolean; again: boolean; pause: boolean; now: boolean; hold: boolean }> {
+  const gone = v && t.status === "making" && quietExplainer({ status: "making", video: v.id, updated_at: v.updated_at }, await signals(env)), waiting = t.status === "approved" || (t.status === "making" && !gone);
+  const can = v && !waiting && !["published", "rejected"].includes(v.status) ? ways(v, Boolean(gone)) : { goOn: false, voice: false, again: false }, back = v && resumes(t, v.id);
+  return { ...can, pause: v?.status === "making" && !v.pause && !gone, now: ["approved", "proposed"].includes(t.status) && !back || (t.status === "paused" && v?.status !== "paused"), hold: t.status === "approved" && !back };
+}
 /** Whether this video waits for the cloud to go on with it. */
 const resumes = (t: { status?: string; resume?: string } | null, id: number): boolean => t?.status === "approved" && jsonOr<any>(t.resume ?? "", {}).video === id;
 
@@ -161,7 +168,8 @@ async function topicComment(request: Request, env: Env, id: number, who: string)
   }
   const w = whereTopic(t.status, jsonOr<any>(v?.metadata ?? "", {}).progress, quietExplainer({ ...t, video: v?.id, updated_at: v?.updated_at }, await signals(env)));
   const status = open ? `It's in line and hasn't been started. ${await topicWait(env, t)}` : t.status === "making" ? `It's on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now} I can't say exactly when it will be ready.` : v?.status === "paused" && !going ? PAUSED : going ? `It waits for the cloud to go on with it. ${await topicWait(env, t)}` : v?.status === "needs_attention" ? "It stopped, and a comment doesn't start it again. Use the buttons under \"What happened\" above." : v ? `${statusWords(v.status)}.` : t.status === "paused" ? PAUSED : "This topic is closed.";
-  await env.DB.batch([hear(env, EXPLAINERS, `t:${id}`, who, "comment", text), noteStatement(env, `t:${id}`, "comment", text, { author, at }), noteStatement(env, `t:${id}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(at) + 1).toISOString() })]);
+  await env.DB.batch([hear(env, EXPLAINERS, `t:${id}`, who, "comment", text), noteStatement(env, `t:${id}`, "comment", text, { author, at })]);
+  await respond(env, `t:${id}`, who, text, status, kept, at);
   return redirect(back, "Comment added.", "#comments");
 }
 

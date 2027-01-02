@@ -9,6 +9,10 @@ database_name = "autopilot"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
+# The assistant behind the comment boxes (src/assist.ts). Free up to a daily allowance; without it the boxes give automatic answers.
+[ai]
+binding = "AI"
+
 [vars]
 DEV_NO_AUTH = ""
 # Secrets (ENGINE_TOKEN, GITHUB_TOKEN, GITHUB_REPO, ACCESS_TEAM_DOMAIN, ACCESS_AUD, OWNER_EMAIL, S3_*)

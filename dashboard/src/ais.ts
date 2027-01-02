@@ -110,6 +110,23 @@ export async function handleChoicesApi(request: Request, env: Env): Promise<Resp
   return new Response(JSON.stringify({ choices }), { headers: { "content-type": "application/json" } });
 }
 
+/** Whether any of these steps runs on a paid AI this person picked. */
+export const paysFor = async (env: Env, person: string, jobs: Job[]): Promise<boolean> => paidOf(jobs, await chosen(env, person)) > 0;
+
+/** Free AIs that could take over a step whose AI failed: not ones that failed there too, or that this person has no key for. */
+export async function swaps(env: Env, person: string, used: Record<string, Record<string, { ok: number; failed: number }>> | undefined, jobs: Job[]): Promise<{ job: string; task: string; ai: string; name: string }[]> {
+  if (!used) return [];
+  const [mine, keys] = await Promise.all([chosen(env, person), keysOf(env, person)]);
+  return jobs.filter((j) => j.kind && Object.values(used[j.id] ?? {}).some((u) => u.failed)).flatMap((j) => optionsOf(j)
+    .filter((ai) => isFree(ai) && PROVIDERS[providerOf(ai)]?.billing !== "plan" && !used[j.id][ai]?.failed && ai !== (mine.get(j.id)?.ai ?? j.usual) && (providerOf(ai) === "local" || keys?.services.includes(providerOf(ai)))).slice(0, 3)
+    .map((ai) => ({ job: j.id, task: j.name, ai, name: aiName(ai) }))).slice(0, 9);
+}
+export async function pickAi(env: Env, person: string, job: string, ai: string): Promise<void> {
+  const j = JOBS.find((x) => x.id === job);
+  if (!j || !allowed(j, ai)) return;
+  await env.DB.prepare("INSERT INTO ai_choices (person, job, ai, changed_at) VALUES (?,?,?,?) ON CONFLICT(person, job) DO UPDATE SET ai = excluded.ai, changed_at = excluded.changed_at").bind(person, job, ai, now()).run();
+}
+
 export const aiTabs = (path: string): string =>
   `<nav class="scroll" aria-label="In this section">${[["/ais", "Choose the AIs"], ["/ais/keys", "Keys and prices"], ["/log", "What they did"]].map(([h, l]) => `<a class="pill${h === path ? ' on" aria-current="page' : ""}" href="${h}">${l}</a>`).join("")}</nav>`;
 
