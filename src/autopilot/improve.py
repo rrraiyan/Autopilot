@@ -4,25 +4,30 @@ from the kit the free run saved (autopilot.rebuild), so only the chosen shots ch
 
     python -m autopilot.improve --kit out/<video>/improve --asks asks.json --out out/improved
 
-asks.json: {"shots": [{"i": 12, "move": true}, {"i": 30, "change": "replace the tree with a red car", "move": false}]}
+asks.json: {"shots": [{"i": 12, "move": true}, {"i": 30, "change": "replace the tree with a red car", "free": true}]}
+A change with "free" is made by a free AI and never by a paid one; without it, by the paid picture AI.
 Writes <out>/video.mp4 and <out>/result.json (what became of each ask, and what it cost).
 
 The offer's prices come from price_offer(), run at the end of the free video when a paid AI's key is there: the price list, or
 the service's own quote, per clip length, and a per-change estimate. The dashboard adds them up as boxes are ticked.
 """
 import argparse
+import base64
 import hashlib
+import io
 import json
 import os
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
 import httpx
+from PIL import Image, ImageFilter
 
-from autopilot import catalog, choices, media, rebuild, swap, trace, videoshots
+from autopilot import aiimage, calllog, catalog, choices, media, rebuild, swap, trace, usage, videoshots
 
 PARALLEL = 3
 EDITORS = ("openai:gpt-image-2.6-sunburst", "fal:openai/gpt-image-2.6/flare/edit")  # the first with a key, unless one is picked
@@ -44,6 +49,13 @@ Write the instruction for an AI picture editor that makes exactly this change an
 
 Answer with JSON only: {{"ok": true or false, "refuse": "<reason, when not ok>", "warning": "<or empty>",
 "prompt": "<the editor's instruction, under 80 words>"}}"""
+
+WHERE = """
+
+The editor is given only the part of the picture that changes, so name things by what they are ("the blue car"), never by where
+they are in the whole picture. Keep the instruction direct: what to change, what it becomes, and what stays the same.
+Add to the JSON: "box_2d": [top, left, bottom, right] in whole numbers from 0 to 1000, the smallest box around everything that
+changes, with its shadow and reflection; for something new, around the place it goes. The whole picture is [0, 0, 1000, 1000]."""
 
 EDIT_JUDGE = """You check one AI picture edit for a documentary. The FIRST picture is the original; the SECOND is the edit. The
 edit was asked to do: "{ask}"
@@ -82,6 +94,7 @@ def edit_ai(env) -> tuple[str, str]:
 class Editor:
     """Changes a picture as a person described: the vision AI writes the editor's instruction (and refuses what it must), the
     picture AI edits, the vision AI judges the edit beside the original; one corrected retry, then the picture stays."""
+    brief, tries = EDITOR, 2
 
     def __init__(self, ai: str, key: str, client, cache: Path, see=None, jobs=None):
         self.ai, self.key, self.client, self.cache, self.see = ai, key, client, cache, see
@@ -93,16 +106,16 @@ class Editor:
             return {"ok": False, "refuse": "no AI is connected to check picture changes", "warning": "", "prompt": ""}
         try:
             with trace.doing("Write a picture change"):
-                got = videoshots._json(self.see.complete_images(EDITOR.format(ask=ask[:400], said=said[:300] or "(nothing)", topic=topic[:200] or "the topic"), [frame]))
+                got = videoshots._json(self.see.complete_images(self.brief.format(ask=ask[:400], said=said[:300] or "(nothing)", topic=topic[:200] or "the topic"), [frame]))
         except Exception as e:
             print(f"Change writer failed ({type(e).__name__}); the change is not made")
             return {"ok": False, "refuse": "the AI that checks changes could not be reached; nothing was paid", "warning": "", "prompt": ""}
         prompt = str(got.get("prompt") or "").strip()[:800]
         if got.get("ok") is not False and not prompt:
             return {"ok": False, "refuse": "the AI that checks changes gave no instruction; nothing was paid", "warning": "", "prompt": ""}
-        return {"ok": got.get("ok") is not False, "refuse": str(got.get("refuse") or "")[:200], "warning": str(got.get("warning") or "")[:200], "prompt": prompt}
+        return {"ok": got.get("ok") is not False, "refuse": str(got.get("refuse") or "")[:200], "warning": str(got.get("warning") or "")[:200], "prompt": prompt, "box": got.get("box_2d")}
 
-    def _edit(self, frame: bytes, prompt: str, attempt: int) -> bytes:
+    def _edit(self, frame: bytes, prompt: str, attempt: int, box=None) -> bytes:
         if self.provider == "openai":
             note = self.cache / "edits" / f"{hashlib.sha256(frame + prompt.encode() + bytes([attempt])).hexdigest()[:32]}.jpg"
             if note.exists() and note.stat().st_size:
@@ -137,9 +150,9 @@ class Editor:
         if not d["ok"]:
             return {"picture": None, "status": "refused", "note": d["refuse"] or "this change can't be made in a documentary"}
         prompt, last = d["prompt"], ""
-        for attempt in (1, 2):
+        for attempt in range(1, self.tries + 1):
             try:
-                after = self._edit(frame, prompt, attempt)
+                after = self._edit(frame, prompt, attempt, d.get("box"))
             except media.MediaError as e:
                 return {"picture": None, "status": "failed", "note": str(e)[:300]}
             v = self._judge(frame, after, ask)
@@ -152,6 +165,137 @@ class Editor:
                 break
             prompt = v["better_prompt"]
         return {"picture": None, "status": "failed", "note": f"the judge turned it down: {last}"[:300]}
+
+
+FREE_MODEL = "flux-2-klein-4b"
+FREE_URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/black-forest-labs/" + FREE_MODEL
+MOST = 0.6         # a change that covers more of the picture than this is drawn as a whole new picture
+AREA = 1024 * 1024  # how large a part is drawn: what the model is best at, whatever size the part has in the video
+SMALL = 504        # the service's guide says input pictures must be smaller than 512 on each side, though it takes larger ones
+SPENT = "the free pictures for today are used up; they start again at 00:00 UTC (06:00 in Dhaka)"
+
+
+def part_of(box, width: int, height: int) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None:
+    """Two parts of the picture, in pixels: the one the model is given, with room around the box so it sees what the change sits
+    in, and the smaller one that is used of its answer, as it also alters small things near the change, such as far-off signs.
+    None for the whole picture, also when the box makes no sense."""
+    try:
+        top, left, bottom, right = (min(max(float(v) / 1000, 0.0), 1.0) for v in box)
+    except (TypeError, ValueError):
+        return None
+    if right <= left or bottom <= top:
+        return None
+    # at least 384 pixels a side, never thinner than one to two, and a third of the box's own size around it
+    w, h = max((right - left) * width * 1.66, 384.0), max((bottom - top) * height * 1.66, 384.0)
+    w, h = min(max(w, h / 2), width), min(max(h, w / 2), height)
+    if w * h > MOST * width * height:
+        return None
+    x = min(max((left + right) / 2 * width - w / 2, 0), width - w)
+    y = min(max((top + bottom) / 2 * height - h / 2, 0), height - h)
+    seen = round(x), round(y), round(x + w), round(y + h)
+    room_x, room_y = (right - left) * width * 0.15 + 16, (bottom - top) * height * 0.15 + 16  # a box is never quite exact
+    return seen, (max(round(left * width - room_x), seen[0]), max(round(top * height - room_y), seen[1]),
+                  min(round(right * width + room_x), seen[2]), min(round(bottom * height + room_y), seen[3]))
+
+
+def put_back(whole: Image.Image, part: Image.Image, at: tuple[int, int, int, int]) -> Image.Image:
+    """The new part in its place. It fades into the old picture over its outer edge, except where that is the picture's edge."""
+    x0, y0, x1, y1 = at
+    w, h = x1 - x0, y1 - y0
+    fade = max(8, min(w, h) // 12)
+    mask = Image.new("L", (w + 4 * fade, h + 4 * fade), 0)
+    mask.paste(255, (0 if x0 == 0 else 3 * fade, 0 if y0 == 0 else 3 * fade, w + (4 if x1 == whole.width else 1) * fade, h + (4 if y1 == whole.height else 1) * fade))
+    mask = mask.filter(ImageFilter.GaussianBlur(fade / 2.5)).crop((2 * fade, 2 * fade, 2 * fade + w, 2 * fade + h))
+    out = whole.copy()
+    out.paste(part, (x0, y0), mask)
+    return out
+
+
+def _jpeg(image: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    image.save(buf, "JPEG", quality=95, subsampling=0)
+    return buf.getvalue()
+
+
+class FreeEditor(Editor):
+    """The same work on a free AI: FLUX.2 klein on Cloudflare, within its daily free allowance. A small model alters a little
+    everywhere when it is given a whole picture, so it gets only the part that changes, and the result is put back in its
+    place: everything outside that part is the picture it was."""
+    brief, tries, pause = EDITOR + WHERE, 3, 3.0
+
+    def __init__(self, account: str, token: str, client, cache: Path, see=None):
+        super().__init__(f"cloudflare:{FREE_MODEL}", token, client, cache, see=see)
+        self.account = account
+
+    def _edit(self, frame: bytes, prompt: str, attempt: int, box=None) -> bytes:
+        whole = Image.open(io.BytesIO(frame)).convert("RGB")
+        found = part_of(box, *whole.size)
+        part = whole.crop(found[0]) if found else whole
+        scale = (AREA / (part.width * part.height)) ** 0.5 if found else 1.0
+        size = tuple(min(1920, max(256, round(side * scale / 16) * 16)) for side in part.size)  # the service's own limits
+        new = Image.open(io.BytesIO(self._draw(part.resize(size, Image.LANCZOS), prompt, attempt))).convert("RGB")
+        new = new.resize(part.size, Image.LANCZOS)
+        if not found:
+            return _jpeg(new)
+        (x, y, *_), used = found
+        return _jpeg(put_back(whole, new.crop((used[0] - x, used[1] - y, used[2] - x, used[3] - y)), used))
+
+    def _draw(self, part: Image.Image, prompt: str, attempt: int) -> bytes:
+        """One drawing. A busy moment, or a picture the service holds back by mistake, gets one more go from another start."""
+        try:
+            return self._drawn(part, prompt, attempt)
+        except media.MediaError:
+            if aiimage.USED_UP.is_set():
+                raise
+        time.sleep(self.pause)
+        return self._drawn(part, prompt, attempt + 100)
+
+    def _drawn(self, part: Image.Image, prompt: str, attempt: int) -> bytes:
+        if aiimage.USED_UP.is_set():
+            raise media.MediaError(SPENT)
+        started, since = calllog.timed()
+        seed = int(hashlib.sha256(f"{prompt}|{attempt}".encode()).hexdigest()[:7], 16)
+
+        def ask(picture: Image.Image) -> httpx.Response:
+            usage.count("pictures")
+            return self.client.post(FREE_URL.format(account=self.account), headers={"Authorization": f"Bearer {self.key}"}, timeout=240,
+                                    data={"prompt": prompt[:2000], "width": str(part.width), "height": str(part.height), "seed": str(seed)},
+                                    files={"input_image_0": ("picture.jpg", _jpeg(picture), "image/jpeg")})
+        said = ""
+        try:
+            r = ask(part)
+            if r.status_code == 400 and "512" in r.text:
+                small = part.copy()
+                small.thumbnail((SMALL, SMALL), Image.LANCZOS)
+                r = ask(small)
+            if r.status_code != 200:
+                said = r.text[:2000].replace(self.key, "[key]")
+                spent = r.status_code == 429 or "daily free allocation" in said.lower()
+                if "daily free allocation" in said.lower() or '"code":4006' in said.replace(" ", ""):
+                    aiimage.USED_UP.set()
+                raise media.MediaError(SPENT if spent and aiimage.USED_UP.is_set() else f"the free picture AI did not answer (HTTP {r.status_code}); try again later")
+            body = r.json()
+            data = base64.b64decode((body.get("result") or body)["image"])
+            Image.open(io.BytesIO(data)).load()
+        except media.MediaError as e:
+            trace.ai("Change a picture", "cloudflare", FREE_MODEL, started, since(), False, prompt, error=f"{e}\n{said}")
+            raise
+        except Exception as e:  # never the error's own text: it can echo the request
+            trace.ai("Change a picture", "cloudflare", FREE_MODEL, started, since(), False, prompt, error=type(e).__name__)
+            raise media.MediaError("the free picture AI sent no picture; try again later") from None
+        trace.ai("Change a picture", "cloudflare", FREE_MODEL, started, since(), True, prompt, "[a picture]")
+        return data
+
+
+def make_free_editor(env, client, cache, see) -> FreeEditor | None:
+    account, token = env.get("CLOUDFLARE_ACCOUNT_ID"), env.get("CLOUDFLARE_AI_TOKEN")
+    return FreeEditor(account, token, client, cache, see=see) if account and token else None
+
+
+def change_id(ask: dict) -> str:
+    """What a change is kept under: its words, apart for a free one, so a free and a paid picture never stand in for each other."""
+    change = str(ask.get("change") or "").strip()
+    return f"{change}\n(free)" if change and ask.get("free") else change
 
 
 def price_offer(folder: Path, env, client) -> dict:
@@ -256,8 +400,8 @@ def missing(store: "Made", asks: list[dict], kept: list[dict]) -> list[int]:
     """The shots whose parts the page priced as already made (kept) and still asks for, but that are not in the store."""
     lost = []
     for k in kept or []:
-        i, change = int(k.get("i", -1)), str(k.get("change") or "").strip()
-        ask = next((a for a in asks if int(a.get("i", -2)) == i and str(a.get("change") or "").strip() == change), None)
+        i, change = int(k.get("i", -1)), change_id(k)
+        ask = next((a for a in asks if int(a.get("i", -2)) == i and change_id(a) == change), None)
         if ask is None or swap.clean(k.get("swap")) != swap.clean(ask.get("swap")):
             continue  # no longer asked for: nothing would be paid for it
         if swap.clean(k.get("swap")):  # a picture someone has already seen must not turn into another one
@@ -273,11 +417,11 @@ def missing(store: "Made", asks: list[dict], kept: list[dict]) -> list[int]:
 
 
 def run(folder: Path, asks: list[dict], out: Path, env, client, see=None, jobs=None, mover=None, editor=None, cache: Path | None = None,
-        kept: list[dict] | None = None, finder=None, own=lambda key: None, room: int = 5000) -> dict:
+        kept: list[dict] | None = None, finder=None, own=lambda key: None, room: int = 5000, free_editor=None, free_see=None) -> dict:
     """Make the asked moves and changes and render the long video again. `asks` is every improvement the video should have,
     earlier rounds included: what was made before comes back from `cache` at no cost. An ask with a "swap" shows another picture,
     free (autopilot.swap); `finder` searches for it, `own(key)` gives an uploaded file, and `room` is how long the credits may
-    be. Returns the result written to
+    be. A change with "free" goes to `free_editor` (checked by `free_see`), never to a paid AI. Returns the result written to
     <out>/result.json."""
     kit = rebuild.load_kit(folder)
     plan = json.loads((folder / "plan.json").read_text(encoding="utf-8"))
@@ -287,9 +431,12 @@ def run(folder: Path, asks: list[dict], out: Path, env, client, see=None, jobs=N
     if mover is None and any(a.get("move") for a in asks):
         vai, vkey = video_ai(env)
         mover = videoshots.Mover(vai, vkey, client, cache, see=see, jobs=jobs) if vai else None
-    if editor is None and any(str(a.get("change") or "").strip() for a in asks):
+    if editor is None and any(change_id(a) and not a.get("free") for a in asks):
         eai, ekey = edit_ai(env)
         editor = Editor(eai, ekey, client, cache, see=see, jobs=jobs) if eai else None
+
+    if free_editor is None and any(change_id(a) and a.get("free") for a in asks):
+        free_editor = make_free_editor(env, client, cache, free_see)
 
     def neighbour(i: int, step: int) -> str:
         j = i + step
@@ -316,15 +463,16 @@ def run(folder: Path, asks: list[dict], out: Path, env, client, see=None, jobs=N
             return i, None, {"i": i, "status": "failed", "note": "this scene has no picture to work from"}
         said = row.get("said", "")
         outcome = {"i": i}
-        change = str(ask.get("change") or "").strip()
+        change, ident = str(ask.get("change") or "").strip(), change_id(ask)
+        changer = free_editor if ask.get("free") else editor
         wants_move = bool(ask.get("move") and row.get("can_move"))
         new = None
         # a part made in an earlier round comes back as it was: no new prompt, judge or paid job, so it is never bought twice
-        got_move = store.get("move", i, change) if wants_move else None
+        got_move = store.get("move", i, ident) if wants_move else None
         if got_move is not None:
             outcome["move"] = got_move[1]
             if change:
-                got_change = store.get("change", i, change)
+                got_change = store.get("change", i, ident)
                 if got_change is not None:
                     outcome["change"] = got_change[1]
             return i, replace(s, clip=got_move[0], crop=None, offset=0.0, kind="video"), outcome
@@ -333,21 +481,21 @@ def run(folder: Path, asks: list[dict], out: Path, env, client, see=None, jobs=N
         except media.MediaError as e:
             return i, None, {**outcome, "status": "failed", "note": str(e)}
         if change:
-            got_change = store.get("change", i, change)
+            got_change = store.get("change", i, ident)
             if got_change is not None:
                 path, outcome["change"] = got_change
                 frame = path.read_bytes()
                 new = replace(s, clip=path, crop=None, offset=0.0, kind="photo")
-            elif editor is None:
-                outcome["change"] = {"status": "failed", "note": "no picture AI is connected"}
+            elif changer is None:
+                outcome["change"] = {"status": "failed", "note": "free changes need a Cloudflare key" if ask.get("free") else "no picture AI is connected"}
             else:
-                c = editor.change(frame, change, said, kit["topic"])
+                c = changer.change(frame, change, said, kit["topic"])
                 outcome["change"] = {k: v for k, v in c.items() if k != "picture"}
                 if c["picture"] is not None:
                     path = cache / "changed" / f"{i}-{hashlib.sha256(c['picture']).hexdigest()[:16]}.jpg"
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(c["picture"])
-                    store.put("change", i, change, path, outcome["change"])
+                    store.put("change", i, ident, path, outcome["change"])
                     frame = c["picture"]
                     new = replace(s, clip=path, crop=None, offset=0.0, kind="photo")
         if ask.get("move") and change and new is None:
@@ -359,7 +507,7 @@ def run(folder: Path, asks: list[dict], out: Path, env, client, see=None, jobs=N
                 m = mover.move(frame, s.end - s.start, said, row.get("why", ""), neighbour(i, -1), neighbour(i, 1), kit["topic"])
                 outcome["move"] = {k: v for k, v in m.items() if k != "clip"}
                 if m["clip"] is not None:
-                    clip = store.put("move", i, change, Path(m["clip"]), outcome["move"])
+                    clip = store.put("move", i, ident, Path(m["clip"]), outcome["move"])
                     new = replace(s, clip=clip, crop=None, offset=0.0, kind="video")
         return i, new, outcome
 
@@ -404,14 +552,18 @@ def main(argv=None) -> int:
     pipeline.configure_channel(profile.bank_padding, profile.picture_rules)
     captions.set_look(profile.caption_look)  # the captions are drawn again: in the channel's look, as in the first video
     kinds = [(swap.clean(a.get("swap")) or {}).get("kind") for a in asks]
-    judge = see = None
-    # the owner's own pictures need no AI at all; a swap is free, so it never uses a paid AI picked on the dashboard
+    fixes = [a for a, k in zip(asks, kinds) if k is None]
+    free = any(change_id(a) and a.get("free") for a in fixes)
+    judge = see = free_see = None
+    # the owner's own pictures need no AI at all; a swap is free, and so is a
+    # change asked for free: neither ever uses a paid AI picked on the dashboard
     if any(k != "own" for k in kinds):
         try:
-            if "find" in kinds:
+            if "find" in kinds or free:
                 with choices.usual():
                     judge = maker.build_kit(profile).judge
-            if None in kinds:
+                free_see = getattr(judge, "llm", None) if free else None
+            if any(a.get("move") or not a.get("free") for a in fixes):
                 see = getattr(maker.build_kit(profile).judge, "llm", None)
         except maker.RunStopped as e:
             args.out.mkdir(parents=True, exist_ok=True)
@@ -425,7 +577,7 @@ def main(argv=None) -> int:
             finder = swap.Finder(
                 maker.choose_finder(os.environ, files, web), maker.image_finder(files, web, profile, os.environ),
                 maker.ai_finder(os.environ, files, web, profile.max_ai_images, profile.ai_style or None), judge) if "find" in kinds else None
-        result = run(args.kit, asks, args.out, os.environ, client, see=see, cache=args.cache, kept=kept, finder=finder,
+        result = run(args.kit, asks, args.out, os.environ, client, see=see, free_see=free_see, cache=args.cache, kept=kept, finder=finder,
                      own=lambda key: Path(uploads[key]) if key in uploads else None, room=int(asked.get("room") or 5000))
     if result.get("failed"):
         print(result["failed"])

@@ -157,7 +157,7 @@ export async function handlePages(request: Request, env: Env, who = ""): Promise
   if (request.method === "GET") {
     if (path === "/videos") return videoList(env, msg);
     if ((m = /^\/videos\/(\d+)$/.exec(path))) return videoPage(env, Number(m[1]), msg);
-    if ((m = /^\/videos\/(\d+)\/improve$/.exec(path))) return improvePage(env, Number(m[1]), msg);
+    if ((m = /^\/videos\/(\d+)\/improve$/.exec(path))) return improvePage(env, Number(m[1]), msg, who);
     if ((m = /^\/videos\/(\d+)\/improve\/price$/.exec(path))) return redirect(`/videos/${m[1]}/improve`);
     if (path === "/topics") return topicsPage(env, msg);
     if ((m = /^\/topics\/(\d+)$/.exec(path))) return topicPage(env, Number(m[1]), msg);

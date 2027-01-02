@@ -1,4 +1,4 @@
-# Fix scenes and paid AIs
+# Fix scenes, with free and paid AIs
 
 Every step of the work runs on free AIs by default. A person can choose a paid AI for any step on the dashboard's **AIs** page,
 and the free one takes over again when the paid one fails. Each person's work runs on their own keys, and every AI call is
@@ -13,17 +13,35 @@ page, **Fix scenes** lists every scene that shows a picture, with its time and t
 - **Find another one** (free): another picture or clip for the same line, or for words the person types. The picture judge
   checks it, and pictures already in the video or already turned down are left out.
 - **Use my own** (free): a picture, or a clip at least as long as the scene. Its sound is not used.
-- **Make it move** and **Describe a change** (paid, only with the keys set up): see below. The total is repeated on a confirm
-  page before anything is paid.
+- **Describe a change** (free): a small change to the picture that is there, such as "make the car red", "remove the white
+  car" or "make it night". With a paid picture AI connected, each scene has the choice between the free AI and the paid one.
+- **Make it move** (paid, only with the key set up): see below. The total of everything paid is repeated on a confirm page
+  before anything is paid; free changes start at once.
 
 Only the chosen scenes change. The long video is rendered again from the same narration, captions and music; a scene whose
-swap fails keeps its picture and says why. The picture credits in the description follow the version in use. The original
+swap or change fails keeps its picture and says why. The picture credits in the description follow the version in use. The original
 stays stored, so **Use the original video** undoes it.
 
 What can't be changed on its own: the words and the voice (voice and music are one recording and every scene is timed to it),
-scenes drawn from facts (maps, charts), and the Reels and Shorts, which keep their own pictures.
+scenes drawn from facts (maps, charts), and the Reels and Shorts, which keep their own pictures. A scene that is a clip can be
+swapped for another clip, but a change described for it is made to its first frame: the scene becomes a still picture with a slow
+camera move, which a paid video AI can then make move. Changing something inside a clip while it moves is not possible here.
 
 How a free swap is made: src/autopilot/swap.py. The dashboard side: dashboard/src/improve.ts and credits.ts.
+
+How a free change is made (`FreeEditor` in src/autopilot/improve.py), with FLUX.2 klein 4B on Cloudflare Workers AI:
+
+1. The vision AI reads the picture and the request, refuses what must not be made (a real person's face, false words, signs or
+   logos), writes the instruction, and marks the part of the picture that changes.
+2. Only that part, with some room around it, is drawn again and put back with a soft edge. Everything outside it is the picture
+   as it was. A change to most of the picture, such as day to night, is drawn as a whole new picture.
+3. The vision AI compares the result with the original. A change it turns down is tried twice more with corrected words; after
+   that the scene keeps its picture.
+
+It uses the keys that already draw the missing pictures (`CLOUDFLARE_ACCOUNT_ID_<NAME>`, `CLOUDFLARE_AI_TOKEN_<NAME>`) and the
+usual free vision AI, whatever is picked on the AIs page, and never falls to a paid one. Cloudflare's free plan gives 10,000
+units a day, shared with the other AI pictures and starting again at 00:00 UTC; a try takes about 125 to 260 of them
+([prices](https://developers.cloudflare.com/workers-ai/platform/pricing/)). When they are used up, the scene says so and keeps its picture.
 
 How each paid shot is made (src/autopilot/videoshots.py, src/autopilot/improve.py):
 
@@ -43,7 +61,7 @@ the shots and their files, the on-screen text and a small picture per shot. The 
 `improve/thumbs/`. Nothing about the free video itself changes.
 
 Keys: a video AI (Higgsfield, `HIGGSFIELD_API_KEY_<NAME>`) for moving shots, and a picture AI (OpenAI `OPENAI_API_KEY_<NAME>`
-or fal.ai `FAL_KEY_<NAME>`) for changes. The file store (S3_*) must be set in GitHub and on the
+or fal.ai `FAL_KEY_<NAME>`) for paid changes. The file store (S3_*) must be set in GitHub and on the
 dashboard. With the dashboard's GitHub connection a fix starts at once; without it, at the cloud's next timed check. Locally: `python -m autopilot.improve --kit out/<video>/improve --asks asks.json --out out/improved`.
 
 Not yet checked against the paid services themselves: the code is tested against stand-ins of their APIs. Before relying on

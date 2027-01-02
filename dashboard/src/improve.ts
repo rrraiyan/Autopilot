@@ -1,12 +1,14 @@
 // Fix scenes: a person looks through a finished explainer scene by scene, marks the good ones, and swaps the picture of any
-// other for one the engine finds or one they upload, free. With a paid AI connected they can also make a picture move or describe
-// a change to it, after seeing the price. The cloud makes only what was asked and rebuilds the video. The original stays, so
+// other for one the engine finds or one they upload, or describes a small change to it ("make the car red"), all free. With a paid
+// AI connected they can also make a picture move, or have the change made by that AI, after seeing the price. The cloud makes only what was asked and rebuilds the video. The original stays, so
 // everything can be undone.
 import { did } from "./activity";
+import { keysOf } from "./ais";
 import { creditsRoom, recredit } from "./credits";
 import { Env, getSettings, now } from "./db";
 import { dispatchImprove } from "./github";
 import { deleteKeys, putObject, signedUrl } from "./store";
+import { runnerOf } from "./runners";
 import { engineSubjects } from "./subjects";
 import { by, count, esc, form as button, live, notFound, page, redirect } from "./ui";
 
@@ -15,7 +17,8 @@ interface Offer { rows: Row[]; video_ai?: string; edit_ai?: string; edit_usd?: n
 interface FileEntry { file: string; role: string; key: string; folder?: boolean }
 /** Another picture for a scene: one the engine finds (`n` counts the tries, so asking again gives yet another), or an upload. */
 type Swap = { kind: "find"; words: string; n: number } | { kind: "own"; key: string; credit: string };
-interface Ask { i: number; move: boolean; change: string; swap?: Swap }
+/** `free`: the change is made by the free picture AI, never by the paid one. */
+interface Ask { i: number; move: boolean; change: string; free?: boolean; swap?: Swap }
 interface Credits { before?: string; after?: string; add?: string[] }
 export interface Improvement {
   round: number; status: string; asks: Ask[]; usd: number; by: string; at: string; result?: any; using?: "improved" | "original";
@@ -57,7 +60,8 @@ export const improvementOf = (v: any): Improvement | null => {
   return x as Improvement;
 };
 const sameSwap = (a?: Swap, b?: Swap): boolean => a?.kind === b?.kind && (a?.kind === "find" ? a.words === (b as any).words && a.n === (b as any).n : a?.kind === "own" ? a.key === (b as any).key && a.credit === (b as any).credit : true);
-const same = (a: Ask, b: Ask): boolean => a.i === b.i && a.move === b.move && a.change === b.change && sameSwap(a.swap, b.swap);
+const sameChange = (a: Ask, b: Ask): boolean => a.change === b.change && Boolean(a.free) === Boolean(b.free);
+const same = (a: Ask, b: Ask): boolean => a.i === b.i && a.move === b.move && sameChange(a, b) && sameSwap(a.swap, b.swap);
 const alike = (a: Ask[], b: Ask[]): boolean => a.length === b.length && a.every((x) => b.some((y) => same(x, y)));
 const GOOD = ["made", "unchecked"];
 /** The parts an engine report says were made: a change, and a move, each only if it came out. */
@@ -71,21 +75,21 @@ export function madeOf(asks: Ask[], shots: any[]): Ask[] {
     }
     const change = a.change && GOOD.includes(o.change?.status) ? a.change : "";
     const move = a.move && GOOD.includes(o.move?.status) && (!a.change || Boolean(change));
-    if (change || move) out.push({ i: a.i, move, change: a.change && move ? a.change : change });
+    if (change || move) out.push({ i: a.i, move, change: a.change && move ? a.change : change, ...(a.free ? { free: true } : {}) });
   }
   return out;
 }
 const union = (a: Ask[], b: Ask[]): Ask[] => [...a.filter((x) => !b.some((y) => same(x, y))), ...b];
 /** What earlier rounds made and stored, which the next round keeps at no cost. */
 export const kept = (job: Improvement | null): Ask[] => job?.made ?? [];
-const keptChange = (a: Ask, before: Ask[]): boolean => Boolean(a.change) && before.some((b) => b.i === a.i && b.change === a.change && (b.move ? true : Boolean(b.change)));
-const keptMove = (a: Ask, before: Ask[]): boolean => a.move && before.some((b) => b.i === a.i && b.move && b.change === a.change);
+const keptChange = (a: Ask, before: Ask[]): boolean => Boolean(a.change) && before.some((b) => b.i === a.i && sameChange(a, b));
+const keptMove = (a: Ask, before: Ask[]): boolean => a.move && before.some((b) => b.i === a.i && b.move && sameChange(a, b));
 
 /** The picture a scene was given and shows now, if any. */
 const swapNow = (job: Improvement | null, i: number): Swap | undefined => (job?.shown?.asks ?? job?.made ?? []).filter((a) => a.i === i && a.swap).pop()?.swap;
 const uploadsOf = (v: any): string[] => jsonOr<FileEntry[]>(v.files, []).filter((x) => x.role === "own" && x.key).map((x) => x.key);
 
-/** What the asks cost, from the offer's own prices: moving shots by the video AI's quote, changes by the picture AI's. */
+/** What the asks cost, from the offer's own prices: moving shots by the video AI's quote, changes by the picture AI's; free changes cost nothing. */
 export function priced(offer: Offer, asks: Ask[], before: Ask[] = []): { usd: number; most: number; moves: number; changes: number; unknown: number } {
   const rows = new Map(offer.rows.map((r) => [r.i, r]));
   let usd = 0, moves = 0, changes = 0, unknown = 0;
@@ -97,7 +101,7 @@ export function priced(offer: Offer, asks: Ask[], before: Ask[] = []): { usd: nu
       if (typeof r.move_usd === "number") usd += r.move_usd;
       else unknown++;
     }
-    if (a.change && !keptChange(a, before) && !keptMove(a, before)) {
+    if (a.change && !a.free && !keptChange(a, before) && !keptMove(a, before)) {
       changes++;
       if (typeof offer.edit_usd === "number") usd += offer.edit_usd;
       else unknown++;
@@ -126,8 +130,9 @@ export function asksOf(f: FormData, offer: Offer, job: Improvement | null = null
     }
     if (r.card) continue;
     const move = f.get(`move_${r.i}`) === "1" && r.can_move && typeof r.move_usd === "number";
-    const change = typeof offer.edit_usd === "number" ? String(f.get(`change_${r.i}`) ?? "").trim().slice(0, MAX_CHANGE) : "";
-    if (move || change) out.push({ i: r.i, move, change });
+    const change = String(f.get(`change_${r.i}`) ?? "").trim().slice(0, MAX_CHANGE);
+    const free = Boolean(change) && (typeof offer.edit_usd !== "number" || f.get(`how_${r.i}`) === "free");
+    if (move || change) out.push({ i: r.i, move, change, ...(free ? { free } : {}) });
   }
   return out;
 }
@@ -142,12 +147,12 @@ export async function improveCard(env: Env, v: any): Promise<string> {
   }
   if (done && done.status === "done") {
     const r = done.result ?? {}, rows = offer.rows, made = r.key && Array.isArray(r.changed) ? r.changed.length : 0, kept = (r.shots ?? []).filter((s: any) => !hasNew(s));
-    const unchecked = (r.shots ?? []).filter((s: any) => s?.move?.status === "unchecked" || s?.change?.status === "unchecked" || s?.swap?.status === "unchecked").length, paid = (r.shots ?? []).some((s: any) => s?.move || s?.change);
+    const unchecked = (r.shots ?? []).filter((s: any) => s?.move?.status === "unchecked" || s?.change?.status === "unchecked" || s?.swap?.status === "unchecked").length, paid = done.asks.some((a) => a.move || (a.change && !a.free));
     const undo = r.key ? (done.using === "original" ? button(`/videos/${v.id}/improve/use`, "Use the improved version") : button(`/videos/${v.id}/improve/undo`, "Use the original video")) : "";
     return `<div class="card"><h3>${made ? `${esc(count(made, "scene"))} changed` : "No scene could be changed"}</h3>${made ? `<p>${done.using === "original" ? "You are watching the original video." : "The video above is the new version. Watch it before you approve."}${r.credits ? " The picture credits in the description follow the version you use." : ""}${unchecked ? ` ${esc(count(unchecked, "scene"))} could not be checked by an AI, so look at ${unchecked === 1 ? "it" : "them"} closely.` : ""}</p>` : `<p>The video is unchanged.${r.note ? ` ${esc(plain(r.note))}.` : ""}</p>`}${paid ? `<p class="muted"><small>What the AIs charged is in the log below. A shot that was made and then turned down is still charged by the AI that made it.</small></p>` : ""}${kept.length ? `<details open><summary>${esc(count(kept.length, "scene"))} kept the picture</summary><ul>${kept.map((s: any) => `<li>${esc(reasonOf(s, rows))}</li>`).join("")}</ul></details>` : ""}<div class="row">${undo}<a class="btn" href="/videos/${v.id}/improve">Fix more scenes</a></div></div>`;
   }
   const failed = done && done.status === "failed" ? `<p class="bad">The last try stopped: ${esc(plain(done.result?.note ?? "it did not finish"))}. The video is unchanged; anything already made is kept and is not paid for again.</p>` : "";
-  return `<div class="card"><h3>Fix scenes <small>optional, before you approve</small></h3><p>Close, but not quite? Look through the scenes and swap any picture or clip, free. The words, the voice and every other scene stay as they are.</p>${failed}<a class="btn main" href="/videos/${v.id}/improve">${failed ? "Try again" : "Look through the scenes"}</a></div>`;
+  return `<div class="card"><h3>Fix scenes <small>optional, before you approve</small></h3><p>Close, but not quite? Look through the scenes and swap any picture or clip, or describe a small change to one, free. The words, the voice and every other scene stay as they are.</p>${failed}<a class="btn main" href="/videos/${v.id}/improve">${failed ? "Try again" : "Look through the scenes"}</a></div>`;
 }
 
 /** An engine's note in plain words: the known causes named, anything else as it came, short. */
@@ -170,7 +175,7 @@ async function thumbs(env: Env, files: FileEntry[], rows: Row[]): Promise<Map<nu
   return out;
 }
 
-export async function improvePage(env: Env, id: number, msg: string): Promise<Response> {
+export async function improvePage(env: Env, id: number, msg: string, who = ""): Promise<Response> {
   const v = await env.DB.prepare("SELECT * FROM videos WHERE id = ?").bind(id).first<any>();
   if (!v) return notFound();
   const offer = offerOf(v.metadata), files = jsonOr<FileEntry[]>(v.files, []), back: [string, string] = [`/videos/${id}`, "The video"];
@@ -184,22 +189,25 @@ export async function improvePage(env: Env, id: number, msg: string): Promise<Re
   if (busy?.using === "improved") await Promise.all(Object.entries(busy.shown?.thumbs ?? {}).map(async ([i, key]) => { const link = await signedUrl(env, key); if (link) pics.set(Number(i), link); }));
   const good = new Set(jsonOr<number[]>(v.shots_ok, []));
   // ticked: what the last round asked for and is kept; a part unticked last time stays unticked, though it is still kept free
-  const ticked = busy?.asks?.length ? before.filter((b) => busy.asks.some((a) => a.i === b.i && a.change === b.change && (a.move || !b.move))) : before;
-  const moved = new Set(ticked.filter((a) => a.move).map((a) => a.i)), changed = new Map(ticked.filter((a) => a.change).map((a) => [a.i, a.change]));
-  const canMove = Boolean(offer.video_ai), canChange = typeof offer.edit_usd === "number";
+  const ticked = busy?.asks?.length ? before.filter((b) => busy.asks.some((a) => a.i === b.i && sameChange(a, b) && (a.move || !b.move))) : before;
+  const moved = new Set(ticked.filter((a) => a.move).map((a) => a.i)), changed = new Map(ticked.filter((a) => a.change).map((a) => [a.i, a]));
+  const canMove = Boolean(offer.video_ai), canPay = typeof offer.edit_usd === "number";
+  // free changes need a Cloudflare key; until this person's engine has said which keys it has, they are offered
+  const keys = await keysOf(env, runnerOf(who)), canFree = !keys || keys.services.includes("cloudflare"), canChange = canFree || canPay;
   const needs = [
     !canMove ? `To make moving shots, connect a video AI: add a Higgsfield key for your name (see <a href="/ais">AIs</a>).` : "",
-    !canChange ? `To describe changes to a picture, connect a picture AI: an OpenAI or fal.ai key for your name.` : "",
+    !canFree ? `To describe changes to a picture for free, add a Cloudflare key for your name (see <a href="/ais/keys">Keys and prices</a>).` : "",
+    !canPay ? `For larger or harder changes, a paid picture AI can be connected as well: an OpenAI or fal.ai key for your name.` : "",
   ].filter(Boolean);
   const tiles = offer.rows.map((r) => {
     const priceKnown = typeof r.move_usd === "number";
     const tag = r.key ? `<span class="chip">${esc(WHY[r.why] ?? "Key moment")}</span>` : r.weak ? `<span class="chip">Weak picture</span>` : "";
     const at = `the shot at ${clock(r.start)}`;
-    const moveLine = r.card || (!r.can_move && !canMove && !canChange) ? "" : !r.can_move ? `<small class="muted">${r.end - r.start < 3 ? "Too short to move" : "Too long for the video AI to move"}${canChange ? "; it can be changed." : "."}</small>`
+    const moveLine = r.card || (!r.can_move && !canMove && !canChange) ? "" : !r.can_move ? !canMove ? "" : `<small class="muted">${r.end - r.start < 3 ? "Too short to move" : "Too long for the video AI to move"}${canChange ? "; it can be changed." : "."}</small>`
       : !canMove ? "" : !priceKnown ? `<small class="muted">The video AI did not quote a price, so this can't be ticked.</small>`
       : `<label class="check"><input type="checkbox" name="move_${r.i}" value="1" data-usd="${Number(r.move_usd)}"${r.key ? " data-key" : ""}${moved.has(r.i) ? " checked" : ""} data-can aria-label="Make ${esc(at)} move, ${esc(money(r.move_usd as number))}">Make it move · ${esc(money(r.move_usd as number))}</label>`;
-    const typed = changed.get(r.i) ?? "";
-    const change = canChange && !r.card ? `<details${typed ? " open" : ""}><summary>${typed ? "Change added" : `Describe a change · about ${esc(money(offer.edit_usd as number))}`}</summary><textarea name="change_${r.i}" rows="2" maxlength="${MAX_CHANGE}" data-usd="${Number(offer.edit_usd)}" aria-label="A change to ${esc(at)}" placeholder="For example: replace the tree with a red car">${esc(typed)}</textarea>${r.can_move ? `<small class="muted">Ticked to move as well, it moves from the changed picture.</small>` : ""}</details>` : "";
+    const was = changed.get(r.i), typed = was?.change ?? "", usd = canPay ? money(offer.edit_usd as number) : "", free = canFree && !(was && !was.free);
+    const change = canChange && !r.card ? `<details${typed ? " open" : ""}><summary>${typed ? "Change added" : `Describe a change · ${canFree ? "free" : `about ${esc(usd)}`}`}</summary><textarea name="change_${r.i}" rows="2" maxlength="${MAX_CHANGE}" data-change="${canPay ? Number(offer.edit_usd) : ""}"${canFree ? "" : " data-only=\"1\""} aria-label="A change to ${esc(at)}" placeholder="For example: make the car red">${esc(typed)}</textarea>${canFree && canPay ? `<label class="check"><input type="radio" name="how_${r.i}" value="free"${free ? " checked" : ""}>Free AI</label><label class="check"><input type="radio" name="how_${r.i}" value="paid"${free ? "" : " checked"}>${esc(offer.edit_ai || "Paid AI")} · about ${esc(usd)}</label>` : ""}${r.still ? "" : `<small class="muted">This scene is a clip. Changed, it becomes a still picture with a slow camera move.</small>`}${r.can_move && canMove ? `<small class="muted">Ticked to move as well, it moves from the changed picture.</small>` : ""}</details>` : "";
     const pic = pics.get(r.i), now = swapNow(busy, r.i), n = r.i, long = Math.ceil(r.end - r.start);
     const radio = (value: string, label: string, on: boolean) => `<label class="check"><input type="radio" name="swap_${n}" value="${value}"${on ? " checked" : ""}>${label}</label>`;
     const swap = `<details class="swap" data-swap><summary>${now ? "New picture" : r.card ? "Give it a picture" : "Swap the picture"}</summary>
@@ -209,11 +217,11 @@ export async function improvePage(env: Env, id: number, msg: string): Promise<Re
     return `<div class="card shot${good.has(n) ? " good" : ""}">${pic ? `<img src="${esc(pic)}" alt="${esc(`Picture at ${clock(r.start)}: ${r.shows}`)}" loading="lazy">` : r.card ? `<div class="plain">No picture was found</div>` : ""}<div class="shothead"><b>${esc(clock(r.start))}</b> ${tag}<label class="check"><input type="checkbox" data-good="${n}"${good.has(n) ? " checked" : ""} aria-label="${esc(at)} is good">Good</label></div>${r.said ? `<p class="said">&ldquo;${esc(r.said)}&rdquo;</p>` : ""}${swap}${moveLine}${change}</div>`;
   }).join("");
   const picks = canMove ? `<h2>Moving shots</h2><div class="row"><button type="button" data-pick="key" title="The opening, the ending, each part's first shot and the weakest pictures">Key moments</button><button type="button" data-pick="all">Every shot that can move</button><button type="button" data-pick="none">Untick all</button></div><p class="muted"><small>Key moments: the opening, the ending, each part's first shot and the weakest pictures.</small></p>` : "";
-  const paid = canMove || canChange, others = files.filter((x) => ["reel", "short"].includes(x.role)).length;
-  const body = `<p class="lead">Leave the scenes you like, and swap the picture or clip of any other, free. The words, the voice and every other scene stay the same, and a swap that fails keeps its picture.</p>
-<details><summary>What can't be changed here</summary><p>The words and the voice are one recording mixed with the music, so changing a sentence means making the explainer again. Maps and charts are drawn from the facts, so they are not listed.${others ? " The Reels and Shorts keep the pictures they have." : ""}</p>${needs.map((n) => `<p>${n}</p>`).join("")}</details>${paid && before.some((b) => b.move || b.change) ? `<p class="muted">Everything you improved before is kept at no new cost, even if you untick it now. What your last round asked for is ticked.</p>` : ""}
+  const paid = canMove || canPay, others = files.filter((x) => ["reel", "short"].includes(x.role)).length;
+  const body = `<p class="lead">Leave the scenes you like, and swap the picture of any other or describe a small change to it, free. The words, the voice and every other scene stay the same, and a scene that fails keeps its picture.</p>
+<details><summary>What can't be changed here</summary><p>The words and the voice are one recording mixed with the music, so changing a sentence means making the explainer again. Maps and charts are drawn from the facts, so they are not listed. A clip can be swapped, but a change inside it while it moves can't be made.${others ? " The Reels and Shorts keep the pictures they have." : ""}</p>${needs.map((n) => `<p>${n}</p>`).join("")}</details>${paid && before.some((b) => b.move || b.change) ? `<p class="muted">Everything you improved before is kept at no new cost, even if you untick it now. What your last round asked for is ticked.</p>` : ""}
 <form method="post" action="/videos/${id}/improve/price" data-improve="${id}">${picks}<p class="row" data-review hidden><span data-count></span><button type="button" data-hide aria-pressed="false">Hide the good ones</button></p><div class="grid">${tiles}</div>
-<div class="decide"><div class="row"><button class="main">Make these changes</button><span data-total aria-live="polite">Nothing is chosen yet.</span></div></div>${paid ? `<p class="muted"><small>Moving shots and described changes are paid: the prices are the services' own quotes or price lists, charged to your own ${esc([offer.video_ai, offer.edit_ai].filter(Boolean).join(" and "))} account. You see the exact total before anything starts.</small></p>` : ""}</form>`;
+<div class="decide"><div class="row"><button class="main">Make these changes</button><span data-total aria-live="polite">Nothing is chosen yet.</span></div></div>${paid ? `<p class="muted"><small>${canPay ? "Moving shots and changes made by the paid AI cost money" : "Moving shots cost money"}: the prices are the services' own quotes or price lists, charged to your own ${esc([offer.video_ai, offer.edit_ai].filter(Boolean).join(" and "))} account. You see the exact total before anything starts.</small></p>` : ""}</form>`;
   return page("Fix scenes", "/videos", body, { msg, back });
 }
 
@@ -231,17 +239,17 @@ export async function improveSubmit(env: Env, id: number, f: FormData, who: stri
   const empty = offer.rows.find((r) => ["find", "own"].includes(String(f.get(`swap_${r.i}`))) && !asks.some((a) => a.i === r.i && a.swap));
   if (empty) return redirect(`/videos/${id}/improve`, f.get(`swap_${empty.i}`) === "own" ? `For the scene at ${clock(empty.start)}, upload a file and write who made it.` : `For the scene at ${clock(empty.start)}, write what to look for in English.`);
   const shown = busy?.status === "done" ? busy.shown?.asks ?? madeOf(busy.asks, busy.result?.shots) : [];
-  if (!asks.length) return redirect(`/videos/${id}/improve`, shown.length ? "That is the original video. Use the button on the video's page to go back to it." : "Nothing is chosen yet. Swap a picture first.");
+  if (!asks.length) return redirect(`/videos/${id}/improve`, shown.length ? "That is the original video. Use the button on the video's page to go back to it." : "Nothing is chosen yet. Swap a picture or describe a change first.");
   const cost = priced(offer, asks, before);
   if (!cost.moves && !cost.changes && busy?.using !== "original" && alike(asks, shown)) return redirect(`/videos/${id}/improve`, "Nothing new is chosen.");
   if (f.get("confirm") !== "1" && (cost.moves || cost.changes)) {  // free fixes start at once: they can be undone
     const field = (k: string, value: string) => `<input type="hidden" name="${k}" value="${esc(value)}">`;
-    const hidden = asks.map((a) => a.swap ? ["swap", "words", "own", "credit"].map((k) => field(`${k}_${a.i}`, String(f.get(`${k}_${a.i}`) ?? ""))).join("") : `${a.move ? `<input type="hidden" name="move_${a.i}" value="1">` : ""}${a.change ? `<input type="hidden" name="change_${a.i}" value="${esc(a.change)}">` : ""}`).join("");
+    const hidden = asks.map((a) => a.swap ? ["swap", "words", "own", "credit"].map((k) => field(`${k}_${a.i}`, String(f.get(`${k}_${a.i}`) ?? ""))).join("") : `${a.move ? `<input type="hidden" name="move_${a.i}" value="1">` : ""}${a.change ? `<input type="hidden" name="change_${a.i}" value="${esc(a.change)}">${field(`how_${a.i}`, a.free ? "free" : "paid")}` : ""}`).join("");
     const what = [cost.moves ? count(cost.moves, "moving shot") : "", cost.changes ? count(cost.changes, "picture change") : ""].filter(Boolean).join(" and ");
     const rows = new Map(offer.rows.map((r) => [r.i, r]));
     const lines = asks.map((a) => {
       const r = rows.get(a.i)!, oldMove = keptMove(a, before), oldChange = oldMove || keptChange(a, before);
-      const parts = [a.swap ? `${a.swap.kind === "own" ? "your own picture" : "another picture"} · free` : "", a.change ? `change: “${a.change}” · ${oldChange ? "kept from before, no new cost" : `about ${money(offer.edit_usd as number)}`}` : "",
+      const parts = [a.swap ? `${a.swap.kind === "own" ? "your own picture" : "another picture"} · free` : "", a.change ? `change: “${a.change}” · ${a.free ? "free" : oldChange ? "kept from before, no new cost" : `about ${money(offer.edit_usd as number)}`}` : "",
         a.move ? `make it move · ${oldMove ? "kept from before, no new cost" : money(r.move_usd as number)}` : ""].filter(Boolean).join("; then ");
       return `<li><b>${esc(clock(r.start))}</b> ${esc(parts)}</li>`;
     }).join("");

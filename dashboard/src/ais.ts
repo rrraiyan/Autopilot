@@ -64,7 +64,7 @@ export const EXPLAINER_JOBS: Job[] = [
 /** Used only on a finished video's Fix scenes page, where every price is shown before anything is paid. */
 export const IMPROVE_JOBS: Job[] = [
   { id: "explainer.video", name: "Make moving shots", does: "Without a pick, the video AI you have a key for is used.", usual: "", kind: "video" },
-  { id: "explainer.edit", name: "Change a picture", does: "Without a pick, the picture AI you have a key for is used.", usual: "", kind: "edit" }];
+  { id: "explainer.edit", name: "Change a picture (paid)", does: "Free changes always use the free picture AI. For paid ones, without a pick, the one you have a key for is used.", usual: "", kind: "edit" }];
 const JOBS = [...SHOW_JOBS, ...EXPLAINER_JOBS, ...IMPROVE_JOBS].filter((j) => j.kind);
 const optionsOf = (j: Job): string[] => options(j.kind!, j.only);
 
@@ -76,7 +76,7 @@ export function allowed(j: Job, ai: string): boolean {
 }
 
 /** The services a person's engine said it has a key for, and when it last said so. */
-async function keysOf(env: Env, person: string): Promise<{ services: string[]; seen: string } | null> {
+export async function keysOf(env: Env, person: string): Promise<{ services: string[]; seen: string } | null> {
   const row = await env.DB.prepare("SELECT services, seen_at FROM ai_keys WHERE person = ?").bind(person).first<{ services: string; seen_at: string }>();
   if (!row) return null;
   try { return { services: JSON.parse(row.services), seen: row.seen_at }; } catch { return null; }

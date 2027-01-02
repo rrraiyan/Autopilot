@@ -64,7 +64,8 @@ describe("Improve shots", () => {
     expect(html).toContain("The light still turns.");
     expect(html).toContain('name="move_0" value="1" data-usd="0.35" data-key');
     expect(html).toContain("Too short to move");
-    expect(html).toContain("Describe a change · about $0.10");
+    expect(html).toContain("Describe a change · free");
+    expect(html).toContain("GPT Image 2.6 Sunburst · about $0.10");
   });
 
   it("says which AI is missing instead of offering what can't be made", async () => {
@@ -254,5 +255,58 @@ describe("Improve shots", () => {
     await engine(`/api/improve/${id}`, { status: "failed", result: { note: "x" } });
     await env.DB.prepare("UPDATE videos SET status = 'approved' WHERE id = ?").bind(id).run();
     expect(to(await post(`/videos/${id}/improve`, { move_0: "1", confirm: "1" }))).toContain("only before the video is approved");
+  });
+
+  const FREE = { ...OFFER, video_ai: "", edit_ai: "", edit_usd: undefined, needs: ["video", "edit"], rows: OFFER.rows.map((r) => ({ ...r, move_usd: undefined })) };
+
+  it("starts a free change at once, with no price, on a video made before free changes existed", async () => {
+    const id = await video(FREE);
+    const html = await text(`/videos/${id}/improve`);
+    expect(html.match(/Describe a change · free/g)?.length).toBe(3);
+    expect(html).not.toContain('value="paid"');
+    expect(html).not.toContain("cost money");
+    expect(to(await post(`/videos/${id}/improve/price`, { change_0: "make the boat red" }))).toContain("Started");
+    const asked = await (await engine(`/api/improve/${id}`)).json<any>();
+    expect(asked.asks.shots).toEqual([{ i: 0, move: false, change: "make the boat red", free: true }]);
+    await engine(`/api/improve/${id}`, { status: "done", round: 1, result: { changed: [0], shots: [{ i: 0, change: { status: "made", note: "" } }], key: `videos/${id}/improved-1.mp4`, cache_key: `videos/${id}/improve-cache.tar` } });
+    expect(JSON.parse((await row(id)).improve).made).toEqual([{ i: 0, move: false, change: "make the boat red", free: true }]);
+    expect(await text(`/videos/${id}`)).not.toContain("What the AIs charged");
+    expect(await text(`/videos/${id}/improve`)).toContain("make the boat red</textarea>");
+    expect(to(await post(`/videos/${id}/improve`, { change_0: "make the boat red" }))).toContain("Nothing new is chosen");
+  });
+
+  it("prices only the paid part of a mixed choice and keeps who makes what through the price page", async () => {
+    const id = await video();
+    const confirm = await (await post(`/videos/${id}/improve`, { change_0: "make it red", how_0: "free", move_0: "1", change_1: "make it blue", how_1: "paid" })).text();
+    expect(confirm).toContain("about <b>$0.45</b>");
+    expect(confirm).toContain("change: “make it red” · free; then make it move · $0.35");
+    expect(confirm).toContain('name="how_0" value="free"');
+    expect(confirm).toContain('name="how_1" value="paid"');
+  });
+
+  it("asks for a price again when a change made free is now wanted from the paid AI", () => {
+    const free = [{ i: 0, move: false, change: "make it red", free: true }], paid = [{ i: 0, move: false, change: "make it red" }];
+    expect(priced(OFFER as any, paid, free)).toMatchObject({ changes: 1, usd: 0.1 });
+    expect(priced(OFFER as any, free, [])).toMatchObject({ changes: 0, usd: 0 });
+  });
+
+  it("says a changed clip becomes a still picture", async () => {
+    const id = await video({ ...FREE, rows: FREE.rows.map((r) => ({ ...r, still: r.i !== 1 })) });
+    expect((await text(`/videos/${id}/improve`)).match(/This scene is a clip/g)?.length).toBe(1);
+  });
+
+  it("names the missing key when a person's engine has no free picture AI", async () => {
+    await env.DB.prepare("INSERT INTO ai_keys (person, services, seen_at) VALUES ('', '[\"gemini\"]', '2026-12-30T00:00:00Z')").run();
+    try {
+      const none = await video(FREE), html = await text(`/videos/${none}/improve`);
+      expect(html).toContain("add a Cloudflare key for your name");
+      expect(html).not.toContain('name="change_0"');
+      for (const t of ["topics", "videos"]) await env.DB.prepare(`DELETE FROM ${t}`).run();
+      const paid = await text(`/videos/${await video()}/improve`);
+      expect(paid).toContain("Describe a change · about $0.10");
+      expect(paid).toContain('data-only="1"');
+    } finally {
+      await env.DB.prepare("DELETE FROM ai_keys").run();
+    }
   });
 });
