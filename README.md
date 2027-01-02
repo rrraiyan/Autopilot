@@ -67,7 +67,7 @@ Other places:
 | Code | [github.com/rrraiyan/youtube-autopilot](https://github.com/rrraiyan/youtube-autopilot) |
 | Automatic jobs and test results | [Actions tab](https://github.com/rrraiyan/youtube-autopilot/actions) |
 | Known problems | [Issues tab](https://github.com/rrraiyan/youtube-autopilot/issues) |
-| Dashboard on your own computer | `http://localhost:8787` after `npx wrangler dev` (Wrangler's usual address; it prints the real one) |
+| Dashboard on your own computer | `http://localhost:8787` after `npm run dev` in `dashboard/` (Wrangler's usual address; it prints the real one) |
 
 ### Where things live
 
@@ -216,7 +216,7 @@ To put it online, follow `docs/setup-guide.md`.
 Commands on your computer:
 
 - Dashboard tests: `cd dashboard && npm test`
-- Dashboard on your computer: `cd dashboard && npx wrangler dev`
+- Dashboard on your computer: `cd dashboard && npm run dev` (the assistant gives its automatic answers there: Cloudflare's AI needs the live site)
 - Try the trend scanner: `uv run python -m autopilot.engine trends` (needs `DASHBOARD_URL`, `ENGINE_TOKEN` and `GEMINI_API_KEY` set)
 
 ## Licences
@@ -229,6 +229,7 @@ Commands on your computer:
 
 - Photos come from Wikimedia Commons; the science niche tries NASA's image library first (credited as NASA; NASA asks that images not imply endorsement). A shot written `map: <country>` is drawn by code from Natural Earth data (public domain) and downloaded once into `cache/`.
 - AI illustrations are optional: set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN` (free Cloudflare Workers AI). They are used only for general scenes the script describes in lower case, never for people or named places, at most 30 new pictures per video. Without both variables none are made.
+- The assistant behind the comment boxes uses the same free Cloudflare allowance through the `AI` binding in `dashboard/wrangler.toml`, at most 50 answers in 24 hours. It reads the log and errors of the episode, show or explainer, and can do what that page's buttons do, never publishing, approving or deleting (`dashboard/src/assist.ts`).
 - Background music, first match wins (`src/autopilot/music.py`): your own tracks in `music/<profile>/` (not stored in git); then the team's shared library in the project's Cloudflare R2 bucket, `library/music/<profile>/` (only when the five `S3_*` settings are there); then a CC0 or CC BY track from Openverse (Jamendo, ccMixter, Freesound), searched with the profile's `[music] mood`, with the artist credited in the description; else no music. One track per video (the same one when you make that video again), looped, faded and mixed under the voice.
 - Example scripts: `profiles/<name>/examples/` first; when a profile has fewer than two, `library/examples/<profile>/` in the same R2 bucket fills in (text or Markdown files).
 - Every category starts from `profiles/_shared.toml` (planning step, three reels, picture limits, pacing, photo style, caption look, music mood); a profile's own `profile.toml` overrides any key. The playbook's `## Pictures` section is given to the picture director and judge.

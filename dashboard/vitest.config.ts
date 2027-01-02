@@ -6,6 +6,7 @@ export default defineConfig(async () => {
   return {
     plugins: [
       cloudflareTest({
+        remoteBindings: false, // the tests never ask the real AI (test/assist.test.ts brings its own)
         wrangler: { configPath: "./wrangler.toml" },
         miniflare: {
           bindings: {

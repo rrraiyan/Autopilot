@@ -1,4 +1,5 @@
 import { handleAis, handleChoicesApi } from "./ais";
+import { handleAssist } from "./assist";
 import { handleApi } from "./api";
 import { requireOwner } from "./auth";
 import { handleChannelPages, handleChannelsApi } from "./channels";
@@ -46,6 +47,6 @@ export default {
     if (who instanceof Response) return who;
     const ais = (await handleAis(request, env, who)) ?? (await handleLog(request, env));
     if (ais) return ais;
-    return (await handleChannelPages(request, env, who)) ?? (await handleStory(request, env, who)) ?? (await handleShowPages(request, env, who)) ?? (await handleStudio(request, env, who)) ?? (await handleSubjects(request, env)) ?? (await handleRules(request, env, who)) ?? (await handleTeam(request, env, who)) ?? (await handleCalendar(request, env, who)) ?? (await handleShortPages(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env, who);
+    return (await handleAssist(request, env, who)) ?? (await handleChannelPages(request, env, who)) ?? (await handleStory(request, env, who)) ?? (await handleShowPages(request, env, who)) ?? (await handleStudio(request, env, who)) ?? (await handleSubjects(request, env)) ?? (await handleRules(request, env, who)) ?? (await handleTeam(request, env, who)) ?? (await handleCalendar(request, env, who)) ?? (await handleShortPages(request, env, who)) ?? (await handleEpisodePages(request, env, who)) ?? handlePages(request, env, who);
   },
 };

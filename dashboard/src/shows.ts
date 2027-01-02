@@ -10,6 +10,7 @@ import { choicesPanel } from "./stages";
 import { ART, artOf, engineNote, EngineState, engineWords, EpisodeRow, pcStatus, runCard } from "./episodes";
 import { languageName, languageOf, languageSelect } from "./languages";
 import { BAD_LENGTH, lengthField, lengthOf, lengthWords, reviewField, usualLength } from "./length";
+import { respond } from "./assist";
 import { hear } from "./rules";
 import { quiet } from "./signal";
 import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
@@ -317,7 +318,8 @@ async function showComment(request: Request, env: Env, slug: string, who: string
   }
   const w = showWhere(s, await pcStatus(env)), next = await nextStep(env, slug), status = s.status === "ready" && next ? nextWords(next) : s.status === "ready" ? "The show is ready. You can start an episode at the top of this page." : s.status === "queued" ? `The show is in line and hasn't been started. ${await runnerWords(env, s.run_by ?? "") ?? engineWords(await pcStatus(env)).text}`
     : s.status === "failed" ? `Setting up the show failed. ${s.detail}` : `The show is on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now}`;
-  await env.DB.batch([hear(env, slug, `s:${slug}`, who, "comment", text), noteStatement(env, `s:${slug}`, "comment", text, { author, at: t }), noteStatement(env, `s:${slug}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(t) + 1).toISOString() })]);
+  await env.DB.batch([hear(env, slug, `s:${slug}`, who, "comment", text), noteStatement(env, `s:${slug}`, "comment", text, { author, at: t })]);
+  await respond(env, `s:${slug}`, who, text, status, kept, t);
   return redirect(`/projects/${slug}`, "Comment added.", "#comments");
 }
 

@@ -5,7 +5,7 @@
   "scripts": {
     "pretest": "node -e \"import('./src/client.ts').then((m) => new Function(m.APP_JS))\"",
     "test": "vitest run",
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --local",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

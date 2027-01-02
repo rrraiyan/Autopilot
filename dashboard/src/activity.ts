@@ -1,6 +1,6 @@
 // What is happening to one piece of work, in front of the person: the road it travels with a rickshaw at the current stop,
 // what each step means and how long it took, and a conversation where every note gets a short automatic answer.
-// The answers are filled-in sentences about the real state, not AI.
+// The automatic answers are filled-in sentences about the real state; assist.ts gives better ones when it can.
 import { Env, now } from "./db";
 import { when } from "./posts";
 import { emblem } from "./theme";
@@ -83,14 +83,20 @@ export const answer = (status: string, text: string, kept: string): string => (i
 /** The conversation: steps, notes and answers in order, and the box to write in. Older episode comments live in their own table. */
 export function talk(rows: Activity[], action: string, o: { older?: { author: string; text: string; created_at: string }[]; hint: string }): string {
   const all = [...rows, ...(o.older ?? []).map((c) => ({ ...c, kind: "comment" }))].map((x, i) => ({ x, i })).sort((a, b) => a.x.created_at.localeCompare(b.x.created_at) || a.i - b.i).map(({ x }) => x);
-  const one = (r: { kind: string; author: string; text: string; created_at: string }) => {
+  const newest = all.at(-1);
+  // what the assistant offers stays a button until something else happens here
+  const offer = (r: { ref?: string; stage?: string; status?: string }) => {
+    const [id, label] = r === newest && r.stage === "ai" && r.ref ? (r.status ?? "").split("|") : [];
+    return id && label ? `<form method="post" action="/assist" class="offer"><input type="hidden" name="ref" value="${esc(r.ref)}"><button name="do" value="${esc(id)}">${esc(label)}</button></form>` : "";
+  };
+  const one = (r: { kind: string; author: string; text: string; created_at: string; ref?: string; stage?: string; status?: string }) => {
     const time = `<small>${esc(when(r.created_at))}</small>`;
     return r.kind === "comment" ? `<div class="say me"><p>${esc(r.text)}</p><small>${esc(r.author)} · </small>${time}</div>`
-      : `<div class="say${r.kind === "step" ? " step" : ""}">${r.kind === "reply" ? emblem(26) : ""}<div><p>${esc(r.kind === "step" ? plain(r.text) : r.text)}</p>${r.kind === "reply" ? "<small>Automatic answer · </small>" : r.author ? `<small>${esc(r.author)} · </small>` : ""}${time}</div></div>`;
+      : `<div class="say${r.kind === "step" ? " step" : ""}">${r.kind === "reply" ? emblem(26) : ""}<div><p>${esc(r.kind === "step" ? plain(r.text) : r.text)}</p>${r.kind === "reply" ? `<small>${r.stage === "ai" ? "Assistant" : "Automatic answer"} · </small>` : r.author ? `<small>${esc(r.author)} · </small>` : ""}${time}${offer(r)}</div></div>`;
   };
   const old = all.slice(0, -12), fresh = all.slice(-12);
   return `<h2 id="comments">Updates and comments</h2><div class="card talk">${live("talk", `${old.length ? `<details><summary>Earlier (${old.length})</summary>${old.map(one).join("")}</details>` : ""}${fresh.map(one).join("") || `<p class="muted">Nothing yet. Each step shows up here as it happens.</p>`}`)}
-    <form method="post" action="${esc(action)}" data-stay><label class="sr" for="say">Your comment</label><textarea id="say" name="text" required maxlength="2000" rows="2" placeholder="Ask how it's going, or leave a comment"></textarea><button class="main">Send</button></form><p class="muted"><small>${esc(o.hint)}</small></p></div>`;
+    <form method="post" action="${esc(action)}" data-stay><label class="sr" for="say">Your comment</label><textarea id="say" name="text" required maxlength="2000" rows="2" placeholder="Ask what's wrong, say what to do, or leave a comment"></textarea><button class="main">Send</button></form><p class="muted"><small>${esc(o.hint)}</small></p></div>`;
 }
 
 export async function commentText(request: Request): Promise<string> {
