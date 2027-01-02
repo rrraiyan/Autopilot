@@ -254,6 +254,7 @@ export async function nextStep(env: Env, slug: string): Promise<Next | null> {
       if (!e || e.status === "rejected") return { step };
       const at = `/episodes/${encodeURIComponent(e.id)}`;
       if (e.status === "script_ready") return { wait: `The script of episode ${step.n} is waiting for you to read it.`, href: `${at}/script`, episode: e.id };
+      if (e.status === "paused") return { wait: `Episode ${step.n} is paused. Resume it first, because the story goes in order.`, href: at, episode: e.id };
       if (["failed", "stopped"].includes(e.status)) return { wait: `Episode ${step.n} needs a hand first. The story goes in order.`, href: at, episode: e.id };
       if (!["awaiting_approval", "approved"].includes(e.status)) return { wait: `Episode ${step.n} is still being made. The next one needs to know how it goes.`, href: at, episode: e.id };
     }
