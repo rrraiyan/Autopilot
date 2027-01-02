@@ -20,6 +20,7 @@ also an entry in the `SHOWS_PEOPLE` variable.
 | `ANTHROPIC_API_KEY_<NAME>`, `OPENAI_API_KEY_<NAME>`, `DEEPSEEK_API_KEY_<NAME>`, `MISTRAL_API_KEY_<NAME>`, `ELEVENLABS_API_KEY_<NAME>`, `HIGGSFIELD_API_KEY_<NAME>`, `FAL_KEY_<NAME>`, `CUSTOM_AI_BASE_URL_<NAME>` + `CUSTOM_AI_API_KEY_<NAME>` | own only | a paid AI picked on the AIs page, Improve shots | that AI shows as needing a key; the free AI is used |
 | `DASHBOARD_URL`, `ENGINE_TOKEN` | team | the dashboard | engine runs can't report |
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | team | the file store | videos can't be saved |
+| `DASHBOARD_DEPLOY_TOKEN` | Prangon's, used for the team | putting merged dashboard changes live | the "Deploy dashboard" run is red and nothing changes |
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`, `YOUTUBE_CHANNELS` | team | posting to the channel | nothing is posted |
 
 Variables (the Variables tab): `DEFAULT_PERSON` (whose keys scheduled runs use, default `raiyan`), `OWNER_KEYS`
