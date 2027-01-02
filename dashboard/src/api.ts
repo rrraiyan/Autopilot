@@ -11,7 +11,7 @@ const json = (data: unknown, status = 200): Response =>
 const bad = (message: string): Response => json({ error: message }, 400);
 
 const TOPIC_STATUS = ["proposed", "approved", "rejected", "making", "made", "failed"];
-const VIDEO_STATUS = ["making", "needs_attention", "awaiting_approval", "approved", "rejected", "published"];
+const VIDEO_STATUS = ["making", "paused", "needs_attention", "awaiting_approval", "approved", "rejected", "published"];
 const REPLY_STATUS = ["none", "drafted", "approved", "rejected", "posting", "posted", "failed"];
 const RUN_STATUS = ["started", "ok", "failed"];
 const STUCK_RUN = "Run stopped before it finished (timed out or cancelled).";
@@ -156,7 +156,7 @@ async function newVideo(env: Env, body: any): Promise<Response> {
   const stamp = now();
   await sweepStuck(env);
   if (body.continue !== undefined) {  // Continue or Redo the voice: the same video goes on, and keeps what it has until something new replaces it
-    const res = await env.DB.prepare("UPDATE videos SET status = 'making', issues = '[]', updated_at = ? WHERE id = ? AND topic_id = ? AND status IN ('needs_attention','awaiting_approval','making')")
+    const res = await env.DB.prepare("UPDATE videos SET status = 'making', issues = '[]', updated_at = ? WHERE id = ? AND topic_id = ? AND status IN ('needs_attention','awaiting_approval','making','paused')")
       .bind(stamp, num(body.continue, -1), topicId).run();
     if (!res.meta.changes) {  // approved or closed since: nothing to make, and it must not be picked up again
       await env.DB.prepare("UPDATE topics SET status = 'made', make_now_by = NULL, resume = '' WHERE id = ? AND resume <> ''").bind(topicId).run();
@@ -204,6 +204,8 @@ async function updateVideo(env: Env, id: number, body: any): Promise<Response> {
       status = "approved";
     }
     put("status", status);
+    if (status !== "making") put("pause", ""); // it ended, so there is nothing left to pause
+    if (status === "paused") await env.DB.prepare("UPDATE topics SET status = 'paused' WHERE id = ? AND status = 'making'").bind(row.topic_id).run();
   }
   put("updated_at", now());
   await env.DB.prepare(`UPDATE videos SET ${sets.join(", ")} WHERE id = ?`).bind(...vals, id).run();
@@ -212,7 +214,7 @@ async function updateVideo(env: Env, id: number, body: any): Promise<Response> {
   let before: any = {};
   try { before = JSON.parse(row.metadata) ?? {}; } catch { /* nothing yet */ }
   const to = body.metadata?.progress ? step(body.metadata.progress) : null;
-  if (ended && body.status !== "making") await noteStatement(env, `t:${row.topic_id}`, "step", body.status === "needs_attention" ? (Array.isArray(body.files) ? body.files : parseList(row.files)).some((f: any) => f?.key && /\.mp4$/.test(f.file ?? "")) ? "The video is made, but something needs a look before you approve it." : "It stopped before the video was finished. Its page says why, and how to go on." : "It's ready to watch.", { stage: "5", status: body.status }).run();
+  if (ended && body.status !== "making") await noteStatement(env, `t:${row.topic_id}`, "step", body.status === "paused" ? "Paused. What is finished so far is kept." : body.status === "needs_attention" ? (Array.isArray(body.files) ? body.files : parseList(row.files)).some((f: any) => f?.key && /\.mp4$/.test(f.file ?? "")) ? "The video is made, but something needs a look before you approve it." : "It stopped before the video was finished. Its page says why, and how to go on." : "It's ready to watch.", { stage: "5", status: body.status }).run();
   else if (to && (!before.progress || step(before.progress).at !== to.at)) await noteStatement(env, `t:${row.topic_id}`, "step", to.now, { stage: String(to.at), status: "making" }).run();
   return json({ ok: true });
 }

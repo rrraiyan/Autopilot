@@ -4,6 +4,7 @@
 // figures; it cannot delete or edit anything on a channel.
 import { requireEngine } from "./auth";
 import { Env, now } from "./db";
+import { publishModes } from "./posts";
 import { by, count, esc, form, page, redirect } from "./ui";
 
 const SCOPES = ["youtube.upload", "youtube.readonly", "yt-analytics.readonly"].map((s) => `https://www.googleapis.com/auth/${s}`);
@@ -86,7 +87,7 @@ export async function handleChannelPages(request: Request, env: Env, who: string
 async function list(env: Env, url: URL): Promise<Response> {
   const [chans, shows] = await env.DB.batch([
     env.DB.prepare("SELECT id, title, handle, problem, created_by FROM channels ORDER BY title"),
-    env.DB.prepare("SELECT s.slug, s.name, s.channel, s.yt_channel, (SELECT COUNT(*) FROM posts p WHERE p.show = s.slug AND p.status = 'scheduled') AS planned FROM shows s WHERE s.kind = 'series' ORDER BY s.name"),
+    env.DB.prepare("SELECT s.slug, s.name, s.channel, s.yt_channel, s.publish, (SELECT COUNT(*) FROM posts p WHERE p.show = s.slug AND p.status = 'scheduled') AS planned FROM shows s WHERE s.status = 'ready' OR s.channel <> '' ORDER BY s.kind DESC, s.name"),
   ]);
   const cs = chans.results as unknown as ChannelRow[], ss = shows.results as any[], on = channelsOn(env);
   const connect = (label: string) => `<a class="btn main" href="/channels/connect">${label}</a>`;
@@ -98,15 +99,15 @@ async function list(env: Env, url: URL): Promise<Response> {
   };
   const row = (s: any) => `<form method="post" action="/channels/use" class="card"><input type="hidden" name="show" value="${esc(s.slug)}"><label style="margin-top:0">${esc(s.name)} posts to
       <select name="channel"><option value="">${s.yt_channel && !s.channel ? `${esc(s.yt_channel)} (connected on the PC)` : "No channel"}</option>${cs.map((c) => `<option value="${esc(c.id)}"${c.id === s.channel ? " selected" : ""}>${esc(c.title)}</option>`).join("")}</select></label>
-      ${s.planned && !s.channel ? `<p><small>${count(s.planned, "approved video")} on the schedule will go public at their times once you choose a channel. <a href="/calendar">See them</a></small></p>` : ""}<button>Save</button></form>`;
+      <label>When I approve a video${publishModes(s.publish)}</label>
+      ${s.channel ? "" : `<p><small>${s.planned ? `${count(s.planned, "video")} in its queue will go public once you choose a channel. <a href="/calendar">See them</a>` : "Nothing is in its queue, so choosing a channel publishes nothing by itself. Videos you approved before stay off YouTube until you add them."}</small></p>`}<button>Save</button></form>`;
   const setup = `<div class="card"><h3>One setup first</h3><p>Google needs to know this dashboard before any channel can be connected. It is done once, for all channels.</p>
     <ol><li>In the <a href="https://console.cloud.google.com/auth/clients" rel="noreferrer">Google Cloud console</a>, create a client of the type <b>Web application</b>.</li><li>Under <b>Authorised redirect URIs</b>, add this address exactly:<br><code class="pre">${esc(url.origin)}/channels/callback</code></li>
     <li>Add the client's ID and secret to the dashboard's own settings at Cloudflare, as <b>YOUTUBE_CLIENT_ID</b> and <b>YOUTUBE_CLIENT_SECRET</b>. Never send the secret in a chat.</li></ol>${secretOk(env) ? "" : `<p class="bad">SESSION_SECRET is missing or too short, so permissions can't be stored safely.</p>`}</div>`;
   return page("YouTube channels", "/channels", `<p class="lead">Connect as many channels as you like, then choose where each show posts. Two shows can share one.</p>
     ${on ? `<p>${connect(cs.length ? "Connect another channel" : "Connect a channel")}</p><p class="muted"><small>Google asks which channel to use, so connect them one at a time. Allow every permission it asks for.</small></p>` : setup}
     ${cs.length ? `<h2>Connected</h2><div class="grid">${cs.map(card).join("")}</div>` : ""}
-    <h2>Where each show posts</h2>${ss.length ? (cs.length ? `<div class="grid">${ss.map(row).join("")}</div>` : `<p class="muted">Connect a channel first. ${count(ss.length, "show")} can then be pointed at it.</p>`) : `<p class="muted">No shows yet.</p>`}
-    <p class="muted">Explainers are still uploaded by hand after you approve them.</p>`, { msg: url.searchParams.get("msg") ?? "" });
+    <h2>Where each show posts</h2>${ss.length ? (cs.length ? `<div class="grid">${ss.map(row).join("")}</div>` : `<p class="muted">Connect a channel first. ${count(ss.length, "show")} can then be pointed at it.</p>`) : `<p class="muted">No shows yet.</p>`}`, { msg: url.searchParams.get("msg") ?? "" });
 }
 
 const cookie = (url: URL, value: string, age: number) => `${COOKIE}=${value}; Path=/channels; Max-Age=${age}; HttpOnly; SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`;
@@ -155,12 +156,14 @@ async function use(request: Request, env: Env): Promise<Response> {
   let f = new FormData();
   try { f = await request.formData(); } catch { /* handled below */ }
   const show = String(f.get("show") ?? ""), id = String(f.get("channel") ?? "");
-  const [s, c] = await Promise.all([env.DB.prepare("SELECT name, channel FROM shows WHERE slug = ? AND kind = 'series'").bind(show).first<{ name: string; channel: string }>(), env.DB.prepare("SELECT title, problem FROM channels WHERE id = ?").bind(id).first<{ title: string; problem: string }>()]);
+  const [s, c] = await Promise.all([env.DB.prepare("SELECT name, channel FROM shows WHERE slug = ?").bind(show).first<{ name: string; channel: string }>(), env.DB.prepare("SELECT title, problem FROM channels WHERE id = ?").bind(id).first<{ title: string; problem: string }>()]);
   if (!s || (id && !c)) return redirect("/channels", "That show or channel is not here.");
+  const mode = f.get("publish");
+  if (mode === "auto" || mode === "pick") await env.DB.prepare("UPDATE shows SET publish = ? WHERE slug = ?").bind(mode, show).run();
   if (!id) {
     if (s.channel) await env.DB.prepare("UPDATE shows SET channel = '', yt_channel = '', yt_problem = '' WHERE slug = ?").bind(show).run();
-    return redirect("/channels", s.channel ? `${s.name} doesn't post anywhere now.` : "Nothing changed.");
+    return redirect("/channels", s.channel ? `${s.name} doesn't post anywhere now.` : "Saved.");
   }
   await env.DB.prepare("UPDATE shows SET channel = ?, yt_channel = ?, yt_problem = ? WHERE slug = ?").bind(id, c!.title, c!.problem, show).run();
-  return redirect("/channels", `${s.name} now posts to ${c!.title}. Approved videos go out at their times.`);
+  return redirect("/channels", `${s.name} now posts to ${c!.title}. What goes out is on the Schedule page.`);
 }

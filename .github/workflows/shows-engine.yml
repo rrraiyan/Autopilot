@@ -1,4 +1,4 @@
-# The shows engine without a PC: new shows, episodes, Shorts, ideas and posting. It takes no inputs: the dashboard keeps
+# The shows engine without a PC: new shows, episodes, Shorts and ideas. Publishing is in publish.yml. It takes no inputs: the dashboard keeps
 # what is waiting, and this does it. The dashboard starts it; the schedule picks up parked runs and anything missed.
 # This repository is public, so its logs are too: the engine prints no titles, scripts or error texts (see sitcom/cloud.py).
 # Everyone works in this one project. Each person has their own job below, on their own keys: the secrets that end in their
@@ -32,7 +32,6 @@ jobs:
       DASHBOARD_PERSON: ${{ matrix.invite }}
       DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
       DASHBOARD_ENGINE_TOKEN: ${{ secrets.ENGINE_TOKEN }}
-      YOUTUBE_CHANNELS: ${{ secrets.YOUTUBE_CHANNELS }}
     steps:
       - uses: actions/checkout@v4
       - name: Is anything waiting?
@@ -74,8 +73,6 @@ jobs:
           ELEVENLABS_API_KEY: ${{ secrets[format('ELEVENLABS_API_KEY_{0}', matrix.person)] }}
           HIGGSFIELD_API_KEY: ${{ secrets[format('HIGGSFIELD_API_KEY_{0}', matrix.person)] }}
           FAL_KEY: ${{ secrets[format('FAL_KEY_{0}', matrix.person)] }}
-          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
           S3_REGION: ${{ secrets.S3_REGION }}

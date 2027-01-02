@@ -17,7 +17,7 @@ STAGES = {"script": "Write the script", "check": "Check the story", "voices": "R
           "drawing": "Draw the video", "shorts": "Make the Shorts"}
 STILL_WIDTH = 480
 MAX_TAKES = 6
-REDO = re.compile(r"voices|voices:[\w-]{1,40}|drawing|shorts")
+REDO = re.compile(r"voices|voices:[\w-]{1,40}|pictures|drawing|shorts")
 
 
 def folder(out: Path) -> Path:
@@ -124,12 +124,42 @@ def mark_drawn(out: Path) -> None:
 
 # ---- redo one part ----
 
+SAME_SCRIPT = "same-script.txt"  # there while the next turn must take the checked script as it is, whatever has changed around it
+DRESSED = {"moment", "force", "letter", "news", "card"}  # what the art department shows on the screen; the writers' own are phone and money
+
+
+def cut(out: Path) -> int:
+    """How often the picture was made again. The Shorts carry it, so that new ones are never taken for the ones already approved."""
+    return int(_json(out / "cut.txt", 0))
+
+
+def _undress(out: Path) -> None:
+    """Takes out of the checked script what the art department put in (builders/dress.py), so that it is asked again."""
+    ep = _json(out / "ready.json", None)
+    if not ep:
+        return
+    ep.pop("dressed", None)
+    written = _json(out / "for-owner.json", {}).get("episode", {})  # the script as it was before
+    sounds = {ln.get("text"): ln.get("sound", "") for sc in written.get("scenes", []) for ln in sc.get("lines", [])}
+    for sc in ep.get("scenes", []):
+        for k in ("time", "air", "bed", "look", "music", "crowd", "wear"):
+            sc.pop(k, None)
+        for ln in sc.get("lines", []):
+            for k in ("act", "holds"):
+                ln.pop(k, None)
+            if DRESSED & set(ln.get("show") or {}):
+                ln["show"] = {}
+            if ln.get("text") in sounds:
+                ln["sound"] = sounds[ln["text"]]
+    (out / "ready.json").write_text(json.dumps(ep, ensure_ascii=False, indent=1), encoding="utf-8")
+
 def take_out(out: Path, what: str) -> list[str]:
     """Removes one part of a finished or stopped episode from its folder, so that the next turn makes it again. The script stays as it is.
     Returns the names of the files removed, to be removed from the storage too: what is left there would come back.
 
     voices         every recording
     voices:<key>   one character's recordings
+    pictures       what the art department added around the talk (movement, music, weather, cards), and the video
     drawing        the video
     shorts         the choice of Shorts and the Shorts"""
     if not REDO.fullmatch(what):
@@ -140,12 +170,16 @@ def take_out(out: Path, what: str) -> list[str]:
         gone.append(out / "shorts.json")
     else:
         gone.append(out / "drawn.txt")
+        (out / "cut.txt").write_text(str(cut(out) + 1), encoding="utf-8")
+    if part == "pictures":
+        _undress(out)
     if part == "voices":
         one = re.escape(key) if key else ".+"
         gone += [p for p in (out / "voices").glob("*.wav") if re.fullmatch(rf"\d+_{one}_[0-9a-f]{{10}}\.wav|_{one}_(all|part\d+)\.wav", p.name)]
     names = [p.relative_to(out).as_posix() for p in gone if p.exists()]
     for name in names:
         (out / name).unlink()
+    (out / SAME_SCRIPT).write_text("", encoding="utf-8")
     first = list(STAGES).index(part)
     parts.begin(folder(out))
     parts.forget(list(STAGES)[first:])

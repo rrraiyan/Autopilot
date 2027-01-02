@@ -5,6 +5,7 @@ import { Env, decide, getSettings, now } from "./db";
 import { ART, artOf, budgetHtml, spendHtml, engineNote, EpisodeRow, engineWords, pcStatus, runCard, STATUS_WORDS, wakeQuiet } from "./episodes";
 import { makeNow, startShowsEngine } from "./github";
 import { attention, JOBS, nextTopic, sel, startTopic, VIDEO_WORDS, videoTitle, whereTopic } from "./pages";
+import { pausing } from "./pause";
 import { comingPosts, when } from "./posts";
 import { runnerOf } from "./runners";
 import { BAD_LENGTH, lengthField, lengthOf, lengthWords, reviewField, usualLength } from "./length";
@@ -84,7 +85,7 @@ export const nextEpisode = (s: { slug: string; length?: string; review?: number 
     ${howField("auto", "What should it be about?").replace("<label>", '<label style="margin-top:0">')}<p class="muted ifauto">The AI takes the first idea below, or thinks of a new one.</p>
     <div class="ifcustom"><label>Your idea or topic <small>empty: the AI picks</small><textarea name="brief" rows="3" maxlength="2000" placeholder="A trending topic, or what happens in this one"></textarea></label>${storyFields(`As usual: ${lengthWords(s.length || usualLength(s.slug))}`, `As usual: ${s.review ? "yes" : "no"}`)}</div><button class="big">Start episode</button></form>`;
 
-const explainersOf = (env: Env) => env.DB.prepare(`SELECT t.id, t.title, t.status, v.id AS video, v.updated_at, CASE WHEN json_valid(v.metadata) THEN json_extract(v.metadata, '$.progress') END AS progress, ${ASKED} AS asked FROM topics t LEFT JOIN videos v ON v.id = (SELECT MAX(id) FROM videos WHERE topic_id = t.id AND status = 'making') WHERE t.status = 'making' OR (t.status = 'approved' AND t.priority > 0) ORDER BY t.status = 'making' DESC, t.priority DESC LIMIT 6`);
+const explainersOf = (env: Env) => env.DB.prepare(`SELECT t.id, t.title, t.status, v.id AS video, v.updated_at, v.pause, t.resume, CASE WHEN json_valid(v.metadata) THEN json_extract(v.metadata, '$.progress') END AS progress, ${ASKED} AS asked FROM topics t LEFT JOIN videos v ON v.id = (SELECT MAX(id) FROM videos WHERE topic_id = t.id AND status IN ('making','paused')) WHERE t.status = 'making' OR t.status = 'paused' OR (t.status = 'approved' AND t.priority > 0) ORDER BY t.status = 'making' DESC, t.status = 'paused', t.priority DESC LIMIT 12`);
 const ideasOf = (env: Env) => env.DB.prepare("SELECT i.id, i.show, i.title, i.pitch, s.name FROM show_ideas i JOIN shows s ON s.slug = i.show WHERE i.status = 'new' AND s.status = 'ready' ORDER BY i.id DESC LIMIT 6");
 const ideaCards = (rows: any[]) => `<div class="grid">${rows.map((i) => `<div class="card"><h3>${esc(i.title)}</h3><small>${esc(i.name)}</small><p>${esc(i.pitch)}</p>
   <div class="row">${form(`/projects/${i.show}/ideas/${i.id}/start`, "Make this one", "main")}${form(`/projects/${i.show}/ideas/${i.id}/dismiss`, "Not this one", "quiet")}</div></div>`).join("")}</div>`;
@@ -180,16 +181,20 @@ async function start(request: Request, env: Env, who: string): Promise<Response>
 
 // ---------- Home ----------
 
+const explainerButton = (t: any): string => t.status === "making" ? (!t.video ? "" : t.pause ? pausing(t.pause) : `<div class="row">${form(`/videos/${t.video}/pause`, "Pause")}</div>`)
+  : t.status === "paused" ? `<div class="row">${form(t.video ? `/videos/${t.video}/continue` : `/topics/${t.id}/now`, "Resume", "main")}</div>`
+  : `<div class="row">${t.resume ? (t.video ? form(`/videos/${t.video}/stay`, "Pause") : "") : form(`/topics/${t.id}/pause`, "Pause")}</div>`;
+
 async function home(env: Env, msg: string): Promise<Response> {
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
   const [mine, running, making, ideas, building, tally, plans] = await env.DB.batch([
     env.DB.prepare(`SELECT e.*, ${ART("e.series", "e.id")} AS art, (SELECT name FROM shows w WHERE w.slug = e.series) AS show_name, (SELECT COUNT(*) FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval') AS shorts_waiting FROM episodes e WHERE status IN ('awaiting_approval','script_ready','stopped','failed') OR (status IN ('approved','rejected') AND EXISTS (SELECT 1 FROM shorts s WHERE s.episode = e.id AND s.status = 'awaiting_approval')) ORDER BY CASE status WHEN 'awaiting_approval' THEN 0 ELSE 1 END, updated_at DESC`),
-    env.DB.prepare(`SELECT e.*, ${ART("e.series", "e.id")} AS art, (SELECT name FROM shows w WHERE w.slug = e.series) AS show_name FROM episodes e WHERE status IN ('queued','running','waiting') ORDER BY updated_at DESC`),
+    env.DB.prepare(`SELECT e.*, ${ART("e.series", "e.id")} AS art, (SELECT name FROM shows w WHERE w.slug = e.series) AS show_name FROM episodes e WHERE status IN ('queued','running','waiting','paused') ORDER BY updated_at DESC`),
     explainersOf(env),
     ideasOf(env),
     env.DB.prepare("SELECT slug, name, status, detail, run_by, updated_at FROM shows WHERE kind = 'series' AND status <> 'ready' ORDER BY updated_at DESC"),
     env.DB.prepare(`SELECT (SELECT COUNT(*) FROM posts WHERE status IN ('scheduled','uploading') OR (status = 'uploaded' AND slot_at > ?1)) AS planned,
-      (SELECT COUNT(*) FROM posts WHERE status = 'uploaded' AND slot_at <= ?1 AND slot_at > ?2) + (SELECT COUNT(*) FROM videos WHERE status = 'published' AND updated_at > ?2) AS posted`).bind(now(), since),
+      (SELECT COUNT(*) FROM posts WHERE status = 'uploaded' AND slot_at <= ?1 AND slot_at > ?2) + (SELECT COUNT(*) FROM videos v WHERE status = 'published' AND updated_at > ?2 AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.episode = 'explainer-' || v.id)) AS posted`).bind(now(), since),
     env.DB.prepare("SELECT slug, name, season, season_status, season_error FROM shows WHERE season_status IN ('draft','failed') ORDER BY season_asked DESC"),
   ]);
   const [pc, explainers, posts] = await Promise.all([pcStatus(env), attention(env), comingPosts(env)]);
@@ -200,18 +205,18 @@ async function home(env: Env, msg: string): Promise<Response> {
   // what has gone quiet moves from "Being made" to "Needs a hand"
   const chip = (cls: string, words: string) => `<p style="margin:6px 0"><span class="chip ${cls}">${words}</span></p>`;
   const cards = [
-    ...(running.results as unknown as EpisodeRow[]).map((e) => ({ silent: quiet(e, pc.signals), failed: false, html: runCard(e, pc) })),
+    ...(running.results as unknown as EpisodeRow[]).map((e) => ({ silent: quiet(e, pc.signals), failed: false, at: e.status === "running" ? "on" : e.status === "paused" ? "paused" : "line", html: runCard(e, pc) })),
     ...(making.results as any[]).map((t) => {
-      const silent = quietExplainer(t, pc.signals), on = t.status === "making";
-      return { silent, failed: false, html: `<div class="card"><h3><a href="${t.video ? `/videos/${t.video}` : `/topics/${t.id}`}">${esc(t.title)}</a></h3><small>Explainer</small>${silent ? chip("stopped", silent.chip) : chip(on ? "running" : "", on ? "Being made" : "In line")}${roadCard(whereTopic(t.status, t.progress, silent))}</div>` };
+      const silent = quietExplainer(t, pc.signals), on = t.status === "making", held = t.status === "paused", at = on ? "on" : held ? "paused" : "line";
+      return { silent, failed: false, at, html: `<div class="card"><h3><a href="${t.video ? `/videos/${t.video}` : `/topics/${t.id}`}">${esc(t.title)}</a></h3><small>Explainer</small>${silent ? chip("stopped", silent.chip) : chip(on ? "running" : "", on ? "Being made" : held ? "Paused" : "In line")}${roadCard(whereTopic(t.status, t.progress, silent))}${silent ? "" : explainerButton(t)}</div>` };
     }),
     ...(building.results as any[]).map((x) => {
       const silent = quiet(x, pc.signals), failed = x.status === "failed";
-      return { silent, failed, html: `<div class="card"><h3><a href="/projects/${esc(x.slug)}">${esc(x.name)}</a></h3><small>New show</small>${silent ? chip("stopped", silent.chip) : chip(failed ? "failed" : "running", failed ? "Failed" : "Being set up")}${roadCard(showWhere(x, pc))}</div>` };
+      return { silent, failed, at: x.status === "queued" ? "line" : "on", html: `<div class="card"><h3><a href="/projects/${esc(x.slug)}">${esc(x.name)}</a></h3><small>New show</small>${silent ? chip("stopped", silent.chip) : chip(failed ? "failed" : "running", failed ? "Failed" : "Being set up")}${roadCard(showWhere(x, pc))}</div>` };
     }),
   ];
   const moving = cards.filter((c) => !c.silent), silentCards = cards.filter((c) => c.silent).map((c) => c.html).join("");
-  const nReview = review.length + explainers.toReview, nMaking = moving.filter((c) => !c.failed).length;
+  const nReview = review.length + explainers.toReview, nMaking = moving.filter((c) => !c.failed && c.at !== "paused").length;
   const { planned, posted } = tally.results[0] as { planned: number; posted: number };
 
   const plan = (x: any) => `<div class="card"><h3><a href="/projects/${esc(x.slug)}">${esc(x.name)}</a></h3>${x.season_status === "draft" ? `<p><b>${esc(JSON.parse(x.season).title)}.</b> ${esc(JSON.parse(x.season).question)}</p><div class="row"><a class="btn main" href="/projects/${esc(x.slug)}">Read the story</a></div>` : `${chip("failed", "Failed")}<p>The story could not be planned. ${esc(x.season_error)}</p>`}</div>`;
@@ -223,14 +228,17 @@ async function home(env: Env, msg: string): Promise<Response> {
   const hero = `<section class="hero"><h1>${title}</h1><p><span class="live ${s.dot}"></span>${esc(s.text)}</p><div class="row">${cta}${["stuck", "soon"].includes(pc.state) && pc.button ? `<form method="post" action="/engine/start"><button class="btn alt">Start the cloud now</button></form>` : ""}</div></section>
     <div class="flow"><a href="#making"><b>${nMaking}</b>Being made</a><a href="#${nReview || !scripts.length ? "review" : "scripts"}"${nReview + scripts.length ? ' class="hot"' : ""}><b>${nReview + scripts.length}</b>To review</a><a href="/calendar"><b>${planned}</b>Scheduled</a><a href="/results"><b>${posted}</b>Posted, 30 days</a></div>`;
 
-  const making2 = moving.map((c) => c.html).join("");
+  const these = (at: string) => moving.filter((c) => c.at === at), making2 = these("on").map((c) => c.html).join("");
+  const more = (at: string, title: string, line: string) => { const own = these(at); return own.length ? `<details data-k="${at}" open><summary><b>${title}</b> <small>${own.length}</small></summary><p class="muted">${line}</p>${grid(own.map((c) => c.html).join(""))}</details>` : ""; };
   const grid = (x: string) => `<div class="grid">${x}</div>`;
   return page("Home", "/", `${live("top", hero)}
     ${live("work", `${drafts.length ? `<h2 id="plans">Stories waiting for your yes</h2>${grid(drafts.map(plan).join(""))}` : ""}${scripts.length ? `<h2 id="scripts">Scripts to read</h2>${grid(scripts.map((e) => runCard(e, pc)).join(""))}` : ""}<h2 id="review">To review</h2>${review.length || explainers.review ? grid(review.map((e) => runCard(e, pc)).join("") + explainers.review) : `<p class="muted">Nothing waiting for approval. Finished videos land here for you to watch.</p>`}
     ${stuck.length || silentCards || unplanned || explainers.problems ? `<h2>Needs a hand</h2>${grid(stuck.map((e) => runCard(e, pc)).join("") + silentCards + unplanned + explainers.problems)}` : ""}
-    <h2 id="making">Being made</h2>${making2 ? grid(making2) : `<p class="muted">Nothing is being made right now.</p>`}`)}
+    <h2 id="making">Being made</h2>${making2 ? grid(making2) : `<p class="muted">Nothing is being made right now.</p>`}
+    ${more("line", "Waiting", "One explainer and one episode are made side by side for each person. Two of the same kind go one after the other, so pause the one being made to let the next one start.")}
+    ${more("paused", "Paused", "These stay as they are until you press Resume.")}`)}
     ${ideas.results.length ? `<h2>Ideas ready to make</h2>${ideaCards((ideas.results as any[]).slice(0, 3))}` : ""}
-    <h2>Going out next</h2>${posts ? `<div class="list">${posts}</div>` : `<p class="muted">Nothing is scheduled. Approve a video and it takes the next free posting time.</p>`}
+    <h2>Going out next</h2>${posts ? `<div class="list">${posts}</div>` : `<p class="muted">Nothing is in the publishing queue. <a href="/calendar#choose">Choose videos to publish</a>.</p>`}
     ${await spendHtml(env)}${await budgetHtml(env)}`, { msg, heading: false, poll: cards.length ? 10 : 60 });
 }
 
@@ -243,7 +251,7 @@ const PER_PAGE = 100;
 /** What should be moving but has gone quiet. It can't write its own line below, so it is shown above them. */
 async function quietNow(env: Env, refs: string): Promise<string> {
   const heard = await signals(env), [eps, tops, shows] = await env.DB.batch([
-    env.DB.prepare("SELECT id, title, status, detail, run_by, updated_at FROM episodes WHERE status IN ('queued','running')"), explainersOf(env),
+    env.DB.prepare("SELECT id, title, status, detail, run_by, updated_at FROM episodes WHERE status IN ('queued','running','waiting')"), explainersOf(env),
     env.DB.prepare("SELECT slug, name, status, detail, run_by, updated_at FROM shows WHERE kind = 'series' AND status IN ('queued','building','painting')")]);
   const found = [
     ...(refs.includes("e") ? (eps.results as unknown as EpisodeRow[]).map((e) => ({ href: `/episodes/${encodeURIComponent(e.id)}`, title: e.title || e.id, q: quiet(e, heard) })) : []),

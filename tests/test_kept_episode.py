@@ -74,6 +74,7 @@ def test_the_video_is_drawn_again_only_when_something_it_is_made_of_changed(made
 @pytest.mark.parametrize("what, gone, left", [
     ("voices", {"voices": 5, "drawn.txt": 1, "short 1.mp4": 1}, ["ready.json", "shorts.json", "episode.mp4"]),
     ("voices:abbu", {"voices": 3, "drawn.txt": 1, "short 1.mp4": 1}, ["ready.json", "episode.mp4"]),
+    ("pictures", {"voices": 0, "drawn.txt": 1, "short 1.mp4": 1}, ["ready.json", "shorts.json"]),
     ("drawing", {"voices": 0, "drawn.txt": 1, "short 1.mp4": 1}, ["ready.json", "shorts.json"]),
     ("shorts", {"voices": 0, "short 1.mp4": 1, "shorts.json": 1}, ["ready.json", "drawn.txt", "episode.mp4"]),
 ])
@@ -84,6 +85,41 @@ def test_redo_takes_out_one_part_and_never_the_script(made, what, gone, left):
     assert sum(n.startswith("voices/") for n in names) == gone.pop("voices")
     assert {n for n in names if not n.startswith("voices/")} == set(gone)
     assert all((made / n).exists() for n in left) and not any((made / n).exists() for n in names)
+
+
+def test_redo_the_pictures_takes_out_what_was_added_around_the_talk_and_keeps_the_writers_own(made):
+    plain = json.loads(json.dumps(EP))
+    plain["scenes"][0]["lines"][0] |= {"sound": "glass", "show": {"phone": {"from": "Ammu", "text": "x"}}}
+    (made / "for-owner.json").write_text(json.dumps({"v": "1", "episode": {**plain}}), encoding="utf-8")
+    ep = json.loads(json.dumps(plain)) | {"dressed": True, "prepared_from": "s"}
+    ep["scenes"][0] |= {"music": "tense", "time": "night", "crowd": 2}
+    ep["scenes"][0]["lines"][1] |= {"sound": "thud", "show": {"force": "fire", "until": 1}, "act": {"do": "hug"}, "holds": {"Abbu": "cup"}}
+    (made / "ready.json").write_text(json.dumps(ep), encoding="utf-8")
+    kept.take_out(made, "pictures")
+    now = json.loads((made / "ready.json").read_text(encoding="utf-8"))
+    assert "dressed" not in now and now["prepared_from"] == "s" and set(now["scenes"][0]) == {"place", "lines"}
+    assert now["scenes"][0]["lines"][0] == plain["scenes"][0]["lines"][0]
+    assert {k: v for k, v in now["scenes"][0]["lines"][1].items() if v} == EP["scenes"][0]["lines"][1]
+
+
+def test_a_redo_never_checks_the_script_again_even_when_the_rules_changed(made, monkeypatch):
+    (made / "episode.json").write_text(json.dumps(EP), encoding="utf-8")
+    r = Runner(made / "episode.json", made, [], sleep=lambda s: None, dashboard=Dash(), show="series/bangla-comedy")
+    monkeypatch.setattr(r, "run", lambda args: pytest.fail("asked an AI"))
+    kept.take_out(made, "drawing")
+    assert r.prepare_step() and not (made / kept.SAME_SCRIPT).exists()
+    from autopilot.sitcom.prepare import prepare
+    bible = Path("series/bangla-comedy/bible.md").read_text(encoding="utf-8")
+    assert prepare(None, EP, bible, CAST, made, show=r._show(), log=lambda m: None)["scenes"] == EP["scenes"]  # nor at the next turn
+
+
+def test_a_new_cut_gives_new_shorts_that_have_to_be_approved_again(made):
+    assert kept.cut(made) == 0
+    kept.take_out(made, "shorts")
+    assert kept.cut(made) == 0
+    kept.take_out(made, "drawing")
+    kept.take_out(made, "pictures")
+    assert kept.cut(made) == 2
 
 
 def test_one_characters_name_never_takes_out_anothers_recordings(made):

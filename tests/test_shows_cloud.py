@@ -224,14 +224,45 @@ def test_check_says_whether_anything_waits_and_an_unreachable_dashboard_is_an_er
         cloud.check(Down())
 
 
-def test_a_named_persons_run_leaves_posting_alone_and_counts_its_own_allowance(world, monkeypatch):
-    monkeypatch.setenv("YOUTUBE_CHANNELS", "{}")
+def test_a_named_persons_run_counts_its_own_allowance(world):
     dash = FakeDash([{"id": "a", "status": "approved"}])
-    assert cloud.check(dash, "rai") is False and cloud.check(dash) is True  # posting is the owner's run, so nothing goes up twice
     e = engine(world, dash, person="rai")
-    e.post = lambda: pytest.fail("posted twice")
     assert e.main() == 0
     assert "shows/usage-rai" in e.storage.fetched and "shows/usage" not in e.storage.fetched
+
+
+def test_making_videos_never_publishes_and_publishing_looks_only_for_what_is_due(world, monkeypatch):
+    monkeypatch.delenv("YOUTUBE_CHANNELS", raising=False)
+    e = engine(world, FakeDash())
+    e.post = lambda: pytest.fail("published from the wrong job")
+    assert e.main() == 0
+
+    class Posts:
+        def __init__(self, shows, **todo):
+            self.shows, self.todo, self.asked = shows, todo, []
+
+        def _call(self, path, body=None, timeout=15):
+            self.asked.append(path)
+            return {"shows": self.shows} if path == "/api/youtube" else self.todo
+    nothing = Posts([])
+    assert cloud.due(nothing) is False and nothing.asked == ["/api/youtube"]
+    assert cloud.due(Posts(["explainers"], due=[{"id": 1}])) is True
+    assert cloud.due(Posts(["com"], live=[{"stats_at": ""}])) is True
+    assert cloud.due(Posts(["com"], live=[{"stats_at": datetime.now(timezone.utc).isoformat()}])) is False
+
+
+def test_publishing_fetches_the_approved_file_itself(world, monkeypatch):
+    from autopilot import youtube
+    monkeypatch.delenv("YOUTUBE_CHANNELS", raising=False)
+    got = []
+    e = engine(world, FakeDash())
+    e.dash._call = lambda path, body=None, timeout=15: {"shows": ["explainers"]} if path == "/api/youtube" else {"due": [
+        {"episode": "explainer-4", "n": 0, "file_key": "videos/4/video.mp4"}, {"episode": "ep", "n": 1}]}
+    e.storage.get = lambda key, file: got.append((key, file.as_posix()))
+    e.storage.fetch = lambda key, dest: got.append((key, dest.as_posix()))
+    monkeypatch.setattr(youtube, "run", lambda dash: "")
+    e.post()
+    assert got == [("videos/4/video.mp4", "out/explainer-4/video.mp4"), ("shows/out/ep", "out/ep")]
 
 
 def test_a_person_without_keys_is_skipped_quietly(monkeypatch, capsys):

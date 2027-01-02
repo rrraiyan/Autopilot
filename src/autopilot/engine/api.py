@@ -66,10 +66,10 @@ class Api:
     def update_video(self, video_id: int, **fields) -> None:
         self._call("POST", f"/api/videos/{video_id}", fields)
 
-    def used(self, video_id: int, usage: list[dict]) -> None:
-        """What this video has used so far of its maker's free allowance."""
+    def used(self, video_id: int, usage: list[dict]) -> dict:
+        """What this video has used so far of its maker's free allowance. The answer says whether Pause was pressed: {"pause": true}"""
         from autopilot import catalog
-        self._call("POST", "/api/engine", {"run": video_id, "usage": usage, "keys": catalog.keys_present(os.environ)})
+        return self._call("POST", "/api/engine", {"run": video_id, "usage": usage, "keys": catalog.keys_present(os.environ)})
 
     def improvement(self, video_id: int) -> dict:
         """What was asked on the Fix scenes page: {"topic_id", "profile", "round", "asks": {"shots": [...]}, "files": [...]}"""

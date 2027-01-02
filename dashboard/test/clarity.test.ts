@@ -32,13 +32,6 @@ describe("the dashboard says what happened", () => {
     expect(await (await get("/episodes/ep1")).text()).not.toContain("hasn't been sent here");
   });
 
-  it("names a posting row that was left out, and does not for full or empty rows", async () => {
-    await engine("/api/shows/clear-show", { name: "Clear", status: "ready" });
-    const base = { name: "Clear", days0: "daily", time0: "13:00", type0: "short" };
-    expect(location(await post("/projects/clear-show/settings", { ...base, days1: "fri", time1: "" })).searchParams.get("msg")).toContain("Posting row 2 was left out");
-    expect(location(await post("/projects/clear-show/settings", base)).searchParams.get("msg")).not.toContain("left out");
-  });
-
   it("gives a show added by the PC the usual posting times, and never resets edited ones", async () => {
     await engine("/api/shows/clear-show", { name: "Clear", status: "ready" });
     const slots = async () => JSON.parse((await env.DB.prepare("SELECT slots FROM shows WHERE slug = 'clear-show'").first<{ slots: string }>())!.slots);

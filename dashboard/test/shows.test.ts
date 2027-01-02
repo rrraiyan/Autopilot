@@ -31,12 +31,11 @@ describe("shows", () => {
     expect([old.status, old.headers.get("location")]).toEqual([301, "/projects/night-guard"]);
   });
 
-  it("settings save name, look, channel and posting slots, and flag the PC only for show changes", async () => {
+  it("settings save name, look and channel, and flag the PC only for show changes", async () => {
     await engine("/api/shows/night-guard", { name: "Night Guard", genre: "horror", status: "ready", look: "ink" });
-    await post("/projects/night-guard/settings", { name: "Night Guard", look: "ink", language: "bangla", youtube: "@ng",
-      days0: "daily", time0: "13:00", type0: "short", days1: "fri", time1: "25:00", type1: "video", days2: "", time2: "", type2: "short" });
+    await post("/projects/night-guard/settings", { name: "Night Guard", look: "ink", language: "bangla", youtube: "@ng" });
     let s: any = await env.DB.prepare("SELECT * FROM shows WHERE slug = 'night-guard'").first();
-    expect([s.youtube, s.settings_dirty, JSON.parse(s.slots)]).toEqual(["@ng", 0, [{ days: "daily", time: "13:00", type: "short" }]]);
+    expect([s.youtube, s.settings_dirty, JSON.parse(s.slots).length]).toEqual(["@ng", 0, 3]); // publishing times have their own page
     expect(await get("/projects/night-guard")).toContain("Every day at 13:00: a Short");
     await post("/projects/night-guard/settings", { name: "Night Guard", look: "watercolour", language: "bangla" });
     s = await env.DB.prepare("SELECT * FROM shows WHERE slug = 'night-guard'").first();

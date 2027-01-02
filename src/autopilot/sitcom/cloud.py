@@ -1,7 +1,9 @@
 """The shows engine on GitHub's computers: does what the PC watcher does, once, then stops.
 
     python -m autopilot.sitcom.cloud check    # is anything waiting? prints work=true or work=false (standard library only)
-    python -m autopilot.sitcom.cloud run      # do it: shows, stories, Continue, Start over, ideas, posting
+    python -m autopilot.sitcom.cloud run      # do it: shows, stories, Continue, Start over, ideas
+    python -m autopilot.sitcom.cloud due      # has YouTube anything to get or to tell? prints work=true or work=false
+    python -m autopilot.sitcom.cloud publish  # uploads what is due, on its own so that it never waits for a video being made
 
 A cloud machine starts empty and lasts at most six hours, so everything a run needs lives in the project's private storage
 (the same S3_* settings as the explainers) and is saved there every few minutes:
@@ -32,11 +34,13 @@ import time
 from pathlib import Path
 
 from autopilot import ended, parts
+from autopilot.pausing import Pause, PauseAsked
 from autopilot.sitcom import dashboard as pc
 
 S3_KEYS = ("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
 AWS_PATIENCE = {"AWS_RETRY_MODE": "standard", "AWS_MAX_ATTEMPTS": "8"}  # as in engine/make.py; kept here too because `check` runs before anything is installed
 RUN_ID = re.compile(r"(?!\.+$)[A-Za-z0-9._-]{1,80}")
+FIGURES_EVERY = 6 * 3600  # seconds between looks at a published video's views
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,60}")
 HOURS = 5.0  # GitHub ends a job at six hours; the rest is for saving
 LAST_START = 20 * 60  # no new piece of work with less than this left
@@ -46,6 +50,7 @@ SILENT = 60 * 60  # a run marked running that has said nothing for this long was
 WAITING = "Waiting for a free daily allowance (voices reset at 14:00 Dhaka time). It continues by itself."
 NO_DASHBOARD = "The dashboard stopped answering{why}, so the cloud paused. It continues by itself at the cloud's next check."
 NO_STORAGE = "The cloud's file storage did not answer. Press Continue to go on from where it stopped."
+PAUSED = "Everything finished so far is kept. Press Resume to go on."
 OUT_OF_TIME = "This cloud session's time ran out. The next one continues by itself."
 
 
@@ -58,8 +63,9 @@ class StorageError(Exception):
 
 
 class Clock:
-    def __init__(self, hours: float = HOURS, now=time.monotonic, sleep=time.sleep):
-        self._now, self._sleep = now, sleep
+    def __init__(self, hours: float = HOURS, now=time.monotonic, sleep=None):
+        self.pause = Pause()  # pressed on the dashboard, for the episode being worked on
+        self._now, self._sleep = now, sleep or self.pause.sleep  # a pause ends a wait too
         self.end = now() + hours * 3600
 
     def left(self) -> float:
@@ -125,6 +131,11 @@ class Storage:
         for name in names:
             self._aws("rm", self._url(f"{key}/{name}"))
 
+    def get(self, key: str, file: Path) -> None:
+        if not file.exists():
+            file.parent.mkdir(parents=True, exist_ok=True)
+            self._aws("cp", self._url(key), str(file))
+
     def put(self, file: Path, key: str) -> None:
         self._aws("cp", str(file), self._url(key), "--content-type", "video/mp4")
 
@@ -160,18 +171,24 @@ def make_runner(episode: Path, out: Path, dash, show: Path, clock: Clock):
             start = self.log_path.stat().st_size if self.log_path.exists() else 0
             with self.log_path.open("a", encoding="utf-8") as f:
                 try:
-                    r = subprocess.run([sys.executable, "-m", *args], stdout=f, stderr=subprocess.STDOUT, timeout=max(1, clock.left()))
+                    r = clock.pause.run([sys.executable, "-m", *args], stdout=f, stderr=subprocess.STDOUT, timeout=max(1, clock.left()))
                 except subprocess.TimeoutExpired:
                     raise Paused(OUT_OF_TIME) from None
             return r.returncode, tail_of(self.log_path, start)
+
+        def log(self, msg):
+            if msg.startswith("paint:"):  # painting is done in this process, one picture after the other
+                clock.pause.check()
+            super().log(msg)
 
     return CloudRunner(episode, out, [], sleep=clock.sleep, dashboard=dash, show=show.as_posix())
 
 
 class Engine:
-    def __init__(self, dash, storage: Storage, clock: Clock, runner=make_runner, run=subprocess.run, claude: bool = True, person: str = ""):
+    def __init__(self, dash, storage: Storage, clock: Clock, runner=make_runner, run=None, claude: bool = True, person: str = ""):
         self.person, self.usage = person, f"shows/usage-{person}" if person else "shows/usage"
-        self.dash, self.storage, self.clock, self._runner, self._run, self.claude = dash, storage, clock, runner, run, claude
+        self.dash, self.storage, self.clock, self._runner, self._run, self.claude = dash, storage, clock, runner, run or subprocess.run, claude
+        self._writers = run or clock.pause.run  # the writers' room can be paused
         self.current: str | None = None  # the run being worked on, saved by the background thread
         self._cast: Path | None = None  # and its show's cast file
         self.seen: set[tuple] = set()  # each piece of work is tried once per job, so one that cannot start never loops
@@ -214,7 +231,10 @@ class Engine:
         last = time.monotonic()
         while True:
             from autopilot import catalog
-            self.dash._call("/api/engine", {"detail": "cloud", "working": self.current or "", "usage": usage.today(), "keys": catalog.keys_present(os.environ)})
+            at = self.current
+            said = self.dash._call("/api/engine", {"detail": "cloud", "working": at or "", "usage": usage.today(), "keys": catalog.keys_present(os.environ)})
+            if at and at == self.current and (said or {}).get("pause"):
+                self.clock.pause.ask()
             self.show_parts()
             if time.monotonic() - last > SAVE_EVERY:
                 last = time.monotonic()
@@ -284,12 +304,13 @@ class Engine:
 
     def _timed(self, *args, **kw):
         try:
-            return self._run(*args, timeout=max(1, self.clock.left()), **kw)
+            return self._writers(*args, timeout=max(1, self.clock.left()), **kw)
         except subprocess.TimeoutExpired:
             raise Paused(OUT_OF_TIME) from None
 
     def _work(self, run_id: str, job) -> None:
         from autopilot.sitcom.run import FOR_OWNER
+        self.clock.pause.clear()
         self.current = run_id
         ended.take("episode", run_id, began=self.began)
         if url := ended.run_url():
@@ -305,6 +326,10 @@ class Engine:
             self.parked.add(run_id)
             self.failed += 1
             self.dash.report(run_id, status="waiting", detail=NO_DASHBOARD.format(why=f" ({e})" if str(e) else ""), log_append=f"cloud: paused, the dashboard did not answer ({e})")
+        except PauseAsked:  # not parked: when Resume comes during this job, this job takes it up again
+            self.seen = {k for k in self.seen if k[:2] != ("episode", run_id)}
+            self.dash.report(run_id, status="paused", detail=PAUSED, log_append="cloud: paused, as asked on the dashboard")
+            print("cloud: an episode is paused, as its owner asked", flush=True)
         except Paused as e:
             self.parked.add(run_id)
             self.dash.report(run_id, status="waiting", detail=str(e), log_append=f"cloud: {e}")
@@ -350,6 +375,7 @@ class Engine:
     # ---- shows ----
 
     def show(self, s: dict) -> None:
+        self.clock.pause.clear()  # one that came too late for the episode before
         slug = s["slug"]
         made = self._show_parts(slug)
         try:
@@ -401,9 +427,17 @@ class Engine:
         for slug, v in channels.items():
             (youtube.HOME / f"{slug}.json").write_text(json.dumps({"refresh_token": v["refresh_token"]}), encoding="utf-8")
         todo = self.dash._call(f"/api/posts?shows={','.join([*channels, *youtube.from_dashboard(self.dash)])}") or {}
-        for run_id in {str(p.get("episode")) for p in todo.get("due", [])}:
-            if RUN_ID.fullmatch(run_id):
-                self.storage.fetch(f"shows/out/{run_id}", Path("out", run_id))
+        for p in todo.get("due", []):
+            run_id, key = str(p.get("episode")), str(p.get("file_key") or "")
+            try:
+                if not RUN_ID.fullmatch(run_id):
+                    continue
+                if key:
+                    self.storage.get(key, Path("out", run_id, Path(key).name))
+                elif not Path("out", run_id).exists():
+                    self.storage.fetch(f"shows/out/{run_id}", Path("out", run_id))
+            except StorageError:  # said on the dashboard when it is its turn; the other videos still go out
+                print("cloud: a video's file could not be fetched", flush=True)
         youtube.run(self.dash)
 
     # ---- the job ----
@@ -415,8 +449,6 @@ class Engine:
         beat = threading.Thread(target=self.background, args=(stop,), daemon=True)
         beat.start()
         try:
-            if not self.person:
-                self.post()
             if self.claude:
                 try:
                     if not self.person:
@@ -474,7 +506,16 @@ def posts(dash) -> bool:
 
 def check(dash, person: str = "") -> bool:
     shows, episodes = waiting_work(dash)
-    return bool(shows or episodes) or not person and bool(os.environ.get("YOUTUBE_CHANNELS") or posts(dash))
+    return bool(shows or episodes)
+
+
+def due(dash) -> bool:
+    """Is there a video to upload, or are a published one's figures old?"""
+    if os.environ.get("YOUTUBE_CHANNELS"):
+        return True
+    shows = (dash._call("/api/youtube") or {}).get("shows", [])
+    todo = (dash._call(f"/api/posts?shows={','.join(shows)}") or {}) if shows else {}
+    return bool(todo.get("due")) or any(pc.age(p.get("stats_at")) > FIGURES_EVERY for p in todo.get("live", []))
 
 
 def knows(dash, person: str) -> bool:
@@ -486,7 +527,7 @@ def knows(dash, person: str) -> bool:
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     dash = pc.Dashboard(patient=True)
-    if argv not in (["check"], ["run"]):
+    if argv not in (["check"], ["run"], ["due"], ["publish"]):
         print(__doc__)
         return 2
     if not dash.on:
@@ -494,6 +535,9 @@ def main(argv=None) -> int:
         return 2
     person = os.environ.get("DASHBOARD_PERSON", "")
     try:
+        if argv == ["due"]:
+            print(f"work={'true' if due(dash) else 'false'}")
+            return 0
         if argv == ["check"]:
             if person and os.environ.get("KEYS_READY") == "false":  # not set up yet is not a failure
                 print("cloud: this person's Claude or Gemini key is not added yet\nwork=false")
@@ -507,6 +551,10 @@ def main(argv=None) -> int:
         if not storage.on:
             print("The S3_* storage settings are not all set")
             return 2
+        if argv == ["publish"]:
+            engine = Engine(dash, storage, Clock())
+            engine.post()
+            return 1 if engine.failed else 0
         return Engine(dash, storage, Clock(), person=person,
                       claude=bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") and os.environ.get("GEMINI_API_KEY"))).main()
     except (ConnectionError, StorageError) as e:  # both are our own words

@@ -50,6 +50,7 @@ jobs:
       # an improvement waits only for the same video's, so it never cancels or delays a video being made
       group: engine-make-${{ needs.look.outputs.person }}${{ needs.look.outputs.improve_video && format('-improve-{0}', needs.look.outputs.improve_video) || '' }}
       cancel-in-progress: false
+      queue: max  # every explainer asked for waits its turn; by default GitHub keeps one waiting and cancels the one before it
     steps:
       - uses: actions/checkout@v4  # first, so that the last step can always say how the run ended
       - name: Whose keys

@@ -5,7 +5,8 @@ import { deleteImproveKeys, improveCancel, improveCard, improveGood, improvement
 import { stepsPanel } from "./log";
 import { choicesPanel, exact, Issue, issueItems, Parts, partKeys, plainRun, scriptStands, stagesPanel } from "./stages";
 import { deleteKeys, signedUrl } from "./store";
-import { when } from "./posts";
+import { costs, PAUSED, pausing } from "./pause";
+import { afterApproval, explainerPieces, explainerRef, publishesItself, publishPanel, releaseExplainer, when } from "./posts";
 import { runnerName, runnerOf } from "./runners";
 import { EXPLAINERS, hear, verdictCard } from "./rules";
 import { ASKED, Quiet, quietExplainer, signals } from "./signal";
@@ -15,8 +16,8 @@ import { plain } from "./words";
 
 
 export const VIDEO_WORDS: Record<string, string> = {
-  making: "Being made", needs_attention: "Needs attention", awaiting_approval: "Ready for your approval",
-  approved: "Approved, ready to upload", rejected: "Rejected", published: "Published",
+  making: "Being made", paused: "Paused", needs_attention: "Needs attention", awaiting_approval: "Ready for your approval",
+  approved: "Approved", rejected: "Rejected", published: "Published",
 };
 const statusWords = (s: string): string => VIDEO_WORDS[s] ?? s;
 
@@ -62,6 +63,7 @@ interface VideoRow {
   files: string;
   youtube_url: string;
   note: string;
+  pause?: string;
   ai_calls: number;
   minutes: number;
   topic?: string;  // the topic's title, where the query asks for it
@@ -85,7 +87,7 @@ const partsOf = (v: unknown): Parts => { const p = jsonOr<any>(String((v as any)
 function ways(v: VideoRow, silent = false): { goOn: boolean; voice: boolean; again: boolean } {
   const open = !(v as any).improve, script = scriptStands(jsonOr<any>(v.script, {}), issuesOf(v.issues)), parts = partsOf(v), files = jsonOr<FileEntry[]>(v.files, []);
   const spoken = Boolean(parts.voice || parts.takes?.length || files.some(watchable)), stopped = v.status === "needs_attention" || (silent && v.status === "making");
-  return { goOn: open && stopped && script, voice: open && script && spoken && (stopped || v.status === "awaiting_approval"), again: open && stopped };
+  return { goOn: open && (v.status === "paused" || (stopped && script)), voice: open && script && spoken && (stopped || v.status === "awaiting_approval"), again: open && stopped };
 }
 /** Whether this video waits for the cloud to go on with it. */
 const resumes = (t: { status?: string; resume?: string } | null, id: number): boolean => t?.status === "approved" && jsonOr<any>(t.resume ?? "", {}).video === id;
@@ -114,6 +116,7 @@ export function whereTopic(status: string, progress = "", silent: Quiet | null =
   if (silent) return { ...whereTopic(status, progress), mood: "stop", now: silent.text };
   if (status === "making") { const p = PROGRESS.find(([re]) => re.test(progress ?? "")); return { steps, at: p?.[1] ?? 1, mood: "go", now: p?.[2] ?? (progress || "The cloud has started on it.") }; }
   if (status === "made") return { steps, at: 5, mood: "done", now: "Ready." };
+  if (status === "paused") { const p = progress ? whereTopic("making", progress) : null; return { steps, at: p?.at ?? 0, mood: "wait", now: PAUSED }; }
   if (status === "failed") return { steps, at: 1, mood: "stop", now: "It stopped before it was finished." };
   return { steps, at: 0, mood: "wait", now: "In line. The cloud hasn't started on it yet." };
 }
@@ -136,11 +139,11 @@ const topicStop = (a: Activity): number => Number(a.stage) || 0;
 async function topicPage(env: Env, id: number, msg: string): Promise<Response> {
   const [t, v] = await Promise.all([env.DB.prepare(`SELECT t.*, ${ASKED} AS asked FROM topics t WHERE id = ?`).bind(id).first<any>(), env.DB.prepare("SELECT id, status FROM videos WHERE topic_id = ? ORDER BY id DESC LIMIT 1").bind(id).first<{ id: number; status: string }>()]);
   if (!t) return notFound("/topics", "See all topics");
-  if (v && (!["approved", "proposed"].includes(t.status) || resumes(t, v.id))) return redirect(`/videos/${v.id}`, msg);
-  const rows = await activityOf(env, `t:${id}`), open = ["approved", "proposed"].includes(t.status), silent = quietExplainer(t, await signals(env));
+  if (v && (!(["approved", "proposed"].includes(t.status) || (t.status === "paused" && v.status !== "paused")) || resumes(t, v.id))) return redirect(`/videos/${v.id}`, msg);
+  const rows = await activityOf(env, `t:${id}`), open = ["approved", "proposed"].includes(t.status), held = t.status === "paused", silent = quietExplainer(t, await signals(env));
   return page(t.title, "/topics", `<p><span class="chip${silent ? " stopped" : ""}">${silent ? silent.chip : open ? "In line" : esc(String(t.status).replace(/^./, (c) => c.toUpperCase()))}</span> <small>Explainer</small></p>
     ${live("where", t.status === "rejected" ? `<p class="muted">This topic was removed.</p>` : panel(whereTopic(t.status, "", silent), reached(rows, t.created_at, topicStop), open ? `<p>${esc(await topicWait(env, t))}</p>` : ""))}
-    ${open ? `<div class="row">${button(`/topics/${id}/now`, "Make now", "main")}${button(`/topics/${id}/reject`, "Remove", "quiet")}</div>` : ""}
+    ${open ? `<div class="row">${button(`/topics/${id}/now`, "Make now", "main")}${t.status === "approved" ? button(`/topics/${id}/pause`, "Pause") : ""}${button(`/topics/${id}/reject`, "Remove", "quiet")}</div>` : held ? `<div class="row">${button(`/topics/${id}/now`, "Resume", "main")}${button(`/topics/${id}/reject`, "Remove", "quiet")}</div>` : ""}
     ${talk(rows, `/topics/${id}/comment`, { hint: "Before it is started, your comments are added to the notes the writer reads." })}
     ${t.detail ? `<h2>Your notes</h2><p class="pre">${esc(t.detail)}</p>` : ""}`, { msg, poll: open || t.status === "making" ? 10 : undefined, back: ["/topics", "Ideas"] });
 }
@@ -157,7 +160,7 @@ async function topicComment(request: Request, env: Env, id: number, who: string)
     kept = "Added to the notes the writer reads.";
   }
   const w = whereTopic(t.status, jsonOr<any>(v?.metadata ?? "", {}).progress, quietExplainer({ ...t, video: v?.id, updated_at: v?.updated_at }, await signals(env)));
-  const status = open ? `It's in line and hasn't been started. ${await topicWait(env, t)}` : t.status === "making" ? `It's on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now} I can't say exactly when it will be ready.` : going ? `It waits for the cloud to go on with it. ${await topicWait(env, t)}` : v?.status === "needs_attention" ? "It stopped, and a comment doesn't start it again. Use the buttons under \"What happened\" above." : v ? `${statusWords(v.status)}.` : "This topic is closed.";
+  const status = open ? `It's in line and hasn't been started. ${await topicWait(env, t)}` : t.status === "making" ? `It's on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now} I can't say exactly when it will be ready.` : v?.status === "paused" && !going ? PAUSED : going ? `It waits for the cloud to go on with it. ${await topicWait(env, t)}` : v?.status === "needs_attention" ? "It stopped, and a comment doesn't start it again. Use the buttons under \"What happened\" above." : v ? `${statusWords(v.status)}.` : t.status === "paused" ? PAUSED : "This topic is closed.";
   await env.DB.batch([hear(env, EXPLAINERS, `t:${id}`, who, "comment", text), noteStatement(env, `t:${id}`, "comment", text, { author, at }), noteStatement(env, `t:${id}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(at) + 1).toISOString() })]);
   return redirect(back, "Comment added.", "#comments");
 }
@@ -185,13 +188,13 @@ export async function handlePages(request: Request, env: Env, who = ""): Promise
   if (!f) return new Response("Bad form", { status: 400 });
   if ((m = /^\/videos\/(\d+)\/improve\/good$/.exec(path))) return improveGood(env, Number(m[1]), f);
   if ((m = /^\/videos\/(\d+)\/improve\/cancel$/.exec(path))) return improveCancel(env, Number(m[1]), who);
-  if ((m = /^\/videos\/(\d+)\/(approve|reject|edit|publish)$/.exec(path))) return videoAction(env, Number(m[1]), m[2], f, who);
-  if ((m = /^\/videos\/(\d+)\/(continue|voice|again|stay)$/.exec(path))) return goOn(env, Number(m[1]), m[2], who);
+  if ((m = /^\/videos\/(\d+)\/(approve|reject|edit|publish|clear)$/.exec(path))) return videoAction(env, Number(m[1]), m[2], f, who);
+  if ((m = /^\/videos\/(\d+)\/(continue|voice|again|stay|pause)$/.exec(path))) return goOn(request, env, Number(m[1]), m[2], who);
   if ((m = /^\/videos\/(\d+)\/improve(?:\/price)?$/.exec(path))) return improveSubmit(env, Number(m[1]), f, who);
   if ((m = /^\/videos\/(\d+)\/improve\/(undo|use)$/.exec(path))) return improveUse(env, Number(m[1]), m[2] === "undo" ? "original" : "improved", who);
   if (path === "/topics/add") return topicAdd(env, f, who);
-  if ((m = /^\/topics\/(\d+)\/(approve|reject|next|now)$/.exec(path))) {
-    if (m[2] !== "reject") await env.DB.prepare("UPDATE topics SET asked_by = ? WHERE id = ?").bind(runnerOf(who), Number(m[1])).run();
+  if ((m = /^\/topics\/(\d+)\/(approve|reject|next|now|pause)$/.exec(path))) {
+    if (!["reject", "pause"].includes(m[2])) await env.DB.prepare("UPDATE topics SET asked_by = ? WHERE id = ?").bind(runnerOf(who), Number(m[1])).run();
     return topicAction(request, env, Number(m[1]), m[2], f, who);
   }
   if ((m = /^\/comments\/([^/]+)\/(approve|reject|edit)$/.exec(path))) {
@@ -211,7 +214,7 @@ export async function attention(env: Env): Promise<{ review: string; problems: s
   const settings = await getSettings(env);
   const [attn, waiting, replies, runs, approved, empty] = await db.batch([
     // one that is being made again, or waits to be, needs nothing from anyone
-    db.prepare(`${WITH_TOPIC} WHERE status = 'needs_attention' AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.id = v.topic_id AND (t.status = 'making' OR (t.status = 'approved' AND t.priority > 0))) AND NOT EXISTS (SELECT 1 FROM videos w WHERE w.topic_id = v.topic_id AND w.topic_id > 0 AND w.id > v.id) ORDER BY id DESC`),
+    db.prepare(`${WITH_TOPIC} WHERE status = 'needs_attention' AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.id = v.topic_id AND (t.status IN ('making','paused') OR (t.status = 'approved' AND t.priority > 0))) AND NOT EXISTS (SELECT 1 FROM videos w WHERE w.topic_id = v.topic_id AND w.topic_id > 0 AND w.id > v.id) ORDER BY id DESC`),
     db.prepare(`${WITH_TOPIC} WHERE status = 'awaiting_approval' ORDER BY id DESC`),
     db.prepare("SELECT * FROM comments WHERE reply_status IN ('drafted','posting','failed') ORDER BY published_at"),
     db.prepare("SELECT * FROM runs WHERE status = 'failed'"),
@@ -268,7 +271,9 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
     const link = await signedUrl(env, f.key);
     if (link) players += `<figure style="margin:0 0 16px"><video controls playsinline preload="metadata" src="${esc(link)}"></video>${files.filter(watchable).length > 1 ? `<figcaption><small>${esc(({ long: "The video", reel: "Reel", short: "Short" } as Record<string, string>)[String(f.role)] ?? String(f.role).replace(/^./, (c) => c.toUpperCase()))}</small></figcaption>` : ""}</figure>`;
   }
-  const open = v.status !== "published" && v.status !== "rejected", making = v.status === "making", issues = issuesOf(v.issues), parts = partsOf(v);
+  const auto = !["approved", "published", "rejected", "making"].includes(v.status) && (await publishesItself(env, "explainers"));
+  const hold = auto ? `<button class="quiet" name="hold" value="1">Approve, don't publish</button>` : "";
+  const open = v.status !== "published" && v.status !== "rejected", making = v.status === "making", paused = v.status === "paused", issues = issuesOf(v.issues), parts = partsOf(v);
   const topic = await env.DB.prepare(`SELECT t.*, ${ASKED} AS asked FROM topics t WHERE id = ?`).bind(v.topic_id).first<any>(), waits = open && !making && resumes(topic, id);
   const title = String(meta.title || topic?.title || videoTitle(v)), playable = files.some(watchable);
   const rows = await activityOf(env, `t:${v.topic_id}`), started = String((v as any).created_at);
@@ -276,8 +281,9 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
   let body = `${players || (making ? "" : open ? "" : `<p class="msg">The video files were deleted when this was closed.</p>`)}<h1>${esc(title)}</h1>
 <p>${waits ? `<span class="chip">In line to go on</span>` : silent ? `<span class="chip stopped">${silent.chip}</span>` : `<span class="chip ${esc(v.status)}">${esc(statusWords(v.status))}</span>`} <small>Explainer</small></p>`;
   if (v.note) body += `<p>Note: ${esc(v.note)}</p>`;
-  const w = whereTopic("making", meta.progress, silent);
-  if (making) body += live("where", panel(silent ? { ...w, now: `It seems to have stopped at step ${w.at + 1} of ${w.steps.length}: ${w.steps[w.at].name.toLowerCase()}.` } : w, reached(rows, started, topicStop), silent ? "" : `<p class="muted">You can close this page. The finished video appears on Home.</p>`, false));
+  const w = whereTopic(paused ? "paused" : "making", meta.progress, silent);
+  if (making) body += live("where", panel(silent ? { ...w, now: `It seems to have stopped at step ${w.at + 1} of ${w.steps.length}: ${w.steps[w.at].name.toLowerCase()}.` } : w, reached(rows, started, topicStop), silent ? "" : `<p class="muted">You can close this page. The finished video appears on Home.</p>${v.pause ? pausing(v.pause) : `<div class="row">${button(`/videos/${id}/pause`, "Pause")}</div><p class="muted">Pausing lets the next explainer in line start. ${costs("explainer", scriptStands(script, []) ? Math.max(3, w.at) : w.at)}</p>`}`, false));
+  else if (paused && !waits) body += live("where", panel(w, reached(rows, started, topicStop), `<div class="row">${button(`/videos/${id}/continue`, "Resume", "main")}</div>`, false));
   if (v.youtube_url) body += `<p>${youtubeId(v.youtube_url) ? `<a class="btn" href="https://youtu.be/${esc(youtubeId(v.youtube_url))}" rel="noreferrer">Open on YouTube</a>` : esc(v.youtube_url)}</p>`;
   if (waits) body += `<section class="card"><h2 style="margin-top:0">It goes on soon</h2><p>${esc(await topicWait(env, topic))}</p><div class="row">${button(`/topics/${v.topic_id}/now`, "Make now", "main")}${button(`/videos/${id}/stay`, "Call it off", "quiet")}</div></section>`;
   else if (issues.length || v.status === "needs_attention" || silent) {
@@ -286,47 +292,53 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
       ${can.goOn && !playable ? `<p>The script is finished and safe, so nothing before that has to be done again.</p>` : ""}${exact(issues)}
       ${open ? `${can.goOn ? way("continue", "Continue", playable ? "Keeps the script and the good recordings, and makes the video again." : "Goes on from where it stopped. Keeps the script and every recording that passed.", !playable) : ""}${can.voice ? way("voice", "Redo the voice", "Keeps the script and records it again. Pictures are chosen again to fit the new timing.") : ""}${can.again ? way("again", "Start again", "Makes a new script and a new video on the same topic. This one stays here.", !can.goOn) : ""}` : ""}</section>`;
   }
-  body += await stagesPanel(env, { id, making: making && !silent, script, files, issues, parts });
+  body += await stagesPanel(env, { id, making: making && !silent, paused, script, files, issues, parts });
   body += choicesPanel(parts);
   if (can.voice && !issues.length && !waits) body += `<details><summary>The voice isn't right?</summary><p class="muted">The script stays, and it is recorded again. Pictures are chosen again to fit the new timing. This version stays until the new one is ready.</p>${button(`/videos/${id}/voice`, "Redo the voice")}</details>`;
   const notes = [...(Array.isArray(meta.qa) ? meta.qa : []).filter((q: any) => q?.check !== "qa:info"), ...(Array.isArray(meta.degraded) ? meta.degraded : [])];
   if (notes.length) body += `<h2>Small things noticed</h2><p class="muted">None of these stopped the video.</p><ul>${[...new Set(notes.map((q: any) => plain(q?.detail)))].map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`;
   if (!making) body += await improveCard(env, v);
   const improving = ["asked", "running"].includes(improvementOf(v)?.status ?? "");  // approve the new version once it is here
-  if (v.status === "awaiting_approval" && !improving && !waits) body += `<div class="decide"><div class="row"><form method="post" action="/videos/${id}/approve"><input type="hidden" name="version" value="${esc(versionOf(files))}"><button class="go">Approve</button></form><a class="btn" href="#reject">Reject</a></div></div>`;
-  if (v.status === "needs_attention" && playable && !improving && !waits) body += `<div class="decide"><div class="row"><form method="post" action="/videos/${id}/approve"><input type="hidden" name="version" value="${esc(versionOf(files))}"><button class="go">Approve anyway</button></form><a class="btn" href="#reject">Reject</a></div></div>`;
+  if (v.status === "awaiting_approval" && !improving && !waits) body += `<div class="decide"><div class="row"><form method="post" action="/videos/${id}/approve"><input type="hidden" name="version" value="${esc(versionOf(files))}"><button class="go">Approve</button>${hold}</form><a class="btn" href="#reject">Reject</a></div></div>`;
+  if (v.status === "needs_attention" && playable && !improving && !waits) body += `<div class="decide"><div class="row"><form method="post" action="/videos/${id}/approve"><input type="hidden" name="version" value="${esc(versionOf(files))}"><button class="go">Approve anyway</button>${hold}</form><a class="btn" href="#reject">Reject</a></div></div>`;
   if (v.status === "approved") {
-    body += `<h2>Put it on YouTube</h2><p class="muted">Copy these into YouTube Studio, upload the files by hand, then paste the link below.</p>
+    body += `${await publishPanel(env, "explainers", explainerRef(id))}<details><summary>I uploaded it myself in YouTube Studio</summary><p class="muted">Copy these into YouTube Studio, upload the files, then paste the link below.</p>
 <label>Title<textarea readonly rows="2">${esc(meta.title ?? "")}</textarea></label>
 <label>Description<textarea readonly rows="8">${esc(meta.description ?? "")}</textarea></label>
 <label>Tags<textarea readonly rows="3">${esc(tags)}</textarea></label>
-<form method="post" action="/videos/${id}/publish"><label>YouTube link<input type="text" name="link" placeholder="https://youtu.be/..."></label><button class="main">Mark as published and delete the stored files</button></form>`;
+<form method="post" action="/videos/${id}/publish"><label>YouTube link<input type="text" name="link" placeholder="https://youtu.be/..."></label><button class="main">Mark as published and delete the stored files</button></form></details>`;
   }
   if (!making && playable) body += await verdictCard(env, EXPLAINERS, `t:${v.topic_id}`);
+  if (v.status === "published" && playable) body += `${await publishPanel(env, "explainers", explainerRef(id))}<details><summary>Free up storage</summary><p class="muted">The video stays on YouTube. Here it can't be watched or published again.</p>${button(`/videos/${id}/clear`, "Delete the stored files", "no")}</details>`;
   if (making || rows.length) body += talk(rows, `/topics/${v.topic_id}/comment`, { hint: "Notes stay with this explainer for everyone who signs in." });
   body += await stepsPanel(env, `t:${v.topic_id}`, making && !silent, started);
   if (open && !making) {
-    body += `<details${v.status === "approved" || !playable ? "" : " open"}><summary>Title, description and tags</summary><form method="post" action="/videos/${id}/edit">
+    if (!paused) body += `<details${v.status === "approved" || !playable ? "" : " open"}><summary>Title, description and tags</summary><form method="post" action="/videos/${id}/edit">
 <label>Title<input type="text" name="title" value="${esc(meta.title ?? "")}"></label>
 <label>Description<textarea name="description">${esc(meta.description ?? "")}</textarea></label><input type="hidden" name="description_was" value="${esc(meta.description ?? "")}">${String(meta.description ?? "").length > 5000 ? `<p class="bad">This is ${String(meta.description).length} characters and YouTube takes 5,000. Shorten it before you upload.</p>` : ""}
 <label>Tags <small>separated by commas</small><input type="text" name="tags" value="${esc(tags)}"></label>
-<button>Save changes</button></form></details>
-<h2 id="reject">Reject it</h2><form method="post" action="/videos/${id}/reject"><label>Why? <small>The writer learns from this.</small><input type="text" name="note" required></label><button class="no">Reject and delete the files</button></form>`;
+<button>Save changes</button></form></details>`;
+    body += `<h2 id="reject">Reject it</h2><form method="post" action="/videos/${id}/reject"><label>Why? <small>The writer learns from this.</small><input type="text" name="note" required></label><button class="no">Reject and delete the files</button></form>`;
   }
 
-  if (!making) body += `<p><small>Took ${esc(Math.round(Number(v.minutes) || 0))} minutes and ${esc(v.ai_calls)} AI requests.</small></p>`;
+  if (!making && !paused) body += `<p><small>Took ${esc(Math.round(Number(v.minutes) || 0))} minutes and ${esc(v.ai_calls)} AI requests.</small></p>`;
   return page(title, "/videos", body, { msg, poll: making || waits || ["asked", "running"].includes(improvementOf(v)?.status ?? "") ? 10 : undefined, heading: false, back: ["/videos", "Explainers"] });
 }
 
 /** Continue, Redo the voice, Start again, or calling that off. The topic goes first in line, and the engine reads `resume`. */
-async function goOn(env: Env, id: number, action: string, who: string): Promise<Response> {
+async function goOn(request: Request, env: Env, id: number, action: string, who: string): Promise<Response> {
   const v = await env.DB.prepare("SELECT * FROM videos WHERE id = ?").bind(id).first<VideoRow>(), back = `/videos/${id}`;
   const t = v && await env.DB.prepare("SELECT * FROM topics WHERE id = ?").bind(v.topic_id).first<any>();
   if (!v || !t) return notFound("/videos", "See all explainers");
   if (action === "stay") {
-    const res = await env.DB.prepare("UPDATE topics SET status = CASE WHEN ? = 'awaiting_approval' THEN 'made' ELSE 'failed' END, make_now_by = NULL, resume = '' WHERE id = ? AND status = 'approved' AND resume <> ''").bind(v.status, v.topic_id).run();
+    const res = await env.DB.prepare("UPDATE topics SET status = CASE ? WHEN 'awaiting_approval' THEN 'made' WHEN 'paused' THEN 'paused' ELSE 'failed' END, make_now_by = NULL, resume = '' WHERE id = ? AND status = 'approved' AND resume <> ''").bind(v.status, v.topic_id).run();
     if (res.meta.changes) await did(env, `t:${v.topic_id}`, who, "Called it off.").run();
     return redirect(back, res.meta.changes ? "Called off. Nothing changed." : "The cloud has started on it already.");
+  }
+  if (action === "pause") {  // the engine is told at its next sign of life
+    const r = await env.DB.prepare("UPDATE videos SET pause = ? WHERE id = ? AND status = 'making' AND pause = ''").bind(now(), id).run();
+    if (r.meta.changes) await did(env, `t:${t.id}`, who, "Asked it to pause.").run();
+    return redirect(cameFrom(request, back), r.meta.changes ? "Pausing. It stops within about a minute and keeps what is finished." : v.pause ? "It is pausing already." : "It is not being made, so there is nothing to pause.");
   }
   // one that went quiet counts as stopped, as its page says
   const gone = v.status === "making" ? quietExplainer({ status: "making", video: id, updated_at: (v as any).updated_at }, await signals(env)) : null;
@@ -342,10 +354,10 @@ async function goOn(env: Env, id: number, action: string, who: string): Promise<
     await env.DB.prepare("UPDATE topics SET resume = '' WHERE id = ?").bind(t.id).run();
     return redirect(`/topics/${t.id}`, await startTopic(env, t, who));
   }
-  const ask = JSON.stringify({ video: id, redo: action === "voice" ? "voice" : "" });
+  const ask = JSON.stringify({ video: id, redo: action === "voice" || (v.status === "paused" && partsOf(v).redo === "voice") ? "voice" : "" });
   await env.DB.batch([env.DB.prepare(FIRST).bind(t.id), env.DB.prepare("UPDATE topics SET asked_by = ?, resume = ? WHERE id = ?").bind(runnerOf(who), ask, t.id)]);
-  await did(env, `t:${t.id}`, who, action === "voice" ? "Asked to record the voice again." : "Asked to continue from where it stopped.").run();
-  return redirect(back, (await makeNow(env, (await getSettings(env)).github_ref, t.id, who)).message);
+  await did(env, `t:${t.id}`, who, action === "voice" ? "Asked to record the voice again." : v.status === "paused" ? "Resumed it." : "Asked to continue from where it stopped.").run();
+  return redirect(action === "continue" ? cameFrom(request, back) : back, (await makeNow(env, (await getSettings(env)).github_ref, t.id, who)).message);
 }
 
 async function deleteVideoFiles(env: Env, v: VideoRow): Promise<number> {
@@ -360,6 +372,7 @@ async function deleteVideoFiles(env: Env, v: VideoRow): Promise<number> {
 }
 
 const lines = (s: string): string => s.replace(/\r\n?/g, "\n");  // a browser sends every line end as two characters
+const UPLOADING = "One of its videos is being uploaded to YouTube right now. Try again in a few minutes.";
 /** Which cut of the video a page shows. */
 const versionOf = (files: FileEntry[]): string => files.find((f) => f.role === "long")?.key ?? "";
 async function videoAction(env: Env, id: number, action: string, f: FormData, who: string): Promise<Response> {
@@ -368,7 +381,7 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
   const back = `/videos/${id}`;
   const stamp = now();
   // a video that is decided on isn't gone on with any more
-  const settled = () => env.DB.prepare("UPDATE topics SET status = 'made', make_now_by = NULL, resume = '' WHERE id = ? AND status = 'approved' AND resume <> ''").bind(v.topic_id).run();
+  const settled = () => env.DB.prepare("UPDATE topics SET status = 'made', make_now_by = NULL, resume = '' WHERE id = ? AND (status = 'paused' OR (status = 'approved' AND resume <> ''))").bind(v.topic_id).run();
   const ref = String(id), tell = (text: string) => did(env, `t:${v.topic_id}`, who, text).run();
   if (action === "approve") {
     const anyway = v.status === "needs_attention" && jsonOr<FileEntry[]>(v.files, []).some(watchable);
@@ -383,7 +396,8 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
     await decide(env, "video", ref, "approve", "", "", anyway ? "approved with issues" : "");
     await settled();
     await tell(anyway ? "Approved the video, with its known problems." : "Approved the video.");
-    return redirect(back, "Approved. It is ready to upload.");
+    const ns = explainerPieces(v).map((p) => p.n);
+    return redirect(back, `Approved.${await afterApproval(env, "explainers", explainerRef(id), ns, f.has("hold"))}`);
   }
   if (action === "reject") {
     const note = field(f, "note").trim();
@@ -391,6 +405,7 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
     if (v.status === "published" || v.status === "rejected") return redirect(back, "This video is already closed.");
     const improving = improvementOf(v);  // its files are in use by the job: reject once it has finished
     if (improving && ["asked", "running"].includes(improving.status)) return redirect(back, "Some scenes are still being changed. Reject once that has finished, so no file is left behind.");
+    if (!(await releaseExplainer(env, id))) return redirect(back, UPLOADING);
     await env.DB.prepare("UPDATE videos SET status = 'rejected', note = ?, updated_at = ? WHERE id = ?").bind(note, stamp, id).run();
     await decide(env, "video", ref, "reject", "", "", note);
     await settled();
@@ -427,12 +442,20 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
     await tell(`Changed the ${changed.join(" and ")}.`);
     return redirect(back, "Saved.");
   }
+  if (action === "clear") {
+    if (v.status !== "published") return redirect(back, "Only the files of a published video can be deleted here.");
+    if (!(await releaseExplainer(env, id))) return redirect(back, UPLOADING);
+    const failed = await deleteVideoFiles(env, v);
+    await tell("Deleted the stored files.");
+    return redirect(back, failed ? `${failed} stored file(s) could not be deleted.` : "Stored files deleted. The video stays on YouTube.");
+  }
   // publish
   if (v.status !== "approved") return redirect(back, "Approve the video first.");
   const link = field(f, "link").trim();
   if (!youtubeId(link)) {
     return redirect(back, "That is not a YouTube link I understand. Use a watch, youtu.be or shorts link. Nothing was deleted.");
   }
+  if (!(await releaseExplainer(env, id))) return redirect(back, UPLOADING);
   await env.DB.prepare("UPDATE videos SET status = 'published', youtube_url = ?, updated_at = ? WHERE id = ?").bind(link, stamp, id).run();
   await decide(env, "video", ref, "note", "", link, "published");
   await tell("Published it on YouTube.");
@@ -504,6 +527,11 @@ async function topicAction(request: Request, env: Env, id: number, action: strin
     await decide(env, "topic", ref, "approve", t.title);
     await did(env, `t:${id}`, who, "Approved the topic.").run();
     return redirect(list, "Topic approved.");
+  }
+  if (action === "pause") {  // only one that waits: once it is being made, its video has the button
+    const r = await env.DB.prepare("UPDATE topics SET status = 'paused', make_now_by = NULL WHERE id = ? AND status = 'approved' AND resume = ''").bind(id).run();
+    if (r.meta.changes) await did(env, `t:${id}`, who, "Paused it.").run();
+    return redirect(cameFrom(request, `/topics/${id}`), r.meta.changes ? "Paused. Press Resume when you want it to go on." : "The cloud has started on it already, so pause it on its own page.");
   }
   if (action === "now") return redirect(`/topics/${id}`, await startTopic(env, t, who));
   await env.DB.prepare(FIRST).bind(id).run();
@@ -604,7 +632,7 @@ async function settingsPage(env: Env, msg: string): Promise<Response> {
   const day = (d: string, i: number) => `<label>${d}${sel(`day${i + 1}`, [["", "No explainer"], ["any", "Whatever is next in line"], ...options.map(([k, l]): [string, string] => [k, `Only ${l}`])], plan[i + 1] ?? "")}</label>`;
   const ask: [string, string][] = [["on", "Yes, ask me"], ["off", "No, go ahead"]];
   const body = `${await connections(env)}
-<p>Posting times, look and channel name are set on each <a href="/projects">show's page</a>.</p>
+<p>Publishing times are on the <a href="/calendar#times">Schedule page</a>. A show's name and look are on its <a href="/projects">own page</a>.</p>
 <h2 id="explainers">Explainers</h2><form method="post" action="/settings">
 <label>Subject <small>which new topics are looked for; ones you already approved are still made</small>${sel("active_profile", options, p)}</label>
 <p><a href="/subjects">Add or change your own subjects</a></p>
@@ -613,7 +641,7 @@ async function settingsPage(env: Env, msg: string): Promise<Response> {
 <input type="hidden" name="keywords_for" value="${esc(p)}">
 <label>Words to look for in trends, for ${esc(name(p))} <small>separated by commas; empty means everything</small><textarea name="keywords" rows="2">${esc(s[`keywords:${p}`])}</textarea></label>
 <label>Who picks the topics?${sel("topic_mode", [["manual", "I do"], ["auto", "Pick for me"]], s.topic_mode)}</label>
-<label>Ask me before a video is ready to upload?${sel("video_approval", ask, s.video_approval)}</label>
+<label>Ask me to approve each video?${sel("video_approval", ask, s.video_approval)}</label>
 <label>Ask me before a reply is posted?${sel("reply_approval", ask, s.reply_approval)}</label>
 <label>Most replies posted in a day<input type="number" name="reply_daily_cap" min="0" max="1000" value="${esc(s.reply_daily_cap)}"></label>
 <details><summary>Advanced</summary>
