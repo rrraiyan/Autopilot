@@ -43,6 +43,10 @@ How a good season works:
 - Each episode CHANGES something that stays changed: someone now knows, owes, has lost, has promised. No reset at the end.
 - THREADS: {threads} or more. A thread is a concrete thing a viewer can see or hear (an object, a lie, a promise, a question), planted in one
   episode, touched again, paid off later. Nothing is planted without being paid off, and nothing pays off that was not planted.
+- OPEN LOOPS: a viewer comes back for a question they cannot drop. Each episode settles its own trouble, and that very answer leaves one new
+  question: "He did pay her back. So whose money was it?" Put it in "leaves", with the later episode that answers it. Never the empty "what
+  happens next?", never a scene cut off in the middle, never a fact hidden only to tease. Every question gets a true answer, soon: no two
+  episodes in a row go by without answering one, and none waits longer than three. The last episode answers the season's question and leaves none.
 - It gets harder. The worst moment comes about three quarters in and is the lead's own doing. The ending is surprising when it comes and
   obvious afterwards, and it is made only from things already planted.
 - Nobody is stupid to help the plot. If one honest sentence would end the story, the reason nobody says it must be strong and human.
@@ -66,6 +70,7 @@ Write in plain English, short sentences. Answer as JSON only:
   "threads": [{{"id": "t1", "what": "<the concrete thing>", "opens": <episode>, "grows": [<episodes between>], "pays": <episode>, "how": "<how it pays off>"}}],
   "episodes": [{{"n": {first}, "title": "<short>", "when": "<when it happens, counted from the episode before: the same evening, next Friday>", "pitch": "<2 or 3 sentences: the situation, the turn, how it ends>",
                 "because": "<what in the episode before causes this one; for the very first, why today>", "changes": "<what is different for good>",
+                "leaves": {{"question": "<the question its ending puts in the viewer's head>", "answered": <the later episode that answers it>}} (null for the last episode),
                 "feels": "<what the viewer feels at the end, a few words>", "cast": ["<everyone who appears>"], "places": ["<where>"]}}],
   "ending": "<how the season ends, and what it costs>",
   "asks": [{{"question": "", "assumed": ""}}], "bolder": [{{"idea": "", "why": "<what it would give the story>"}}]{new_shape}}}"""
@@ -128,6 +133,8 @@ Check, naming the episode each time:
 9. Sameness. Do two episodes run on the same trick?
 10. Follow the things. Take every object, sum of money and date, and write down where it is after each episode. Could someone simply
    give it back, or look at it, and end the trouble? Do the days add up? This is where plans that read well fall apart.
+11. Questions. Read what each episode "leaves the viewer asking". Would a real person lie awake over it, and does it grow out of that episode's
+   own answer? Is it truly answered where the plan says, by something better than they guessed? A tease without an answer is a broken promise.
 
 Answer as JSON only: {{"score": <1-10>, "verdict": "pass" or "fix", "notes": ["<episode and problem, then what would fix it>"],
 "retell": "<the whole season in 3 sentences, as you would tell a friend>", "best": "<the strongest turn>"}}"""
@@ -189,6 +196,23 @@ def threads_at(plan: dict, n: int) -> list[str]:
     return out
 
 
+def questions_at(plan: dict, n: int) -> list[str]:
+    """The open loops in episode n: the questions it answers, those still waiting, and the one its ending leaves. None in a plan from before there were any."""
+    out, mine = [], ""
+    for e in plan.get("episodes", []):
+        q = e.get("leaves") or {}
+        if not q:
+            continue
+        if e["n"] == n:
+            mine = (f"LEAVE THEM ASKING: {q['question']} Settle this episode's own trouble first; the question rises from that answer. Nobody says it aloud, "
+                    f"and no scene is cut off for it. For you alone: episode {q['answered']} answers it.")
+        elif q["answered"] == n:
+            out.append(f"ANSWER: since episode {e['n']} the viewer has been asking: {q['question']} They get the true answer here, and cannot miss it.")
+        elif e["n"] < n < q["answered"]:
+            out.append(f"STILL OPEN: {q['question']} It may itch, but do not answer it yet.")
+    return [*out, mine] if mine else out
+
+
 def plan_text(plan: dict) -> str:
     lead = plan["lead"]
     out = [f"TITLE: {plan['title']}", f"HEART: {plan['heart']}", f"QUESTION: {plan['question']}",
@@ -198,7 +222,8 @@ def plan_text(plan: dict) -> str:
     out += [f"- New, to be built: {c['name']}, {c['who']}" for c in new["characters"]] + [f"- New place, to be built: {w['key']}, {w['look']}" for w in new["places"]]
     out += ["THREADS:"] + [f"- {t['id']}: {t['what']} (planted {t['opens']}, touched {t.get('grows') or 'never'}, paid off {t['pays']}: {t.get('how', '')})" for t in plan["threads"]]
     out += ["EPISODES:"] + [f"{e['n']}. {e['title']} ({e['when']}). Because: {e['because']} What happens: {e['pitch']} Changes for good: {e['changes']} "
-                            f"(with {', '.join(e['cast'])}; {', '.join(e['places'])})" for e in plan["episodes"]]
+                            + (f"Leaves the viewer asking: {e['leaves']['question']} (answered in episode {e['leaves']['answered']}) " if e.get("leaves") else "")
+                            + f"(with {', '.join(e['cast'])}; {', '.join(e['places'])})" for e in plan["episodes"]]
     return "\n".join(out + [f"ENDING: {plan['ending']}"])
 
 
@@ -303,6 +328,7 @@ def check(plan, first: int, count: int, able: dict, lead: str = "", locked: list
     if not p and plan.get("new"):
         used = [needed(plan, n) for n in want]
         p += [f"new {x.get('name') or x['key']} is in no episode; use them or leave them out" for k in NEW for x in plan["new"][k] if not any(x in u[k] for u in used)]
+    p += loose_questions(plan["episodes"], kept)
     titles = [str(e.get("title", "")).strip().lower() for e in plan["episodes"]]
     if len(set(titles)) < len(titles):
         p.append("two episodes have the same title")
@@ -337,6 +363,28 @@ def check(plan, first: int, count: int, able: dict, lead: str = "", locked: list
     bolder = plan.get("bolder") or []
     if not isinstance(bolder, list) or len(bolder) > 2 or any(not isinstance(b, dict) or _said(b, "idea", "why") for b in bolder):
         p.append("bolder: at most 2, each with idea and why")
+    return p
+
+
+def loose_questions(episodes: list[dict], kept: dict) -> list[str]:
+    """Every episode but the last leaves a question, and a later one answers it in good time. Steps already made (`kept`) stay as they are."""
+    p, last, answers = [], episodes[-1]["n"], set()
+    for e in episodes:
+        n, q = e["n"], e.get("leaves")
+        if n == last:
+            if q and n not in kept:
+                p.append(f"episode {n} is the last, so it leaves no question; make its \"leaves\" null")
+        elif not isinstance(q, dict) or _said(q, "question") or type(q.get("answered")) is not int:
+            if n not in kept or q:
+                p.append(f'episode {n} needs "leaves": the question its ending raises, and the number of the episode that answers it')
+        elif not n < q["answered"] <= last:
+            p.append(f"the question episode {n} leaves must be answered in a later episode of this season")
+        else:
+            answers.add(q["answered"])
+            if q["answered"] - n > 3 and n not in kept:
+                p.append(f"the question episode {n} leaves waits {q['answered'] - n} episodes for its answer; at most 3, or viewers feel cheated")
+    if not p and not any(e["n"] in kept and not e.get("leaves") for e in episodes):  # a plan from before there were questions is not held to this
+        p += [f"episodes {n} and {n + 1} answer none of the questions left open; one of them must" for n in range(episodes[0]["n"] + 1, last) if not {n, n + 1} & answers]
     return p
 
 
@@ -497,6 +545,7 @@ Check this new episode against the story so far, line by line:
 - Does anyone behave against who they have become, with no reason shown?
 - Has everything that "must really have happened" really happened on screen, not only been mentioned?
 - Are the threads planted, touched and paid off as asked, so that a viewer would notice?
+- Is every question it was told to ANSWER truly answered, and does its ending leave the one it was told to leave, without anyone saying it?
 - Does it spend something the season needs later, or give the ending away?
 - Would a stranger still follow it, with no line that only makes sense to those who saw the rest?
 One broken fact is "fix", however good the episode is. Quote the line and the fact it breaks."""
@@ -526,7 +575,7 @@ def for_writer(context: dict, n: int = 0, show: Show | None = None, run_id: str 
         after = "Already made, and set AFTER this one, so this episode must lead to it:\n" + "\n".join(f"- Episode {e['step']}: {(e.get('memory') or {}).get('happened') or e.get('brief', '')}" for e in later) + "\n"
     elif coming := step_of(plan, n + 1):
         after = f"Next comes \"{coming['title']}\", because: {coming['because']} Leave room for it, and do not start it.\n"
-    threads = "\n".join(f"- {t}" for t in threads_at(plan, n))
+    threads = "\n".join(f"- {t}" for t in threads_at(plan, n) + questions_at(plan, n))
     hidden = [f"- {p['name']} wants {p['wants']}, and hides {p['hides']}." for p in plan.get("people", [])]
     people = "\n".join(["What is true about the others all along, for you to write them by. The viewer learns it only when the plan says so:", *hidden, ""]) if hidden else ""
     return STEP.format(n=n, last=numbers(plan)[-1], stranger=STRANGER, heart=plan["heart"], lead=plan["lead"]["name"], wants=plan["lead"]["wants"], needs=plan["lead"]["needs"],

@@ -36,6 +36,16 @@ BENGALI = re.compile("[ঀ-৿]")
 WRITER_MODEL = "gemini-3-flash-preview"
 JUDGE_MODEL = "gemini-3-flash-preview"
 
+# a question always waiting for its answer, so that nobody looks away; for every show
+OPEN_LOOPS = """- Open loops: from the first line to the last the viewer is waiting to find something out. When a line answers that, the
+  answer itself raises the next question about the SAME trouble ("She kept the ring. Then why is she crying?"). It never
+  opens a second topic. Never let everything be settled before the last 3 lines.
+- Every question gets its answer inside the episode, except one that the season tells you to leave. Never tease by hiding
+  what the people in the room can plainly see, and never let anyone announce that a secret is coming."""
+LOOPS_JUDGED = """
+Follow the viewer's question from line to line: what are they waiting to find out, and does each answer raise the next one?
+Mark every stretch where nothing is left to find out, every question that is never answered, and every cheap tease."""
+
 SCHEMA = """{
   "title": "<Bangla or Banglish episode title, no swearing>",
   "logline": "<one English sentence: what happens>",
@@ -72,6 +82,7 @@ Craft rules (where the bible's format says otherwise, these win):
 - Show it, do not report it: the trouble happens in this room, now. Nobody reads messages aloud or retells what happened
   somewhere else.
 - The first line must hook in under 5 seconds: a strange claim, a conflict, or a question the viewer needs answered.
+""" + OPEN_LOOPS + """
 - Every joke must come from character or situation. No puns for their own sake, no lecturing, no explaining the joke.
   One memorable word or object, brought back at the end, beats five separate jokes.
 - Lines are short, as people really talk: mostly under 12 words. Each character sounds like themself.
@@ -116,6 +127,8 @@ people: you have only what is said and seen below. Be honest about every moment 
 Check: after the first 15 seconds, do you know who wants what and what is in the way? Does each line follow from the one
 before? Does anyone mention a person, thing or event you were never shown? Is more than one story going on? Does anything
 happen too fast to take in? Did you understand why the ending is funny without having it explained?
+Where did you stop waiting to find something out? Say at which line. Were you promised an answer that never came? One new
+question left by the ending is fine, as long as the trouble you watched is settled.
 In "retell", tell the story in 2 or 3 plain English sentences, as you would to a friend. If you cannot, or if any part of
 it is a guess, the verdict is "fix".""",
     "hook_plot": """You judge HOOK AND PLOT for a Bangla sitcom episode. Be demanding: most first drafts deserve 5 to 7.
@@ -123,7 +136,7 @@ Check: does the first line hook within 5 seconds? Is there a clear setup, escala
 and paid off? Does the ending land on the biggest laugh? Any contradictions, loose threads, or scenes that go nowhere?
 Do the reels each stand alone with their own hook? Is it ONE situation: someone wants one thing, one thing is in the way,
 and every line tightens it until the end pays it off? Mark down any line that opens a second topic, reports something that
-happened elsewhere, or rushes past a step the viewer needs. It lasts 60 to 90 seconds: do not ask for more plot.""",
+happened elsewhere, or rushes past a step the viewer needs. It lasts 60 to 90 seconds: do not ask for more plot.""" + LOOPS_JUDGED,
     "humour": """You judge HUMOUR AND FRESHNESS for a Bangla sitcom episode. Be demanding: most first drafts deserve 5 to 7.
 Check: is it actually funny line by line? Mark every joke that is a cliché (generic mother-in-law jokes, traffic jokes
 everyone has heard), cheap, mean, or unsophisticated. Is there exactly one absurd escalation, played straight? Are jokes
@@ -189,6 +202,7 @@ Write ONE complete episode of {min_w} to {max_w} spoken words in total (2 to 3 m
 Craft rules:
 - One through-line: {lead} wants one thing; every scene pushes them closer or further; the ending pays it off.
 - The first line must hook in under 5 seconds: a strange claim, a conflict, or a question the viewer needs answered.
+""" + OPEN_LOOPS + """
 {craft}
 - Plant something early and pay it off later. Each character sounds like themself.
 - Lines are short, as people really talk: mostly under 12 words. 1 to 3 scenes, each in a place from the bible's Places.
@@ -213,7 +227,7 @@ the bible describes? Quote the stiff or expository lines and give the natural ve
 Check: does the first line hook within 5 seconds? Is there a clear setup, escalation and payoff? Is something planted
 and paid off? Does the ending land on {g['engine']}? Any contradictions, loose threads, or scenes that go nowhere?
 Do the reels each stand alone with their own hook? Is there ONE through-line ({show.lead or 'the lead'} wants one thing,
-and every scene pushes them closer or further, paid off at the end)?"""
+and every scene pushes them closer or further, paid off at the end)?""" + LOOPS_JUDGED
     logic = JUDGES["logic"].replace("a Bangla sitcom episode", f"a {kind} episode").replace(", unless that is the\njoke and the script says so", "")
     safety = JUDGES["safety"].replace("a Bangla sitcom episode", f"a {kind} episode").replace("joke about", "scene mocking") \
         .replace("Any swearing beyond very mild, or any in the title?", "Any swearing beyond very mild, or any in the title? Any graphic gore or self-harm shown?")

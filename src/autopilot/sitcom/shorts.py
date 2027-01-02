@@ -45,6 +45,14 @@ Also a title and description for the full episode.
 Answer as JSON only: {{"episode": {{"title": "", "description": "", "tags": []}}, "shorts": [{{"from_line": 0, "to_line": 0,
 "headline": "", "title": "", "description": "", "tags": [], "why": "<plain English, one line: why this works alone>"}}]}}"""
 
+# Beside PROMPT and not in it: a changed PROMPT makes finished episodes choose, and draw, their Shorts again.
+LOOPS = """
+
+How each Short holds its viewer: its first line opens a question, and its lines answer it before the end. Where you can, end on the line whose
+answer raises the next question, one that the full episode answers; the last sentence of the description may then ask it. The headline
+makes the viewer ask the first question and never answers it. Promise nothing that the Short or the episode does not show. In "why",
+name the question, and the number of the line that answers it."""
+
 
 def timed(lines: list, wavs: list[Path]) -> None:
     """Sets each line's start and end exactly as animate.join_voices does, without writing the audio again."""
@@ -114,7 +122,7 @@ def choose(llm, show, lines: list, out: Path) -> dict:
             return old
     g = show.profile
     answer = ask_json(llm, PROMPT.format(name=show.name, genre=g["label"].lower(), engine=g["engine"], speech=show.speech, lines=listed,
-                                         low=low, high=high, shortest=SHORTEST, longest=LONGEST),
+                                         low=low, high=high, shortest=SHORTEST, longest=LONGEST) + LOOPS,
                       lambda a: check(a, lines, low, high))
     chosen = {"stamp": stamp, "episode": answer["episode"], "shorts": answer["shorts"]}
     save(out, chosen)

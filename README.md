@@ -75,7 +75,7 @@ Other places:
 | --- | --- |
 | `dashboard/` | The website |
 | `src/autopilot/sitcom/` | Making an episode: logic check, director, voices, animation, Shorts, and the watcher |
-| `src/autopilot/shows/` | Creating shows: genres, cast, painted characters and places, ideas, and the plan of each story with the memory of what happened (`season.py`). A plan may ask for a few new people and places, built for the first episode that needs them |
+| `src/autopilot/shows/` | Creating shows: genres, cast, painted characters and places, ideas, and the plan of each story, with the question every episode leaves open and where it is answered, and the memory of what happened (`season.py`). A plan may ask for a few new people and places, built for the first episode that needs them |
 | `src/autopilot/writers_room.py` | The AI writer and its judges |
 | `src/autopilot/youtube.py` | Posting to YouTube and reading results |
 | `src/autopilot/story3d.py` and `blender/` | 3D story episodes |
