@@ -29,7 +29,7 @@ from autopilot import captions
 from autopilot.builders import air, make, recipes, studio
 from autopilot.checks import ffmpeg_exe
 from autopilot.render import Shot, render_window
-from autopilot.sitcom import acts, limbs, rig, sounds, stage
+from autopilot.sitcom import acts, cards, limbs, rig, sounds, stage
 from autopilot.sitcom.voices import character
 from autopilot.timeline import Spoken
 from autopilot.voice import join_wavs
@@ -58,7 +58,7 @@ class Line:
     end: float = 0.0
     pause: float = 0.0
     reactions: dict = field(default_factory=dict)  # cast key -> face
-    show: dict = field(default_factory=dict)  # {"phone": {"from", "text"}}, {"money": amount} or {"moment": {"kind", "what"}}, during the pause
+    show: dict = field(default_factory=dict)  # {"phone": {"from", "text"}}, {"money": amount}, {"moment": {"kind", "what"}}, {"letter": {"from", "text"}}, {"news": text} or {"card": text}, during the pause
     sound: str = ""
     moves: tuple[bool, bool] = (False, False)  # someone comes in before this line, someone leaves after it
     offscreen: bool = False
@@ -95,6 +95,11 @@ class Actor:
         return self.expr, self.left, self.right, self.talk, self.blink, self.step
 
 
+def words_of(show: dict) -> str:
+    """The words on a letter, a news band or a card."""
+    return show["letter"]["text"] if "letter" in show else str(show.get("news") or show.get("card") or "")
+
+
 def pause_of(ln: dict) -> float:
     """The script's pause, but never too short to read a phone message or see a banknote."""
     show = ln.get("show") or {}
@@ -102,6 +107,9 @@ def pause_of(ln: dict) -> float:
         return max(float(ln.get("pause") or 0), acts.time_of(ln))
     if show.get("moment"):
         return max(float(ln.get("pause") or 0), float(show["moment"].get("seconds", 2.4)))
+    for kind in cards.WORDS:
+        if show.get(kind):
+            return max(float(ln.get("pause") or 0), cards.seconds(kind, words_of(show)))
     need = 1.2 + 0.35 * len(show["phone"]["text"].split()) if show.get("phone") else 1.5 if show else 0
     return max(float(ln.get("pause") or 0), need)
 
@@ -120,8 +128,9 @@ def load_lines(ep: dict, cast: dict) -> list[Line]:
 
 
 def beds_of(ep: dict) -> dict:
-    """Which sound goes on under which scene."""
-    return {n: sc["bed"] for n, sc in enumerate(ep["scenes"]) if sc.get("bed")}
+    """Which sound and which music go on under which scene, as sounds.add wants them."""
+    both = {n: "+".join(sc[k] for k in ("bed", "music") if sc.get(k)) for n, sc in enumerate(ep["scenes"])}
+    return {n: names for n, names in both.items() if names}
 
 
 def join_voices(lines: list[Line], wavs: list[Path], out: Path, beds: dict | None = None) -> np.ndarray:
@@ -584,6 +593,8 @@ class Animator:
                 seed = (n * 3 + i) % 8
                 jobs += studio.ModelFigure(self.show_dir, f"_passer-{seed}", recipes.passer_by(100 + seed),
                                            self.cast["characters"][min(kit)]["drawn"], turn=PASSING).jobs([("neutral", "down", "down", 0, False)])
+        if any("news" in self.lines[n].show for n in {self.line_at(f / FPS).n for f in range(first, last)}) and isinstance(self.reader(), studio.ModelFigure):
+            jobs += self.reader().jobs([("neutral", "down", "down", k, False) for k in range(4)])
         studio.draw(list({j["out"]: j for j in jobs}.values()), log)
 
     def pass_by(self, frame: Image.Image, ln: Line, t: float, view: tuple[float, float, float]) -> None:
@@ -621,13 +632,26 @@ class Animator:
         return im
 
     @lru_cache(maxsize=None)
-    def insert(self, n: int) -> Image.Image:
-        """What fills the screen in the pause after line n. A message's words are added with the captions (see render)."""
+    def insert(self, n: int, talk: int = 0) -> Image.Image:
+        """What fills the screen in the pause after line n. Its words are added with the captions (see render)."""
         ln = self.lines[n]
         room = self.rooms[self.staging["scenes"][ln.scene]["room"]]
         if "moment" in ln.show:
             return self.moment(n)[0]
+        if "card" in ln.show:  # the place the story goes to next
+            after = next((p.scene for p in self.lines[n + 1:]), ln.scene)
+            return cards.card(self.rooms[self.staging["scenes"][after]["room"]], self.size)
+        if "letter" in ln.show:
+            return cards.letter(room, self.size)
+        if "news" in ln.show:
+            return cards.news(room, self.size, self.reader()("neutral", talk / 3, "down", "down"))
         return stage.phone_screen(room, self.size) if "phone" in ln.show else stage.money_screen(room, ln.show["money"], self.size)
+
+    @lru_cache(maxsize=None)
+    def reader(self):
+        """The newsreader on a television, in the look of the show's people."""
+        kind = next((c["drawn"] for c in self.cast["characters"].values() if c.get("drawn")), "flat")
+        return self.built("_newsreader", studio.cast_entry(recipes.figure(cards.READER), kind))
 
     @lru_cache(maxsize=None)
     def moment(self, n: int) -> list[Image.Image]:
@@ -655,8 +679,12 @@ class Animator:
         if "moment" in ln.show and ln.resting(t):
             shots = self.moment(ln.n)
             return shots[min(len(shots) - 1, int((t - ln.end - CUT) * 12))]  # drawn at 12 pictures a second
+        if "card" in ln.show and ln.resting(t):  # out of the dark and back into it
+            r, im = t - ln.end - CUT, self.insert(ln.n)
+            k = min(1.0, r / .35, (ln.pause + GAP - CUT - r) / .35)
+            return Image.blend(Image.new("RGBA", self.size, (0, 0, 0, 255)), im, max(0.0, k)) if k < 1 else im
         if ln.show and ln.resting(t):
-            return self.insert(ln.n)
+            return self.insert(ln.n, (1, 3, 2, 0, 2, 1, 3, 0)[f // 4 % 8] if "news" in ln.show else 0)
         view = self.view(ln)
         if view == "room":
             return self.room_frame(ln, t, f)
@@ -698,6 +726,10 @@ def render(anim: Animator, audio: Path, start: float, end: float, out: Path, hea
         if "phone" in ln.show and start <= ln.end < end:
             ass = captions.with_message(ass, ln.show["phone"]["from"], ln.show["phone"]["text"], stage.phone_boxes(anim.size),
                                         ln.end + CUT - start, min(ln.end + ln.gap, end) - start)
+        kind = next((k for k in cards.WORDS if k in ln.show), None)
+        if kind and start <= ln.end < end:
+            items = cards.words(kind, words_of(ln.show), ln.show["letter"].get("from", "") if kind == "letter" else "", anim.size)
+            ass = captions.with_words(ass, items, ln.end + CUT - start, min(ln.end + ln.gap, end) - start, fade=kind == "card")
     if headline:
         ass = captions.with_headline(ass, headline, headline_for)
     render_window(audio, start, end, [Shot(0, end - start, silent)], [], ass, out, vertical=h > w)
