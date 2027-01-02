@@ -381,19 +381,25 @@ def abbu(expr="neutral", talk=0.0, left="down", right="down", blink=False):
 
 
 def mahmud(expr="neutral", talk=0.0, left="down", right="down", blink=False):
-    """Mahmud sir, the boss, seen on video calls: navy suit, bright red tie, comb-over, thick black moustache."""
+    """Mahmud sir, the boss, on video calls and in the office: navy suit, bright red tie, comb-over, thick black moustache."""
     c = Canvas()
     skin, suit, shirt, tie, hair = (190, 128, 90), (30, 45, 90), (250, 250, 250), (220, 20, 40), (15, 12, 14)
     cx, cy = 300, 180
+    c.poly([(190, 850), (297, 850), (290, 1420), (206, 1420)], (24, 36, 74))  # trousers, a shade darker than the jacket
+    c.poly([(303, 850), (410, 850), (394, 1420), (310, 1420)], (24, 36, 74))
+    for x0 in (192, 302):  # polished black shoes
+        c.ell((x0, 1400, x0 + 106, 1480), INK, 0)
+        c.line([(x0 + 24, 1420), (x0 + 66, 1412)], (130, 130, 150), 4)
     for side, pose in ((-1, left), (1, right)):
         if pose == "down":
             arm(c, (cx + side * 125, 360), pose, side, suit, skin)
-    c.poly([(160, 370), (240, 320), (360, 320), (440, 370), (455, 1500), (145, 1500)], suit)
-    c.poly([(255, 320), (345, 320), (330, 900), (270, 900)], shirt, 3)
+    c.poly([(160, 370), (240, 320), (360, 320), (440, 370), (440, 860), (434, 905), (434, 905), (166, 905), (166, 905), (160, 860)], suit)
+    c.poly([(255, 320), (345, 320), (322, 640), (278, 640)], shirt, 3)
     c.poly([(286, 330), (314, 330), (322, 360), (300, 375), (278, 360)], tie, 3)  # knot
     c.poly([(286, 372), (314, 372), (332, 780), (300, 830), (268, 780)], tie, 4)  # the famous tie
     for y in (430, 520, 610, 700):
         c.line([(285, y + 15), (315, y - 15)], (250, 200, 60), 4)
+    c.line([(300, 832), (300, 903)], (16, 26, 58), 4)  # where the jacket closes
     c.poly([(240, 322), (300, 420), (250, 600), (205, 380)], (40, 58, 110), 4)  # lapels
     c.poly([(360, 322), (300, 420), (350, 600), (395, 380)], (40, 58, 110), 4)
     for side, pose in ((-1, left), (1, right)):
@@ -417,6 +423,6 @@ LIMBS = {
     "ammu": dict(out=100, y=430, sleeve=(20, 130, 110), skin=(205, 140, 100), short=True, k=.85),
     "samira": dict(out=92, y=430, sleeve=(240, 180, 40), skin=(210, 148, 106), short=True, k=.82, hem=1000),
     "abbu": dict(out=110, y=360, sleeve=(240, 228, 200), skin=(196, 135, 95), hem=1060),
-    "mahmud": dict(out=125, y=360, sleeve=(30, 45, 90), skin=(190, 128, 90)),
+    "mahmud": dict(out=125, y=360, sleeve=(30, 45, 90), skin=(190, 128, 90), hem=905),
 }
 CAST = {"tahsin": tahsin, "ammu": ammu, "samira": samira, "abbu": abbu, "mahmud": mahmud}
