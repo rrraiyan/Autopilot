@@ -14,6 +14,7 @@ import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords }
 import { respond } from "./assist";
 import { approvedWaiting, editable, fromEngine, saveScript, scriptOf, scriptPage, writeAgain } from "./script";
 import { cameOf, fixesOf, type Fix, fixWords, saveScenes, scenesPage } from "./scenes";
+import { mixOf } from "./mix";
 import { shortsHtml } from "./shorts";
 import { hear, scored, verdictCard } from "./rules";
 import { LATE, quiet, Signals, signals } from "./signal";
@@ -30,7 +31,7 @@ const ID = /^[A-Za-z0-9._-]{1,80}$/;
 
 export interface EpisodeRow {
   pause?: string; step?: number; memory?: string; parts?: string; redo?: string; fixes?: string;
-  research?: number; facts?: string; length?: string; review?: number; script?: string; script_ok?: number;
+  research?: number; mix?: string; facts?: string; length?: string; review?: number; script?: string; script_ok?: number;
   id: string; brief?: string; created_by?: string; run_by?: string; series: string; title: string; episode_file: string; stage: string; status: string; detail: string;
   log: string; logic_report: string; video_url: string; video_key?: string; rerun: number; resume?: number; art?: string; show_name?: string; shorts_waiting?: number; post_title?: string; post_description?: string; post_tags?: string; note: string; created_at: string; updated_at: string;
 }
@@ -53,8 +54,8 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   }
   if (!ID.test(id)) return json({ error: "bad episode id" }, 400);
   if (request.method === "GET") {
-    const row = await env.DB.prepare("SELECT id, series, episode_file, stage, status, rerun, resume, redo, fixes, brief, research, step, length, review, script_ok, script, run_by, updated_at FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>();
-    return row ? json(forRunner([{ ...row, script: scriptOf(row), fixes: fixesOf(row.fixes) }], me.runner)[0]) : json({ error: "not found" }, 404);
+    const row = await env.DB.prepare("SELECT id, series, episode_file, stage, status, rerun, resume, redo, fixes, brief, research, step, length, review, script_ok, script, run_by, updated_at, (SELECT mix FROM shows WHERE slug = series) AS mix FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>();
+    return row ? json(forRunner([{ ...row, script: scriptOf(row), fixes: fixesOf(row.fixes), mix: mixOf(row.mix) }], me.runner)[0]) : json({ error: "not found" }, 404);
   }
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   let body: any;

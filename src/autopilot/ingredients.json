@@ -1,0 +1,612 @@
+{
+ "about": "The ingredients a show's look can be mixed from, on top of its look (looks.json). The engine reads the keys (src/autopilot/builders/ingredients.py and mix.py) and the dashboard shows the names (dashboard/src/mix.ts). needs_3d: only the 3D look can do it. cost: timed on 3 January 2027 at 1920x1080 on a 4-core machine without a graphics card, never guessed.",
+ "groups": [
+  {
+   "key": "light",
+   "name": "Light",
+   "says": "Where the light comes from and its mood. A scene that plays at night or at dusk keeps its own light.",
+   "needs_3d": true,
+   "cost": "3D draws the show's people and places again for it, once: about 1 to 2 minutes for a place and 5 seconds for each pose of a person.",
+   "items": [
+    {
+     "key": "golden",
+     "name": "Golden hour",
+     "says": "One low, warm sun with long soft shadows."
+    },
+    {
+     "key": "dawn",
+     "name": "Early morning",
+     "says": "Pale pink light, gentle and cool in the shade."
+    },
+    {
+     "key": "overcast",
+     "name": "Cloudy",
+     "says": "Even grey light with hardly any shadow."
+    },
+    {
+     "key": "moonlight",
+     "name": "Moonlight",
+     "says": "Cold blue light, dark corners, lamps on."
+    },
+    {
+     "key": "candle",
+     "name": "Candlelight",
+     "says": "One small flame, and darkness round it."
+    },
+    {
+     "key": "firelight",
+     "name": "Firelight",
+     "says": "Strong orange light from a fire close by."
+    },
+    {
+     "key": "neon",
+     "name": "Neon signs",
+     "says": "Pink from one side, blue from the other."
+    },
+    {
+     "key": "noir",
+     "name": "One hard lamp",
+     "says": "Sharp light from one side and deep black shadows, as in an old detective film."
+    },
+    {
+     "key": "spotlight",
+     "name": "Stage spotlight",
+     "says": "A round pool of light on a dark stage."
+    },
+    {
+     "key": "studio",
+     "name": "Bright studio",
+     "says": "Clean, even and friendly, as in an advert."
+    },
+    {
+     "key": "office",
+     "name": "Office tubes",
+     "says": "Flat, slightly green ceiling light."
+    }
+   ]
+  },
+  {
+   "key": "surface",
+   "name": "Surface",
+   "says": "What the whole world is made of, people included.",
+   "needs_3d": true,
+   "cost": "3D draws the show's people and places again for it, once: about 1 to 2 minutes for a place and 5 seconds for each pose of a person.",
+   "items": [
+    {
+     "key": "clay",
+     "name": "Clay",
+     "says": "Soft clay with finger dents, as in stop-motion films."
+    },
+    {
+     "key": "felt",
+     "name": "Felt",
+     "says": "Fuzzy wool puppets and rooms."
+    },
+    {
+     "key": "plastic",
+     "name": "Toy plastic",
+     "says": "Smooth, shiny toys."
+    },
+    {
+     "key": "porcelain",
+     "name": "Porcelain",
+     "says": "Pale, glossy china figures."
+    },
+    {
+     "key": "paper",
+     "name": "Paper",
+     "says": "Dull, slightly rough card."
+    },
+    {
+     "key": "carved_wood",
+     "name": "Carved wood",
+     "says": "Everything cut from wood and stained with colour."
+    },
+    {
+     "key": "metal",
+     "name": "Metal",
+     "says": "Brushed coloured metal."
+    },
+    {
+     "key": "ice",
+     "name": "Ice",
+     "says": "Cold, pale, and light glows through it."
+    },
+    {
+     "key": "worn",
+     "name": "Old and worn",
+     "says": "Stained, rough and faded with age."
+    }
+   ]
+  },
+  {
+   "key": "colour",
+   "name": "Colour",
+   "says": "How the finished film is coloured.",
+   "needs_3d": false,
+   "cost": "Adds about half a minute of work for each minute of film.",
+   "items": [
+    {
+     "key": "warm",
+     "name": "Warm film",
+     "says": "A little golden, with soft whites."
+    },
+    {
+     "key": "cold",
+     "name": "Cold thriller",
+     "says": "Blue, and less colourful."
+    },
+    {
+     "key": "teal_orange",
+     "name": "Teal and orange",
+     "says": "Cool shadows and warm skin, as in big action films."
+    },
+    {
+     "key": "mono",
+     "name": "Black and white",
+     "says": "No colour at all, strong contrast."
+    },
+    {
+     "key": "sepia",
+     "name": "Sepia",
+     "says": "Brown, like a photograph from long ago."
+    },
+    {
+     "key": "pastel",
+     "name": "Pastel",
+     "says": "Light and milky, sweet colours."
+    },
+    {
+     "key": "neon_night",
+     "name": "Neon night",
+     "says": "Deep blue and purple darks, glowing pinks."
+    },
+    {
+     "key": "faded",
+     "name": "Faded print",
+     "says": "Washed out, with grey blacks, like an old magazine."
+    },
+    {
+     "key": "rich",
+     "name": "Rich",
+     "says": "Deep, full colours, like early colour films."
+    },
+    {
+     "key": "horror",
+     "name": "Sickly green",
+     "says": "Green, dark and drained of warmth."
+    }
+   ]
+  },
+  {
+   "key": "style",
+   "name": "Drawing style",
+   "says": "Turns every picture into another kind of artwork.",
+   "needs_3d": false,
+   "cost": "Adds about a third of a second for each picture of a person and a second for each place; pixels add 15 seconds for each minute of film.",
+   "items": [
+    {
+     "key": "watercolour",
+     "name": "Watercolour",
+     "says": "Soft washes with darker edges, on rough paper."
+    },
+    {
+     "key": "oil",
+     "name": "Oil paint",
+     "says": "Thick brush dabs."
+    },
+    {
+     "key": "pencil",
+     "name": "Pencil",
+     "says": "Grey pencil lines and shading on white paper."
+    },
+    {
+     "key": "comic",
+     "name": "Comic dots",
+     "says": "Flat colours, black lines and printed dots."
+    },
+    {
+     "key": "pixel",
+     "name": "Pixels",
+     "says": "Big square dots, like an early video game."
+    },
+    {
+     "key": "cutout",
+     "name": "Paper cut-out",
+     "says": "Flat card shapes with a white edge, each throwing a small shadow."
+    },
+    {
+     "key": "chalk",
+     "name": "Chalkboard",
+     "says": "Chalk lines on a dark board."
+    }
+   ]
+  },
+  {
+   "key": "shots",
+   "name": "Shots and angles",
+   "says": "How it is filmed. Pick as many as you like.",
+   "needs_3d": false,
+   "many": true,
+   "cost": "Tilted, from below and from above add 20 to 30 seconds of work for each minute of film; the rest add next to nothing.",
+   "items": [
+    {
+     "key": "close_ups",
+     "name": "Close-ups",
+     "says": "Whoever speaks fills the frame, face first."
+    },
+    {
+     "key": "wide_shots",
+     "name": "Wide shots",
+     "says": "More of the room and the people in it."
+    },
+    {
+     "key": "quick_cuts",
+     "name": "Quick cuts",
+     "says": "A hard cut to each new speaker instead of a glide."
+    },
+    {
+     "key": "push_in",
+     "name": "Slow push in",
+     "says": "The camera creeps towards whoever speaks."
+    },
+    {
+     "key": "pull_back",
+     "name": "Slow pull back",
+     "says": "The camera leaves them slowly, and they look smaller and lonelier."
+    },
+    {
+     "key": "drift",
+     "name": "Sideways drift",
+     "says": "The camera glides past, and the room slides behind the people."
+    },
+    {
+     "key": "tilted",
+     "name": "Tilted frame",
+     "says": "The picture leans, so that something feels wrong."
+    },
+    {
+     "key": "from_below",
+     "name": "From below",
+     "says": "The picture leans back a little, so that people tower. A hint of the angle, not a new view."
+    },
+    {
+     "key": "from_above",
+     "name": "From above",
+     "says": "The picture leans forward a little, so that people look small. A hint of the angle, not a new view."
+    }
+   ]
+  },
+  {
+   "key": "camera",
+   "name": "Camera effects",
+   "says": "Pick as many as you like.",
+   "needs_3d": false,
+   "many": true,
+   "cost": "Each adds 2 to 40 seconds of work for each minute of film.",
+   "items": [
+    {
+     "key": "blur",
+     "name": "Blurred background",
+     "says": "The people are sharp and the room behind them is soft."
+    },
+    {
+     "key": "grain",
+     "name": "Film grain",
+     "says": "Fine moving specks, as on real film."
+    },
+    {
+     "key": "glow",
+     "name": "Glow",
+     "says": "Bright parts shine softly."
+    },
+    {
+     "key": "vignette",
+     "name": "Dark edges",
+     "says": "The corners darken, so the eye goes to the middle."
+    },
+    {
+     "key": "bars",
+     "name": "Cinema bars",
+     "says": "Black bars above and below. Left out of upright Shorts."
+    },
+    {
+     "key": "miniature",
+     "name": "Miniature",
+     "says": "The top and bottom blur, so that the world looks tiny."
+    },
+    {
+     "key": "stop_motion",
+     "name": "Stop motion",
+     "says": "Twelve pictures a second, with a small wobble."
+    },
+    {
+     "key": "old_film",
+     "name": "Old film",
+     "says": "Flicker, dust and scratches."
+    },
+    {
+     "key": "tape",
+     "name": "Video tape",
+     "says": "Blurred colours, lines and a rolling stripe."
+    },
+    {
+     "key": "handheld",
+     "name": "Handheld",
+     "says": "The camera sways a little, as if someone held it."
+    }
+   ]
+  },
+  {
+   "key": "air",
+   "name": "In the air",
+   "says": "Floats through every scene that has no weather of its own.",
+   "needs_3d": false,
+   "cost": "Adds 4 to 45 seconds of work for each minute of film.",
+   "items": [
+    {
+     "key": "leaves",
+     "name": "Falling leaves",
+     "says": "Orange and brown leaves."
+    },
+    {
+     "key": "petals",
+     "name": "Petals",
+     "says": "Pink petals on a light wind."
+    },
+    {
+     "key": "fireflies",
+     "name": "Fireflies",
+     "says": "Small warm lights that come and go."
+    },
+    {
+     "key": "sparkles",
+     "name": "Sparkles",
+     "says": "Tiny stars that twinkle."
+    },
+    {
+     "key": "dust",
+     "name": "Dust in the light",
+     "says": "Slow golden specks."
+    },
+    {
+     "key": "rain",
+     "name": "Rain",
+     "says": "Rain in every scene, indoors too."
+    },
+    {
+     "key": "snow",
+     "name": "Snow",
+     "says": "Snow in every scene, indoors too."
+    },
+    {
+     "key": "fog",
+     "name": "Fog",
+     "says": "Drifting mist."
+    },
+    {
+     "key": "embers",
+     "name": "Embers",
+     "says": "Glowing sparks that rise."
+    }
+   ]
+  }
+ ],
+ "ready": [
+  {
+   "key": "golden_film",
+   "name": "Golden film",
+   "mix": {
+    "light": "golden",
+    "colour": "warm",
+    "camera": [
+     "blur",
+     "glow",
+     "grain"
+    ]
+   }
+  },
+  {
+   "key": "detective",
+   "name": "Old detective film",
+   "mix": {
+    "light": "noir",
+    "colour": "mono",
+    "camera": [
+     "grain",
+     "vignette",
+     "bars"
+    ]
+   }
+  },
+  {
+   "key": "clay_film",
+   "name": "Clay film",
+   "mix": {
+    "surface": "clay",
+    "light": "studio",
+    "camera": [
+     "blur",
+     "stop_motion"
+    ]
+   }
+  },
+  {
+   "key": "felt_puppets",
+   "name": "Felt puppets",
+   "mix": {
+    "surface": "felt",
+    "light": "dawn",
+    "colour": "pastel",
+    "camera": [
+     "stop_motion"
+    ]
+   }
+  },
+  {
+   "key": "toy_box",
+   "name": "Toy box",
+   "mix": {
+    "surface": "plastic",
+    "light": "studio",
+    "colour": "rich",
+    "camera": [
+     "miniature"
+    ]
+   }
+  },
+  {
+   "key": "storybook",
+   "name": "Storybook",
+   "mix": {
+    "style": "watercolour",
+    "colour": "warm"
+   }
+  },
+  {
+   "key": "comic_book",
+   "name": "Comic book",
+   "mix": {
+    "style": "comic",
+    "colour": "rich"
+   }
+  },
+  {
+   "key": "old_game",
+   "name": "Old video game",
+   "mix": {
+    "style": "pixel",
+    "colour": "rich"
+   }
+  },
+  {
+   "key": "paper_theatre",
+   "name": "Paper theatre",
+   "mix": {
+    "style": "cutout",
+    "camera": [
+     "vignette",
+     "stop_motion"
+    ]
+   }
+  },
+  {
+   "key": "silent_film",
+   "name": "Silent film",
+   "mix": {
+    "colour": "sepia",
+    "camera": [
+     "old_film",
+     "vignette"
+    ]
+   }
+  },
+  {
+   "key": "home_video",
+   "name": "Home video",
+   "mix": {
+    "colour": "faded",
+    "camera": [
+     "tape",
+     "handheld"
+    ]
+   }
+  },
+  {
+   "key": "neon_city",
+   "name": "Neon city",
+   "mix": {
+    "light": "neon",
+    "colour": "neon_night",
+    "camera": [
+     "glow",
+     "bars"
+    ],
+    "air": "rain"
+   }
+  },
+  {
+   "key": "ghost_story",
+   "name": "Ghost story",
+   "mix": {
+    "light": "candle",
+    "colour": "horror",
+    "camera": [
+     "vignette",
+     "grain"
+    ],
+    "air": "fog"
+   }
+  },
+  {
+   "key": "ice_tale",
+   "name": "Ice tale",
+   "mix": {
+    "surface": "ice",
+    "light": "moonlight",
+    "colour": "cold",
+    "camera": [
+     "glow"
+    ],
+    "air": "snow"
+   }
+  },
+  {
+   "key": "big_cinema",
+   "name": "Big cinema",
+   "mix": {
+    "light": "golden",
+    "colour": "teal_orange",
+    "shots": [
+     "close_ups",
+     "push_in"
+    ],
+    "camera": [
+     "blur",
+     "grain",
+     "glow",
+     "bars"
+    ]
+   }
+  },
+  {
+   "key": "trailer",
+   "name": "Trailer",
+   "mix": {
+    "colour": "teal_orange",
+    "shots": [
+     "close_ups",
+     "quick_cuts",
+     "push_in"
+    ],
+    "camera": [
+     "blur",
+     "bars",
+     "vignette"
+    ]
+   }
+  },
+  {
+   "key": "uneasy",
+   "name": "Something is wrong",
+   "mix": {
+    "colour": "cold",
+    "shots": [
+     "tilted",
+     "from_below",
+     "push_in"
+    ],
+    "camera": [
+     "vignette",
+     "handheld"
+    ]
+   }
+  }
+ ],
+ "cannot": [
+  "People who could pass for real, real fur, flowing hair and clothes that move.",
+  "New camera positions inside a scene: over someone's shoulder, from behind, straight down, or round a person. People and places are each drawn from one place, at eye height.",
+  "A camera that flies freely through full 3D: without a graphics card, a 3-minute episode would take about 14 hours (worked out from one frame, not timed).",
+  "The exact style of a known studio or artist."
+ ]
+}

@@ -2,8 +2,11 @@
 
 Every function returns a picture for one moment; the animator decides which moment each frame shows.
 """
+import math
 from pathlib import Path
 
+import cv2
+import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from autopilot.sitcom import rig
@@ -20,6 +23,36 @@ def shadow(width: float) -> Image.Image:
     im = Image.new("RGBA", (round(width * 1.1), 80), (0, 0, 0, 0))
     ImageDraw.Draw(im).ellipse((10, 20, im.width - 10, 60), fill=(40, 20, 30, 120))
     return im.filter(ImageFilter.GaussianBlur(12))
+
+
+SUN = {"day": (34, .42), "dawn": (15, .36), "dusk": (11, .36),
+       "golden": (14, .42), "moonlight": (40, .3), "noir": (24, .6)}  # the sun's height as in blender/kit/place.py and ingredients.py, and how dark a shadow it throws
+SEE, EYE, SMALL = 5.0, 1.35, 4  # the camera of every built place: metres in front of the people, and above the floor; shadows are worked out small
+
+
+def sun_shadow(figure: Image.Image, metre: float, time: str, aside: float) -> tuple[Image.Image, float, float]:
+    """The long shadow that a low sun throws behind someone outdoors, and where its picture's corner lies from their feet. The figure is
+    laid flat on the floor, away from the sun and as the camera sees it. metre: pixels in a metre; aside: metres right of the middle."""
+    high, dark = SUN[time]
+    far, up = 9 * math.cos(math.radians(high)) * .5, 9 * math.sin(math.radians(high)) + 1
+    wide, tall = figure.width / metre, figure.height / metre
+
+    def seen(x, z):  # a point of the figure, as pixels right of and below the feet once it lies on the floor
+        y = z * far / up
+        k = SEE / (SEE + y)
+        return ((aside + x + z * 5 / up) * k - aside) * metre / SMALL, -EYE * (1 - k) * metre / SMALL
+    corners = np.float32([seen(-wide / 2, tall), seen(wide / 2, tall), seen(wide / 2, 0), seen(-wide / 2, 0)])
+    pad = 12
+    x0, y0 = corners.min(axis=0) - pad
+    w, h = np.ceil(corners.max(axis=0) + pad - (x0, y0)).astype(int)
+    a = np.asarray(figure.getchannel("A").resize((max(1, figure.width // SMALL), max(1, figure.height // SMALL)), Image.BILINEAR))
+    fw, fh = a.shape[1], a.shape[0]
+    flat = cv2.warpPerspective(a, cv2.getPerspectiveTransform(np.float32([(0, 0), (fw, 0), (fw, fh), (0, fh)]), corners - (x0, y0)), (int(w), int(h)))
+    soft = cv2.GaussianBlur(flat, (0, 0), 7 / SMALL + 1.5).astype(np.float32)
+    soft *= dark * np.linspace(.35, 1, int(h), dtype=np.float32)[:, None]  # it fades with the distance
+    im = Image.new("RGBA", (int(w), int(h)), (26, 18, 40, 0))
+    im.putalpha(Image.fromarray(soft.astype(np.uint8)))
+    return im, float(x0) * SMALL, float(y0) * SMALL
 
 
 def sized(figure: Image.Image, height: int) -> Image.Image:

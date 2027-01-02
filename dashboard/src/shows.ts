@@ -9,6 +9,7 @@ import { stepsPanel } from "./log";
 import { choicesPanel } from "./stages";
 import { ART, artOf, engineNote, EngineState, engineWords, EpisodeRow, pcStatus, runCard } from "./episodes";
 import { languageName, languageOf, languageSelect } from "./languages";
+import { mixOf, mixPage, mixWords, saveMix } from "./mix";
 import { BAD_LENGTH, lengthField, lengthOf, lengthWords, reviewField, usualLength } from "./length";
 import { respond } from "./assist";
 import { hear } from "./rules";
@@ -27,7 +28,7 @@ const SHOW_STATUS = ["queued", "building", "painting", "ready", "failed"];
 const SLUG = /^[a-z0-9][a-z0-9-]{1,60}$/;
 const MEDIA_MAX = 400_000; // characters of a data: URL (about 300 kB of picture)
 
-export interface ShowRow { parts?: string; ideas_error?: string; length?: string; review?: number; auto_days?: string; auto_by?: string; run_by?: string; yt_channel?: string; kind?: string; youtube?: string; slots?: string; settings_dirty?: number; season?: string; season_status?: string; season_by?: string; level?: string; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
+export interface ShowRow { parts?: string; ideas_error?: string; length?: string; review?: number; auto_days?: string; auto_by?: string; run_by?: string; yt_channel?: string; kind?: string; youtube?: string; slots?: string; settings_dirty?: number; season?: string; season_status?: string; season_by?: string; level?: string; mix?: string; ideas_wanted?: number; ideas_at?: string; slug: string; name: string; genre: string; language: string; premise: string; characters: string; look: string; status: string; detail: string; created_by: string; created_at: string; updated_at: string }
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const genreLabel = (g: string) => GENRES.find(([k]) => k === g)?.[1] ?? g;
@@ -181,6 +182,9 @@ export async function handleShowPages(request: Request, env: Env, who: string): 
   if (path === "/projects" && request.method === "GET") return list(env, msg);
   const art = /^\/projects\/([a-z0-9-]+)\/art\/(character|place)\/([a-z0-9_-]{1,40})$/.exec(path);
   if (art && request.method === "GET") return picture((await env.DB.prepare("SELECT data FROM show_media WHERE show = ? AND kind = ? AND name = ?").bind(art[1], art[2], art[3]).first<{ data: string }>())?.data);
+  const mx = /^\/projects\/([a-z0-9-]+)\/mix$/.exec(path);
+  if (mx && request.method === "GET") return mixPage(env, mx[1], msg);
+  if (mx && request.method === "POST") return saveMix(request, env, mx[1], who);
   const st = /^\/projects\/([a-z0-9-]+)\/settings$/.exec(path);
   if (st && request.method === "GET") return settingsPage(env, st[1], msg);
   if (st && request.method === "POST") return saveSettings(request, env, st[1], who);
@@ -353,7 +357,7 @@ function projectStrip(s: ShowRow): string {
   const slots = parseSlots(s.slots);
   return `<div class="card"><p style="margin-top:0"><small>YouTube channel</small><br>${s.yt_channel ? `<b>${esc(s.yt_channel)} ✓</b>` : `${s.youtube ? `<b>${esc(s.youtube)}</b>, ` : ""}not connected yet`} · <a href="/channels">${s.yt_channel ? "Change" : "Connect"}</a></p>
     <p><small>Publishing times, Dhaka</small><br>${slots.length ? slots.map((x) => esc(slotWords(x))).join("<br>") : "None set"}</p>
-    <div class="row"><a class="btn" href="/calendar/times/${esc(s.slug)}">Change times</a><a class="btn" href="/calendar">Publishing queue</a><a class="btn" href="/projects/${esc(s.slug)}/settings">Show settings</a></div></div>`;
+    <div class="row"><a class="btn" href="/calendar/times/${esc(s.slug)}">Change times</a><a class="btn" href="/calendar">Publishing queue</a>${(s.kind ?? "series") === "series" ? `<a class="btn" href="/projects/${esc(s.slug)}/mix">Look recipe</a>` : ""}<a class="btn" href="/projects/${esc(s.slug)}/settings">Show settings</a></div></div>`;
 }
 
 const renameFold = (s: ShowRow): string => `<details class="help"><summary>Rename</summary><form method="post" action="/projects/${esc(s.slug)}/rename"><label>New name<input type="text" name="name" required maxlength="80" value="${esc(s.name)}"></label><p class="muted">Changes the name here and for the writers. Its episodes, story and YouTube channel stay as they are, and titles already on YouTube don't change.</p><button>Save the name</button></form></details>`;
@@ -393,6 +397,7 @@ async function settingsPage(env: Env, slug: string, msg: string): Promise<Respon
   return page(`${s.name}: settings`, "/projects", `<form method="post" action="/projects/${esc(s.slug)}/settings">
     <label>Name<input type="text" name="name" required maxlength="80" value="${esc(s.name)}"></label>
     ${series ? `<label>Look (every new picture is painted in this style)<textarea name="look" rows="3" maxlength="300">${esc(s.look)}</textarea></label>
+    <p class="muted">Look recipe: ${esc(mixWords(mixOf(s.mix, s.level === "model")))}. <a href="/projects/${esc(s.slug)}/mix">Change the light, colour and style</a></p>
     <label>Language${languageSelect(s.language)}</label>` : ""}
     <label>YouTube channel <small>a note for yourself; the real one is chosen under YouTube channels</small><input type="text" name="youtube" maxlength="100" value="${esc(s.youtube ?? "")}" placeholder="@yourchannel"></label>
     ${series ? `<h2 id="episodes">New episodes</h2><label style="margin-top:0">Who starts them?${sel("episodes", [["manual", "Manual: only when I start one"], ["auto", "Automatic: on the days I pick"]], s.auto_days ? "auto" : "manual")}</label>

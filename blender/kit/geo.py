@@ -10,8 +10,9 @@ import numpy as np
 from mathutils import Euler, Vector
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "src"))  # recipes.py is plain Python, shared with the engine
-from autopilot.builders import recipes  # noqa: E402
+from autopilot.builders import ingredients, recipes  # noqa: E402
 
+SURFACE = ""  # what everything is made of (ingredients.SURFACES), or "" for what each thing really is (set by render.py)
 TOON = False  # flat colours with ink lines instead of soft 3D light (set by render.py)
 
 
@@ -29,6 +30,44 @@ def reset():
 
 
 _mats: dict = {}
+
+RELIEF = {  # what makes a surface look touched: (bumps in a metre, strength, depth in metres) for the big shapes and for the fine grain
+    "plain": ((4, .5, .02), (45, .35, .006)), "wood": ((5, .5, .012), (40, .3, .004)), "cloth": ((7, .6, .035), (160, .2, .004)),
+    "leaf": ((16, 1, .06), (60, .6, .015)), "shiny": ((4, .05, .004), (0, 0, 0)), "metal": ((6, .06, .004), (0, 0, 0))}
+
+
+def relief(nt, b, c, layers, streak, uneven):
+    """Hills and grain on a surface (worked out by code, where a photo's normal map would be), and patches that shine more or less."""
+    new, link = nt.nodes.new, nt.links.new
+    coord, mp = new("ShaderNodeTexCoord"), new("ShaderNodeMapping")
+    if streak:
+        mp.inputs["Scale"].default_value = (9, 9, 1) if streak == "up" else (1, 9, 9)
+    link(coord.outputs["Object"], mp.inputs["Vector"])
+    below = None
+    for n, (scale, strength, deep) in enumerate(layers):
+        if not strength:
+            continue
+        noise, bump = new("ShaderNodeTexNoise"), new("ShaderNodeBump")
+        noise.inputs["Scale"].default_value, noise.inputs["Detail"].default_value = scale, 2 if n else 5
+        link(mp.outputs["Vector"], noise.inputs["Vector"])
+        bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = strength, deep
+        link(noise.outputs["Fac"], bump.inputs["Height"])
+        if below:
+            link(below.outputs["Normal"], bump.inputs["Normal"])
+        below = bump
+        if n == 0:
+            dull = new("ShaderNodeMapRange")
+            r = b.inputs["Roughness"].default_value
+            dull.inputs["To Min"].default_value, dull.inputs["To Max"].default_value = max(.05, r - .18), min(1, r + .18)
+            link(noise.outputs["Fac"], dull.inputs["Value"])
+            link(dull.outputs["Result"], b.inputs["Roughness"])
+            mix = new("ShaderNodeMix")  # the colour is never quite even either
+            mix.data_type = "RGBA"
+            low, high = uneven
+            mix.inputs[6].default_value, mix.inputs[7].default_value = (*(v * low for v in c), 1), (*(min(1, v * high) for v in c), 1)
+            link(noise.outputs["Fac"], mix.inputs[0])
+            link(mix.outputs[2], b.inputs["Base Color"])
+    link(below.outputs["Normal"], b.inputs["Normal"])
 
 
 def mat(colour, finish="plain", rough=None, sss=0.0):
@@ -54,33 +93,34 @@ def mat(colour, finish="plain", rough=None, sss=0.0):
     if finish == "glow":
         b.inputs["Emission Color"].default_value = (*c, 1)
         b.inputs["Emission Strength"].default_value = 2.2
-    if sss and not TOON:
+    if sss and not TOON:  # light goes a little way into skin and comes out warmer
         b.inputs["Subsurface Weight"].default_value = sss
         b.inputs["Subsurface Radius"].default_value = (1, .35, .2)
-        b.inputs["Subsurface Scale"].default_value = .02
-    if finish in ("wood", "cloth", "leaf") and not TOON:
-        noise = nt.nodes.new("ShaderNodeTexNoise")
-        noise.inputs["Detail"].default_value = 6
-        noise.inputs["Scale"].default_value = {"wood": 5, "cloth": 220, "leaf": 14}[finish]
-        coord = nt.nodes.new("ShaderNodeTexCoord")
-        mp = nt.nodes.new("ShaderNodeMapping")
-        if finish == "wood":
-            mp.inputs["Scale"].default_value = (1, 9, 9)
-            ramp = nt.nodes.new("ShaderNodeMix")
-            ramp.data_type = "RGBA"
-            ramp.inputs[6].default_value = (*(v * .62 for v in c), 1)
-            ramp.inputs[7].default_value = (*(min(1, v * 1.25) for v in c), 1)
-            nt.links.new(noise.outputs["Fac"], ramp.inputs[0])
-            nt.links.new(ramp.outputs[2], b.inputs["Base Color"])
-        nt.links.new(coord.outputs["Object"], mp.inputs["Vector"])
-        nt.links.new(mp.outputs["Vector"], noise.inputs["Vector"])
-        bump = nt.nodes.new("ShaderNodeBump")
-        bump.inputs["Strength"].default_value = {"wood": .12, "cloth": .18, "leaf": .7}[finish]
-        bump.inputs["Distance"].default_value = .02 if finish == "leaf" else .004
-        nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
-        nt.links.new(bump.outputs["Normal"], b.inputs["Normal"])
+        b.inputs["Subsurface Scale"].default_value = .03
+    if finish in RELIEF and not TOON:
+        relief(nt, b, c, RELIEF[finish], finish == "wood", (.62, 1.25) if finish == "wood" else (.8, 1.14))
+    if SURFACE and not TOON and finish != "glow" and (rough is None or rough > .2):  # eyes stay eyes
+        made_of(nt, b, c, SURFACE)
     _mats[key] = m
     return m
+
+
+def made_of(nt, b, c, name):
+    """The whole world in one material: clay, felt, porcelain..."""
+    s = ingredients.SURFACES[name]
+    for link in list(nt.links):
+        if link.to_node == b:
+            nt.links.remove(link)
+    if "tint" in s:
+        t, k = linear(s["tint"][0]), s["tint"][1]
+        light = .35 + 1.3 * sum(c) / 3  # dark things stay darker than light ones
+        c = tuple(v * (1 - k) + w * light * k for v, w in zip(c, t))
+    c = tuple(v + (1 - v) * s.get("pale", 0) for v in c)
+    for field, value in (("Base Color", (*c, 1)), ("Roughness", s["rough"]), ("Metallic", s.get("metal", 0)), ("Coat Weight", s.get("coat", 0)), ("Sheen Weight", s.get("sheen", 0)),
+                         ("Subsurface Weight", s.get("sss", 0)), ("Subsurface Radius", (1, .6, .45)), ("Subsurface Scale", .03)):
+        b.inputs[field].default_value = value
+    if s["relief"]:
+        relief(nt, b, c, s["relief"], s.get("streak"), (1 - s["uneven"], 1 + s["uneven"]))
 
 
 def obj(name, verts, faces, material, sub=0, smooth=True):
@@ -165,6 +205,7 @@ def ball(name, at, size, material, turn=(0, 0, 0), seg=32, sub=0):
     bpy.ops.mesh.primitive_uv_sphere_add(radius=.5, segments=seg, ring_count=seg // 2, location=at, rotation=[math.radians(t) for t in turn])
     o = bpy.context.active_object
     o.name, o.scale = name, size
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)  # so that its grain is measured in metres too
     o.data.materials.append(material)
     o.data.polygons.foreach_set("use_smooth", [True] * len(o.data.polygons))
     return o

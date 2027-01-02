@@ -34,4 +34,6 @@ guessed from the description, so an episode never waits for one.
 `dress.py` reads the finished script once and chooses hours, weather, sounds, music, letters and headlines, crowds, clothes and physics shots. It only adds; it
 never changes a word, and anything it gets wrong is left out.
 
+Light, materials, colour, drawing styles, shots and camera effects that anyone can mix for a show are in `docs/look-recipes.md`.
+
 How good a show can look, how long each level takes and its catches are in `src/autopilot/looks.json`.

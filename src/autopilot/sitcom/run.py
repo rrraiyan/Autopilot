@@ -359,6 +359,10 @@ class Runner:
             self.log("prepare: the dashboard didn't answer, so whether the script is approved isn't known; stopping")
             return 1
         info = info or {}
+        if "mix" in info:  # the look recipe picked on the show's page; the next pictures are made with it
+            from autopilot.builders import make
+            from autopilot.shows.show import load
+            make.save_mix(load(self.show_dir), info["mix"])
         if not self.take_answer(info):
             return FOR_OWNER
         parts.chosen(choices.picks())
