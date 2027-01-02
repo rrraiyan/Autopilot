@@ -25,8 +25,9 @@ def character(cast: dict, who: str) -> str:
     raise KeyError(f"'{who}' is not in the cast file")
 
 
-def line_path(out: Path, n: int, key: str, text: str, voice: str) -> Path:
-    tag = hashlib.sha1(f"{voice}|{text}".encode("utf-8")).hexdigest()[:10]
+def line_path(out: Path, n: int, key: str, text: str, voice: str, take: int = 0) -> Path:
+    """take: how often this line was asked for again, so that a new recording is never taken for the old one."""
+    tag = hashlib.sha1(f"{voice}|{text}{f'|{take}' if take else ''}".encode("utf-8")).hexdigest()[:10]
     return out / f"{n:02d}_{key}_{tag}.wav"
 
 
@@ -38,7 +39,7 @@ def voice_episode(ep: dict, cast: dict, out: Path, speak, waits=(30, 60, 120, 30
     paths = []
     for n, ln in enumerate(lines):
         key = character(cast, ln["who"])
-        path = line_path(out, n, key, ln["text"], cast["characters"][key]["voice"])
+        path = line_path(out, n, key, ln["text"], cast["characters"][key]["voice"], ln.get("take", 0))
         for wait in (*waits, None):
             if path.exists():
                 break
@@ -63,8 +64,8 @@ CUES = {"happy": "cheerful", "smug": "smug, pleased with yourself", "angry": "an
 
 
 def delivery(line: dict) -> str:
-    """How to say the line: the director's note when there is one, else the script's emotion."""
-    return line.get("delivery") or CUES.get(line.get("expression", ""), "")
+    """How to say the line: what a person asked for, else the director's note when there is one, else the script's emotion."""
+    return line.get("say") or line.get("delivery") or CUES.get(line.get("expression", ""), "")
 
 
 def cued(line: dict) -> str:
@@ -295,6 +296,21 @@ def batches(keys: list[str], out: Path) -> list[tuple[str, list[int], Path]]:
     return plan
 
 
+def missing(lines: list[dict], keys: list[str], cast: dict, out: Path) -> list[tuple[str, list[int], Path]]:
+    """The requests still to be made. When most of a character is recorded and a few lines are asked for again or changed, only
+    those are spoken, in a recording of their own: cutting them out of the old one would bring the old words back."""
+    path = lambda n: line_path(out, n, keys[n], lines[n]["text"], cast["characters"][keys[n]]["voice"], lines[n].get("take", 0))  # noqa: E731
+    plan = []
+    for key, mine, whole in batches(keys, out):
+        left = [n for n in mine if not path(n).exists()]
+        if left and (len(left) < len(mine) or any(lines[n].get("take") for n in left)):
+            what = json.dumps([[n, lines[n]["text"], lines[n].get("take", 0)] for n in left], ensure_ascii=False)
+            whole = out / f"_{key}_again-{hashlib.sha1(what.encode('utf-8')).hexdigest()[:10]}.wav"
+        if left:
+            plan.append((key, left, whole))
+    return plan
+
+
 def voice_batched(ep: dict, cast: dict, out: Path, speak, sleep=time.sleep, pace: float = 20, listen=None) -> list[Path]:
     """One request per character: all their lines in order, each with its delivery, then cut into one WAV per line.
     `speak(key, [(text, delivery), ...], path)` records them (GeminiVoice.speak_lines).
@@ -304,15 +320,13 @@ def voice_batched(ep: dict, cast: dict, out: Path, speak, sleep=time.sleep, pace
     out.mkdir(parents=True, exist_ok=True)
     lines = [ln for sc in ep["scenes"] for ln in sc["lines"]]
     keys = [character(cast, ln["who"]) for ln in lines]
-    paths = {n: line_path(out, n, k, ln["text"], cast["characters"][k]["voice"]) for n, (k, ln) in enumerate(zip(keys, lines))}
-    for key, mine, whole in batches(keys, out):
-        if all(paths[n].exists() for n in mine):
-            continue
+    paths = {n: line_path(out, n, k, ln["text"], cast["characters"][k]["voice"], ln.get("take", 0)) for n, (k, ln) in enumerate(zip(keys, lines))}
+    for key, mine, whole in missing(lines, keys, cast, out):
         texts = [lines[n]["text"] for n in mine]
         if not whole.exists():  # a recording kept from an earlier run costs nothing
             speak(key, [(lines[n]["text"], delivery(lines[n])) for n in mine], whole)  # words and directions kept apart
             sleep(pace)
-        starts = heard_starts(whole, texts, listen) if listen and len(texts) > 1 else None
+        starts = heard_starts(whole, texts, listen) if listen and (len(texts) > 1 or "_again-" in whole.name) else None
         clips = split_on_pauses(whole, texts, starts=starts)
         with wave.open(str(whole)) as w:
             params = w.getparams()

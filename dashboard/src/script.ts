@@ -130,15 +130,16 @@ export async function saveScript(request: Request, env: Env, id: string, who: st
 /** The same idea written again, as a new episode; this one is closed. */
 export async function writeAgain(request: Request, env: Env, id: string, who: string): Promise<Response> {
   const here = `/episodes/${encodeURIComponent(id)}/script`, e = await env.DB.prepare("SELECT * FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>();
-  if (!e || !editable(e)) return redirect(e ? here : "/episodes", "The cloud has already taken this script, so it can't be written again now.");
+  const finished = e?.stage === "done" && ["awaiting_approval", "approved"].includes(e.status);  // it stays beside the new one
+  if (!e || !editable(e) && !finished) return redirect(e ? here : "/episodes", "The cloud has already taken this script, so it can't be written again now.");
   let note = "";
   try { note = clip((await request.formData()).get("note"), 1000); } catch { /* no note */ }
   const t = now();
-  const r = await env.DB.prepare("UPDATE episodes SET status = 'rejected', detail = 'Set aside for a new script.', resume = 0, script_ok = 0, updated_at = ? WHERE id = ? AND status = ? AND updated_at = ?").bind(t, id, e.status, e.updated_at).run();
-  if (!r.meta.changes) return redirect(here, "The cloud has just taken this script, so it can't be written again now.");
+  const r = finished ? null : await env.DB.prepare("UPDATE episodes SET status = 'rejected', detail = 'Set aside for a new script.', resume = 0, script_ok = 0, updated_at = ? WHERE id = ? AND status = ? AND updated_at = ?").bind(t, id, e.status, e.updated_at).run();
+  if (r && !r.meta.changes) return redirect(here, "The cloud has just taken this script, so it can't be written again now.");
   await env.DB.batch([did(env, `e:${id}`, who, "Asked for a different script.", { stage: e.stage, status: "owner", at: t }),
-    env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, 'reject', ?, 'rejected', ?, ?)").bind(id, e.status, `new script asked by ${by(who)}${note ? `: ${note}` : ""}`, t)]);
-  const old = `An earlier script for this idea, "${e.title}", was turned down.${note ? ` What should be different: ${note}` : " Tell it in a different way."}`;
-  const next = await queueEpisode(env, e.series, `${(e.brief || e.title).slice(0, 2800)}\n\n${old}`, who, { research: Boolean(e.research), length: e.length ?? "", review: Boolean(e.review) });
+    env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, ?, ?, ?, ?, ?)").bind(id, finished ? "edit" : "reject", e.status, finished ? e.status : "rejected", `new script asked by ${by(who)}${note ? `: ${note}` : ""}`, t)]);
+  const old = `An earlier script for this idea, "${e.title}", ${finished ? "was made, and another is wanted" : "was turned down"}.${note ? ` What should be different: ${note}` : " Tell it in a different way."}`;
+  const next = await queueEpisode(env, e.series, `${(e.brief || e.title).slice(0, 2800)}\n\n${old}`, who, { research: Boolean(e.research), length: e.length ?? "", review: Boolean(e.review), step: e.step });
   return redirect(`/episodes/${next}`, `A new script is asked for. ${await engineNote(env, who)}`);
 }

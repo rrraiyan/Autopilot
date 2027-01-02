@@ -165,6 +165,30 @@ export const APP_JS = `(() => {
       sum();
     });
   }
+  const fixes = document.querySelector("form[data-fixes]");
+  if (fixes) {  // Fix scenes on an episode: what is chosen so far, and a word before it is left behind
+    const total = fixes.querySelector("[data-total]");
+    let unsent = false;
+    const sum = () => {
+      let scenes = 0, lines = 0;
+      fixes.querySelectorAll(".fixscene").forEach((s) => {
+        const again = [...s.querySelectorAll("input[type=checkbox]")].find((x) => x.name[0] === "o"), what = [...s.querySelectorAll("textarea")].find((x) => x.name[0] === "c");
+        if (what.value.trim() || again.checked) scenes++;
+        s.querySelectorAll("[data-fix]").forEach((d) => {
+          const t = d.querySelector("textarea"), on = d.querySelector("input[type=checkbox]").checked || d.querySelector("input[type=text]").value.trim() || t.value.trim() && t.value.trim() !== t.dataset.was.trim();
+          d.classList.toggle("set", Boolean(on)); d.querySelector("summary").textContent = on ? "This line changes" : "Change this line";
+          if (on) lines++;
+        });
+      });
+      unsent = Boolean(scenes || lines);
+      total.textContent = unsent ? [scenes ? scenes + (scenes === 1 ? " scene" : " scenes") : "", lines ? lines + (lines === 1 ? " line" : " lines") : ""].filter(Boolean).join(" and ") + " to change. You approve the new version before it goes out." : "Nothing is chosen yet.";
+    };
+    fixes.addEventListener("input", sum);
+    fixes.addEventListener("submit", () => { unsent = false; });
+    addEventListener("beforeunload", (e) => { if (unsent) e.preventDefault(); });
+    addEventListener("pageshow", sum);
+    sum();
+  }
   // a length box that isn't showing must not hold up its form
   document.addEventListener("click", (e) => { const b = e.target.closest && e.target.closest("button"); if (b && b.form) b.form.querySelectorAll("input[name=seconds]").forEach((i) => { if (!i.offsetParent) i.value = ""; }); }, true);
   const script = document.querySelector("form[data-script]");

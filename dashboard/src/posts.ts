@@ -12,6 +12,7 @@ const DAY = 86_400_000;
 const LEAD = 30 * 60_000; // the engine needs time to upload before a slot
 const AHEAD = DAY; // uploaded at most this long before going live, so there is time to change your mind
 const STALE = 2 * 3600_000;
+const MAKING = ["queued", "running", "waiting", "script_ready", "stopped", "failed"]; // an episode that is made again: its Shorts may be about to change
 const SLUG = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const WEEK = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
@@ -77,7 +78,7 @@ export const ON_YOUTUBE = " It is already on YouTube: remove it in YouTube Studi
 
 const TEXTS = `SELECT p.*, CASE WHEN p.n = 0 THEN COALESCE(NULLIF(e.post_title,''), e.title) ELSE s.title END AS title,
   CASE WHEN p.n = 0 THEN e.post_description ELSE s.description END AS description, CASE WHEN p.n = 0 THEN e.post_tags ELSE s.tags END AS tags,
-  COALESCE(s.stamp, '') AS stamp, w.genre, w.language, CASE WHEN p.n = 0 THEN e.status ELSE s.status END AS decision
+  COALESCE(s.stamp, '') AS stamp, w.genre, w.language, CASE WHEN p.n = 0 THEN e.status ELSE s.status END AS decision, e.status AS episode_status, e.resume
   FROM posts p JOIN episodes e ON e.id = p.episode JOIN shows w ON w.slug = p.show LEFT JOIN shorts s ON s.episode = p.episode AND s.n = p.n AND p.n > 0`;
 
 export async function handlePostsApi(request: Request, env: Env): Promise<Response | null> {
@@ -100,7 +101,7 @@ export async function handlePostsApi(request: Request, env: Env): Promise<Respon
       const late = (await env.DB.prepare("SELECT * FROM posts WHERE show = ? AND status = 'scheduled' AND slot_at < ? ORDER BY slot_at").bind(show, t).all<PostRow>()).results;
       for (const p of late) await schedule(env, show, p.episode, p.n);
       due.push(...(await env.DB.prepare(`${TEXTS} WHERE p.show = ? AND p.status = 'scheduled' AND p.slot_at >= ? AND p.slot_at <= ? ORDER BY p.slot_at LIMIT 20`)
-        .bind(show, t, new Date(Date.now() + AHEAD).toISOString()).all<any>()).results.filter((p) => p.decision === "approved"));
+        .bind(show, t, new Date(Date.now() + AHEAD).toISOString()).all<any>()).results.filter((p) => p.decision === "approved" && !p.resume && !MAKING.includes(p.episode_status)));
       live.push(...(await env.DB.prepare("SELECT id, show, youtube_id, slot_at, stats_at FROM posts WHERE show = ? AND status = 'uploaded' AND slot_at < ? ORDER BY slot_at DESC LIMIT 200").bind(show, t).all()).results);
     }
     return json({ due, live });

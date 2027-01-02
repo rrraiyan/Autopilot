@@ -4,13 +4,14 @@
 import { Activity, activityOf, answer, commentText, did, EPISODE_STEPS, isQuestion, lasted, noteStatement, panel, reached, roadCard, talk, Where } from "./activity";
 import { Env, now } from "./db";
 import { billed, saveKeys, SHOW_JOBS } from "./ais";
-import { happened, keptFile, keptOf, keptPanel, partsFrom, redoable, redoFold, redoWords, runLink } from "./kept";
+import { happened, keptFile, keptOf, keptPanel, partsFrom, redoable, redoBar, redoWords, runLink } from "./kept";
 import { lengthWords } from "./length";
 import { dollars, stepsPanel } from "./log";
 import { ON_YOUTUBE, schedule, slotNote, unschedule, when } from "./posts";
 import { suggestNext } from "./story";
 import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
 import { approvedWaiting, editable, fromEngine, saveScript, scriptOf, scriptPage, writeAgain } from "./script";
+import { cameOf, fixesOf, type Fix, fixWords, saveScenes, scenesPage } from "./scenes";
 import { shortsHtml } from "./shorts";
 import { LATE, quiet, Signals, signals } from "./signal";
 import { startShowsEngine } from "./github";
@@ -25,7 +26,7 @@ const LOG_KEEP = 20_000; // characters of log kept per episode
 const ID = /^[A-Za-z0-9._-]{1,80}$/;
 
 export interface EpisodeRow {
-  step?: number; memory?: string; parts?: string; redo?: string;
+  step?: number; memory?: string; parts?: string; redo?: string; fixes?: string;
   research?: number; facts?: string; length?: string; review?: number; script?: string; script_ok?: number;
   id: string; brief?: string; created_by?: string; run_by?: string; series: string; title: string; episode_file: string; stage: string; status: string; detail: string;
   log: string; logic_report: string; video_url: string; video_key?: string; rerun: number; resume?: number; art?: string; show_name?: string; shorts_waiting?: number; post_title?: string; post_description?: string; post_tags?: string; note: string; created_at: string; updated_at: string;
@@ -49,8 +50,8 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   }
   if (!ID.test(id)) return json({ error: "bad episode id" }, 400);
   if (request.method === "GET") {
-    const row = await env.DB.prepare("SELECT id, series, episode_file, stage, status, rerun, resume, redo, brief, research, step, length, review, script_ok, script, run_by, updated_at FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>();
-    return row ? json(forRunner([{ ...row, script: scriptOf(row) }], me.runner)[0]) : json({ error: "not found" }, 404);
+    const row = await env.DB.prepare("SELECT id, series, episode_file, stage, status, rerun, resume, redo, fixes, brief, research, step, length, review, script_ok, script, run_by, updated_at FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>();
+    return row ? json(forRunner([{ ...row, script: scriptOf(row), fixes: fixesOf(row.fixes) }], me.runner)[0]) : json({ error: "not found" }, 404);
   }
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   let body: any;
@@ -122,11 +123,12 @@ export async function handleEpisodesApi(request: Request, env: Env): Promise<Res
   if (!old && /-r\d+$/.test(id)) await env.DB.prepare("UPDATE episodes SET step = COALESCE((SELECT MAX(e.step) FROM episodes e WHERE e.id <> ?1 AND (e.id = ?2 OR e.id GLOB ?2 || '-r[0-9]*')), 0) WHERE id = ?1").bind(id, id.replace(/-r\d+$/, "")).run();
   if (!old && me.runner) await env.DB.prepare("UPDATE episodes SET run_by = ? WHERE id = ?").bind(me.runner, id).run();
   // a script that came in has to be read again; when the writers start from nothing, the old one is gone
-  if (script || (body.stage === "script" && body.status === "running")) await env.DB.prepare("UPDATE episodes SET script = ?, script_ok = 0, memory = '' WHERE id = ?").bind(script, id).run();
+  if (script && body.script_stays === true) await env.DB.prepare("UPDATE episodes SET script = ? WHERE id = ?").bind(script, id).run();  // lines a person changed on the page: they have read them
+  else if (script || (body.stage === "script" && body.status === "running")) await env.DB.prepare("UPDATE episodes SET script = ?, script_ok = 0, memory = '' WHERE id = ?").bind(script, id).run();
   if (memory) await env.DB.prepare("UPDATE episodes SET memory = ? WHERE id = ?").bind(memory, id).run();
   if (body.video_key) await env.DB.prepare("UPDATE episodes SET video_key = ? WHERE id = ?").bind(body.video_key, id).run();
   if (Array.isArray(body.facts)) await env.DB.prepare("UPDATE episodes SET facts = ? WHERE id = ?").bind(JSON.stringify(body.facts.slice(0, 12).map((f: any) => ({ fact: String(f?.fact ?? "").slice(0, 500), source: String(f?.source ?? "").slice(0, 600) }))), id).run();
-  if (body.resume_taken === true) await env.DB.prepare("UPDATE episodes SET resume = 0, redo = '' WHERE id = ?").bind(id).run();
+  if (body.resume_taken === true) await env.DB.prepare("UPDATE episodes SET resume = 0, redo = '', fixes = '' WHERE id = ?").bind(id).run();
   return json({ ok: true, status: row.status, rerun: row.rerun });
 }
 
@@ -366,6 +368,7 @@ export async function handleEpisodePages(request: Request, env: Env, who = ""): 
     if (request.method === "GET" && !m[2]) return scriptPage(env, id, msg);
     if (request.method === "POST") return m[2] ? writeAgain(request, env, id, who) : saveScript(request, env, id, who);
   }
+  if ((m = /^\/episodes\/([^/]+)\/scenes$/.exec(path))) return request.method === "POST" ? saveScenes(request, env, decodeURIComponent(m[1]), who) : scenesPage(env, decodeURIComponent(m[1]), msg);
   if (request.method === "GET" && (m = /^\/episodes\/([^/]+)\/kept\/([^/]+\/[^/]+)$/.exec(path)) && ID.test(decodeURIComponent(m[1]))) return (await keptFile(env, decodeURIComponent(m[1]), decodeURIComponent(m[2]))) ?? notFound("/episodes", "See all episodes");
   if (request.method === "GET" && (m = /^\/episodes\/([^/]+)$/.exec(path))) return page(env, decodeURIComponent(m[1]), msg);
   if (request.method === "POST" && (m = /^\/episodes\/([^/]+)\/(approve|reject|rerun|continue|redo|keep|cancel|note|comment|texts)$/.exec(path))) {
@@ -414,7 +417,7 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
     ${live("where", w && e.stage !== "done" ? panel(w.mood === "stop" && (silent || ["stopped", "failed"].includes(e.status)) ? { ...w, now: `${silent ? "It seems to have stopped" : "It stopped"} at step ${w.at + 1} of ${w.steps.length}: ${w.steps[w.at].name.toLowerCase()}.` } : w, reached(rows, e.created_at, stopOf), making && !silent ? cloud : "", false) : w ? "" : `<p>${esc(plain(e.detail))}</p>`)}
     ${live("happened-box", happened(e, kept, silent?.text ?? "", editable(e)))}
     ${live("decide", actions ? `<div class="decide">${actions}</div>` : "")}
-    ${live("redo", ["awaiting_approval", "approved"].includes(e.status) ? (e.resume ? `<p><span class="chip running">In line to ${esc(redoWords(e.redo || "drawing"))}</span></p>` : redoFold(e, kept)) : "")}
+    ${live("redo", ["awaiting_approval", "approved"].includes(e.status) ? (e.resume ? `<p><span class="chip running">In line to ${esc(inLine(e))}</span></p>` : `${cameOf(kept)}${redoBar(e, kept)}`) : "")}
     ${making && !silent ? conversation : ""}
     ${live("shorts-box", shorts, `${shorts.length}`)}
     ${keptPanel(e, kept, Boolean(silent), { facts: factsCard(e), shorts: nShorts })}
@@ -429,6 +432,26 @@ async function page(env: Env, id: string, msg: string): Promise<Response> {
     <details><summary>Technical log, for whoever looks into a fault</summary>${live("log", `<pre>${esc(e.log.split("\n").slice(-80).join("\n")) || "(empty)"}</pre>${runLink(e.log)}`)}</details>
     ${live("other", otherActions(e))}`;
   return frame(e.title || e.id, "/episodes", body, { msg, heading: false, poll: making || e.resume || e.rerun ? 8 : undefined, back: show ? [`/projects/${e.series}`, show.name] : ["/library", "Library"] });
+}
+
+/** What an episode is in line for. */
+const inLine = (e: EpisodeRow): string => (e.redo === "scenes" ? fixWords(fixesOf(e.fixes)) : redoWords(e.redo || "drawing"));
+
+/** One part of an episode, or single scenes, made again. */
+export async function askRedo(env: Env, e: EpisodeRow, what: string, who: string, fixes: Fix[] = []): Promise<Response> {
+  const id = e.id, base = `/episodes/${encodeURIComponent(id)}`, t = now(), words = what === "scenes" ? fixWords(fixes) : redoWords(what);
+  if (!redoable(e, keptOf(e.parts)).includes(what) || (what === "scenes") !== fixes.length > 0) return redirect(base, "That part can't be made again right now.");
+  if (await env.DB.prepare("SELECT 1 FROM posts WHERE episode = ? AND status IN ('uploading','uploaded')").bind(id).first()) return redirect(base, "Part of this episode is already on YouTube, so it can't be changed. Start over makes a new version.");
+  // what was approved is about to change: it is watched and approved again, and nothing of it goes out until then. An approved Short keeps
+  // its place on the calendar, is held back meanwhile (posts.ts), and loses it only when a different cut of it arrives (shorts.ts)
+  const r = await env.DB.prepare("UPDATE episodes SET resume = 1, redo = ?1, fixes = ?2, script_ok = CASE WHEN ?1 = 'check' AND review = 1 THEN 0 ELSE script_ok END, status = CASE status WHEN 'approved' THEN 'awaiting_approval' ELSE status END, run_by = ?3, updated_at = ?4 WHERE id = ?5 AND status = ?6 AND resume = 0")
+    .bind(what, fixes.length ? JSON.stringify(fixes) : "", runnerOf(who), t, id, e.status).run();
+  if (!r.meta.changes) return redirect(base, "The cloud has started on it already.");
+  if (what !== "shorts") await unschedule(env, id, 0);
+  const note = fixes.map((f) => ("scene" in f ? `Scene ${f.scene + 1}: ${f.change || "play it in another way"}` : `Line ${f.line + 1}: ${[f.text && `new words "${f.text}"`, f.say || !f.text ? `say it again${f.say ? `, ${f.say}` : ""}` : ""].filter(Boolean).join(", ")}`)).join("\n");
+  await env.DB.batch([env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, ?, ?, '', ?, ?)").bind(id, `edit`, e.status, `redo ${what} by ${nameOf(who)}${note ? `: ${note.slice(0, 2000)}` : ""}`, t),
+    did(env, `e:${id}`, who, `Asked to ${words}.${note ? `\n${note}` : ""}`, { stage: e.stage, status: "owner", at: t })]);
+  return redirect(base, `Asked to ${words}. ${await engineNote(env, who)}`);
 }
 
 /** What was looked up on the web about the idea, with where each fact came from. */
@@ -517,14 +540,7 @@ async function act(request: Request, env: Env, id: string, action: string, who =
   if (action === "redo") {
     let what = "";
     try { what = String((await request.formData()).get("part") ?? ""); } catch { /* refused below */ }
-    if (!redoable(e, keptOf(e.parts)).includes(what)) return redirect(base, "That part can't be made again right now.");
-    if (await env.DB.prepare("SELECT 1 FROM posts WHERE episode = ? AND status IN ('uploading','uploaded')").bind(id).first()) return redirect(base, "Part of this episode is already on YouTube, so it can't be changed. Start over makes a new version.");
-    // what was approved is about to change: it is watched and approved again, and nothing of it goes out until then
-    const r = await env.DB.prepare("UPDATE episodes SET resume = 1, redo = ?, status = CASE status WHEN 'approved' THEN 'awaiting_approval' ELSE status END, run_by = ?, updated_at = ? WHERE id = ? AND status = ? AND resume = 0").bind(what, runnerOf(who), t, id, e.status).run();
-    if (!r.meta.changes) return redirect(base, "The cloud has started on it already.");
-    await env.DB.prepare("DELETE FROM posts WHERE episode = ? AND n >= ? AND status IN ('scheduled','failed')").bind(id, what === "shorts" ? 1 : 0).run();
-    await env.DB.batch([record("edit", `redo ${what}`), tell(`Asked to ${redoWords(what)}.`)]);
-    return redirect(base, `Asked to ${redoWords(what)}. ${await engineNote(env, who)}`);
+    return askRedo(env, e, what, who);
   }
   if (action === "keep") {
     const r = await env.DB.prepare("UPDATE episodes SET stage = 'done', status = 'awaiting_approval', detail = 'The earlier version was kept.', resume = 0, redo = '', updated_at = ? WHERE id = ? AND status IN ('stopped','failed') AND video_key <> ''").bind(t, id).run();

@@ -10,9 +10,9 @@ import { DOT, LABEL, Parts, State, time } from "./stages";
 import { count, esc, form, live } from "./ui";
 import { plain, readable } from "./words";
 
-interface Line { n?: number; who: string; text: string; mood?: string; voice?: string; key?: string; seconds?: number; still?: string }
+export interface Line { n?: number; who: string; text: string; mood?: string; voice?: string; key?: string; seconds?: number; still?: string; at?: number }
 interface Take { file: string; who: string; why: string }
-export interface Kept extends Omit<Parts, "scenes" | "takes"> { scenes?: { place: string; lines: Line[] }[]; takes?: Take[]; judges?: string }
+export interface Kept extends Omit<Parts, "scenes" | "takes"> { scenes?: { place: string; lines: Line[] }[]; takes?: Take[]; judges?: string; before?: boolean; changed?: { scene: number; asked?: string; did?: string; cannot?: string }[] }
 
 const list = <T>(v: unknown): T[] => (Array.isArray(v) ? v : []);
 export const keptOf = (v: unknown): Kept => { try { const p = JSON.parse(String(v || "{}")); return p && typeof p === "object" && !Array.isArray(p) ? p : {}; } catch { return {}; } };
@@ -21,7 +21,7 @@ const MAX = 600_000; // characters of JSON
 
 /** What the engine sent, ready to be stored; null if it isn't that. */
 export function partsFrom(body: unknown): string | null {
-  const ok = body && typeof body === "object" && !Array.isArray(body) && ["scenes", "takes"].every((k) => (body as any)[k] === undefined || Array.isArray((body as any)[k]));
+  const ok = body && typeof body === "object" && !Array.isArray(body) && ["scenes", "takes", "changed"].every((k) => (body as any)[k] === undefined || Array.isArray((body as any)[k]));
   const text = ok ? JSON.stringify(body) : "";
   return text && text.length <= MAX ? text : null;
 }
@@ -31,7 +31,7 @@ export async function keptFile(env: Env, id: string, file: string): Promise<Resp
   const url = FILE.test(file) ? await signedUrl(env, `shows/out/${id}/${file}`) : "";
   return url ? new Response(null, { status: 302, headers: { location: url, "cache-control": "private, max-age=600" } }) : null;
 }
-const src = (e: EpisodeRow, file?: string): string => (file && FILE.test(file) ? `/episodes/${encodeURIComponent(e.id)}/kept/${file}` : "");
+export const src = (e: EpisodeRow, file?: string): string => (file && FILE.test(file) ? `/episodes/${encodeURIComponent(e.id)}/kept/${file}` : "");
 
 // ---------- the stages ----------
 
@@ -77,50 +77,66 @@ function shown(stage: string, e: EpisodeRow, p: Kept, extra: { facts: string; sh
   return "";
 }
 
-/** The stages from first to last, then every scene, each opening to what it holds. */
-export function keptPanel(e: EpisodeRow, p: Kept, silent: boolean, extra: { facts: string; shorts: number }): string {
-  const now = states(e, p, silent, extra.shorts);
-  const rows = STAGES.map(([k, name, does]) => {
-    const t = p.stages?.[k], state = now[k], took = t?.start && t.end && state === "done" ? `took ${lasted(Date.parse(t.end) - Date.parse(t.start))}` : "";
-    const inner = shown(k, e, p, extra), label = state === "wait" && k === STAGES[Math.min(5, current(e, p))][0] && e.status === "waiting" ? "Paused" : LABEL[state];
-    const head = `<span class="dot ${DOT[state]}"></span><span class="what"><b>${name}</b><small>${does}</small></span><em class="${DOT[state]}">${label}<small>${took}</small></em>`;
-    return live(`stage-${k}`, inner ? `<details data-stage="${k}"${state === "stop" ? " open" : ""}><summary>${head}</summary>${inner}</details>` : `<div class="bare">${head}</div>`, `${label}${took}${inner.length}`);
-  }).join("");
-  return `<h2 id="stages">Every stage</h2><p class="muted">Tap a stage to see what it made.</p><div class="card stages">${rows}</div>${scenes(e, p)}`;
+/** What can be done again at a stage, inside its row. */
+function again(stage: string, e: EpisodeRow, can: string[]): string {
+  const base = `/episodes/${encodeURIComponent(e.id)}`, mine = can.filter((w) => w.split(":")[0] === stage), fix = `<a class="btn way" href="${base}/scenes"><b>Fix scenes or single lines</b><small>See and hear each one, and say what should change. The rest stays.</small></a>`;
+  if (!can.length) return "";
+  if (stage === "script") return e.stage !== "done" ? "" : `<form method="post" action="${base}/script/again"><label>What should be different? <small>optional</small><textarea name="note" rows="2" maxlength="1000" placeholder="Make Abbu the one who loses the money"></textarea></label><button class="way"><b>Write a new script</b><small>The same idea is written again as a new episode. This one stays here.</small></button></form>`;
+  return `${["voices", "pictures"].includes(stage) && can.includes("scenes") ? fix : ""}${mine.map((w) => redoWay(e, w)).join("")}`;
 }
 
+/** The stages from first to last, then every scene, each opening to what it holds. */
+export function keptPanel(e: EpisodeRow, p: Kept, silent: boolean, extra: { facts: string; shorts: number }): string {
+  const now = states(e, p, silent, extra.shorts), can = redoable(e, p);
+  const rows = STAGES.map(([k, name, does]) => {
+    const t = p.stages?.[k], state = now[k], took = t?.start && t.end && state === "done" ? `took ${lasted(Date.parse(t.end) - Date.parse(t.start))}` : "";
+    const redo = again(k, e, can), made = shown(k, e, p, extra), inner = redo ? `${made}<h3>Redo this step</h3>${redo}` : made, label = state === "wait" && k === STAGES[Math.min(5, current(e, p))][0] && e.status === "waiting" ? "Paused" : LABEL[state];
+    const head = `<span class="dot ${DOT[state]}"></span><span class="what"><b>${name}</b><small>${does}</small></span><em class="${DOT[state]}">${label}<small>${took}</small>${redo ? `<small class="redo">Redo</small>` : ""}</em>`;
+    return live(`stage-${k}`, inner ? `<details data-stage="${k}"${state === "stop" ? " open" : ""}><summary>${head}</summary>${inner}</details>` : `<div class="bare">${head}</div>`, `${label}${took}${inner.length}`);
+  }).join("");
+  return `<h2 id="stages">Every stage</h2><p class="muted">Tap a stage to see what it made${can.length ? " or to do it again" : ""}.</p><div class="card stages">${rows}</div>${scenes(e, p)}`;
+}
+
+/** The scenes as they were made, or as they are in the script when the page was never told. */
+export const scenesOf = (e: EpisodeRow, p: Kept): { place: string; lines: Line[] }[] =>
+  (list<any>(p.scenes).length ? p.scenes! : list<any>(scriptOf(e)?.scenes)).map((s) => ({ place: String(s?.place ?? ""), lines: list<Line>(s?.lines) }));
+
 function scenes(e: EpisodeRow, p: Kept): string {
-  const all: { place: string; lines: Line[] }[] = list<any>(p.scenes).length ? p.scenes! : list<any>(scriptOf(e)?.scenes);
+  const all = scenesOf(e, p), fix = redoable(e, p).includes("scenes");
   if (!all.length) return "";
   const rows = all.map((s, i) => {
     const ls = list<Line>(s.lines), made = ls.filter((l) => l.voice).length, drawn = ls.filter((l) => l.still).length, secs = ls.reduce((n, l) => n + (l.seconds ?? 0), 0);
     const inner = ls.map((l) => `<div class="said">${src(e, l.still) ? `<img src="${esc(src(e, l.still))}" alt="" loading="lazy">` : ""}<div><b>${esc(l.who)}</b>${l.mood ? ` <small>${esc(l.mood)}</small>` : ""}<p>${esc(l.text)}</p>${src(e, l.voice) ? `<audio controls preload="none" src="${esc(src(e, l.voice))}"></audio>` : ""}</div></div>`).join("");
     const note = [count(ls.length, "line"), secs ? time(secs) : "", made ? (made === ls.length ? "all recorded" : `${made} recorded`) : "", drawn ? "drawn" : ""].filter(Boolean).join(", ");
-    return live(`scene-${i}`, `<details data-scene="${i}"><summary><span class="what"><b>Scene ${i + 1}: ${names(String(s.place ?? ""))}</b><small>${note}</small></span></summary>${inner}</details>`, `${made}.${drawn}.${inner.length}`);
+    return live(`scene-${i}`, `<details data-scene="${i}"><summary><span class="what"><b>Scene ${i + 1}: ${names(String(s.place ?? ""))}</b><small>${note}</small></span>${fix ? `<em><small class="redo">Redo</small></em>` : ""}</summary>${fix ? `<p><a class="btn" href="/episodes/${encodeURIComponent(e.id)}/scenes#scene-${i + 1}">Fix this scene</a></p>` : ""}${inner}</details>`, `${made}.${drawn}.${fix}.${inner.length}`);
   }).join("");
   return `<h2 id="scenes">Every scene</h2><p class="muted">Tap a scene to read, hear and see each line.</p><div class="card stages">${rows}</div>`;
 }
 
 // ---------- what happened, and the ways on ----------
 
-export const REDO = /^(voices|voices:[\w-]{1,40}|pictures|drawing|shorts)$/;
-const ASKED_FOR: Record<string, string> = { voices: "record all the voices again", pictures: "add the movement and music again", drawing: "draw the video again", shorts: "make the Shorts again" };
+export const REDO = /^(voices|voices:[\w-]{1,40}|check|scenes|pictures|drawing|shorts|before)$/;
+const ASKED_FOR: Record<string, string> = { voices: "record all the voices again", pictures: "add the movement and music again", drawing: "draw the video again", shorts: "make the Shorts again", check: "check the story again", scenes: "change scenes", before: "bring back the version before" };
 export const redoWords = (what: string): string => ASKED_FOR[what] ?? `record ${what.slice(7).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())}'s voice again`;
 
 /** The parts that can be made again without touching the rest. Nothing before there is a checked script. */
 export function redoable(e: EpisodeRow, p: Kept): string[] {
   if (!["stopped", "failed", "awaiting_approval", "approved"].includes(e.status) || e.resume || e.rerun) return [];
   const done = e.stage === "done", spoken = list<{ lines: Line[] }>(p.scenes).flatMap((s) => list<Line>(s.lines)).filter((l) => l.voice), drawn = done || Boolean(p.stages?.drawing?.end);
+  const closed = done || Boolean(e.video_key);
   // a finished episode has every part, also one made before its page was told about them
-  return [...(spoken.length || done ? ["voices", ...[...new Set(spoken.map((l) => l.key).filter((k): k is string => Boolean(k && REDO.test(`voices:${k}`))))].map((k) => `voices:${k}`)] : []), ...(drawn ? ["pictures", "drawing", "shorts"] : [])];
+  return [...(done ? ["check", ...(scenesOf(e, p).length ? ["scenes"] : [])] : []), ...(closed && p.before ? ["before"] : []), ...(spoken.length || done ? ["voices", ...[...new Set(spoken.map((l) => l.key).filter((k): k is string => Boolean(k && REDO.test(`voices:${k}`))))].map((k) => `voices:${k}`)] : []), ...(drawn ? ["pictures", "drawing", "shorts"] : [])];
 }
 
-const DOES: Record<string, string> = { voices: "Keeps the script. The video is drawn again to fit.", pictures: "Keeps the script and the voices. Chooses anew who walks, hugs or holds something, the music, the weather and what fills the screen, then draws the video.", drawing: "Keeps the script, the voices, the movement and the music.", shorts: "Keeps the episode as it is." };
+const DOES: Record<string, string> = { check: "Looks for holes in the story as it is now, and plans anew how each line is played. Only lines whose words change are recorded again.", before: "The script and voices from before the last change, drawn again.", voices: "Keeps the script. The video is drawn again to fit.", pictures: "Keeps the script and the voices. Chooses anew who walks, hugs or holds something, the music, the weather and what fills the screen, then draws the video.", drawing: "Keeps the script, the voices, the movement and the music.", shorts: "Keeps the episode as it is." };
 const way = (action: string, name: string, does: string, main = false, value = "") =>
   `<form method="post" action="${action}">${value ? `<input type="hidden" name="part" value="${esc(value)}">` : ""}<button class="way${main ? " main" : ""}"><b>${esc(name)}</b><small>${esc(does)}</small></button></form>`;
-export function redoFold(e: EpisodeRow, p: Kept, open = false): string {
-  const can = redoable(e, p), base = `/episodes/${encodeURIComponent(e.id)}/redo`, title = (w: string) => redoWords(w).replace(/^./, (c) => c.toUpperCase());
-  return can.length ? `<details${open ? " open" : ""} id="again"><summary>Make one part again</summary>${can.map((w) => way(base, title(w), DOES[w] ?? "Keeps the script and everyone else's voice. The video is drawn again to fit.", false, w)).join("")}</details>` : "";
+const redoWay = (e: EpisodeRow, w: string): string =>
+  way(`/episodes/${encodeURIComponent(e.id)}/redo`, redoWords(w).replace(/^./, (c) => c.toUpperCase()), DOES[w] ?? "Keeps the script and everyone else's voice. The video is drawn again to fit.", false, w);
+/** Near the top of the page: the way to single scenes, and where every step's own Redo is. */
+export function redoBar(e: EpisodeRow, p: Kept): string {
+  const can = redoable(e, p);
+  return can.length ? `<div class="row">${can.includes("scenes") ? `<a class="btn" href="/episodes/${encodeURIComponent(e.id)}/scenes">Fix scenes or lines</a>` : ""}<a class="btn" href="#stages">Redo a step</a></div>${can.includes("before") ? `<details><summary>Go back to the version before</summary>${redoWay(e, "before")}</details>` : ""}` : "";
 }
 
 const RUN = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+/g;
@@ -134,7 +150,7 @@ export function happened(e: EpisodeRow, p: Kept, silent: string, canEdit: boolea
   const why = silent ? `${silent} No reason was given.` : plain(e.detail) || "It stopped without saying why. The stages below show how far it got.";
   const tail = e.log.trim().split("\n").slice(-12).join("\n"), hasScript = Boolean(p.scenes?.length || e.script), old = Boolean(e.video_key);
   const go = e.resume ? `<p><span class="chip running">${e.redo ? `In line to ${esc(redoWords(e.redo))}` : "Continue asked"}</span></p>`
-    : `${canEdit ? `<a class="btn main" href="${base}/script">Change the script</a>` : ""}${way(`${base}/continue`, "Continue", hasScript ? "Goes on from where it stopped. Keeps the script and every recording that passed." : "No script was saved yet, so it starts with the writing.", !canEdit)}${old ? way(`${base}/keep`, "Keep the earlier version", "The video that was finished before is still here. Nothing new is made.") : ""}${redoFold(e, p)}`;
+    : `${canEdit ? `<a class="btn main" href="${base}/script">Change the script</a>` : ""}${way(`${base}/continue`, "Continue", hasScript ? "Goes on from where it stopped. Keeps the script and every recording that passed." : "No script was saved yet, so it starts with the writing.", !canEdit)}${old ? way(`${base}/keep`, "Keep the earlier version", "The video that was finished before is still here. Nothing new is made.") : ""}${redoBar(e, p)}`;
   return `<section class="card" id="happened"><h2 style="margin-top:0">What happened</h2><ul><li>${esc(why)}</li></ul>${/\bkey\b|signed in/i.test(why) ? `<p><a href="/team">Fix the key</a></p>` : ""}
     ${hasScript && !e.resume ? `<p>The script is finished and safe.</p>` : ""}${tail ? `<details><summary>The exact message</summary><pre>${esc(tail)}</pre>${runLink(e.log)}</details>` : ""}${go}${!e.resume && stopped ? form(`${base}/reject`, "Drop it", "quiet") : ""}</section>`;
 }

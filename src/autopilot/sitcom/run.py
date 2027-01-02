@@ -187,7 +187,8 @@ class Runner:
         if "step" not in info:  # a dashboard without storylines
             return
         text, saved, mark = self.ready.read_text(encoding="utf-8"), self.out / "memory.json", self.out / "memory-of.txt"
-        stamp = fingerprint(json.dumps(json.loads(text).get("scenes"), ensure_ascii=False))
+        # only what is said: another look or another take changes nothing for the next writers
+        stamp = fingerprint(json.dumps([[sc.get("place"), [[ln.get("who"), ln.get("text")] for ln in sc.get("lines", [])]] for sc in json.loads(text).get("scenes") or []], ensure_ascii=False))
         if not (saved.exists() and mark.exists() and mark.read_text(encoding="utf-8") == stamp):
             code, _ = self.run(["autopilot.shows.season", "remember", "--episode", str(self.ready), "--show", str(self.show_dir),
                                 "--out", str(saved), "--story", str(self.out / "room" / "story.txt")])
@@ -205,11 +206,7 @@ class Runner:
         cast = json.loads(Path(self.cast_path).read_text(encoding="utf-8"))
         lines = [ln for sc in ep["scenes"] for ln in sc["lines"]]
         keys = [voices.character(cast, ln["who"]) for ln in lines]
-        for key, mine, whole in voices.batches(keys, self.voices):
-            voice = cast["characters"][key]["voice"]
-            if any(not voices.line_path(self.voices, n, key, lines[n]["text"], voice).exists() for n in mine) and whole.exists():
-                return whole
-        return None
+        return next((whole for _, _, whole in voices.missing(lines, keys, cast, self.voices) if whole.exists()), None)
 
     def voices_step(self) -> bool:
         cut_fails = rerecords = unknown = 0
@@ -253,6 +250,25 @@ class Runner:
             self._sleep(300)
         self.log("voices: gave up after many attempts")
         return False
+
+    def change_step(self, info: dict) -> bool:
+        """What a person asked to change in some scenes (rescene.py). A scene that can't be changed stays as it was, and its page says why."""
+        from autopilot.sitcom.dashboard import send_script
+        asked = json.loads(self.ready.read_text(encoding="utf-8")).get("asked") if self.ready.exists() else None
+        if not asked:
+            return True
+        if any(a.get("change") is not None for a in asked):
+            self.log(f"scenes: changing {sum(a.get('change') is not None for a in asked)} as asked")
+            self.run(["autopilot.sitcom.rescene", "--episode", str(self.ready), "--show", str(self.show_dir)])
+        ep = json.loads(self.ready.read_text(encoding="utf-8"))
+        if any("text" in a or a.get("back") for a in asked):  # the script on the dashboard says what the video says
+            send_script(self.dash, self.out.name, self.out, ep, self.show_dir, script_stays=True)
+            sent = self.out / "for-owner.json"
+            if sent.exists():  # it is their own wording: there is no answer to wait for or to take in
+                sent.write_text(json.dumps({**json.loads(sent.read_text(encoding="utf-8")), "taken": [info.get("script_ok"), 0]}, ensure_ascii=False, indent=1), encoding="utf-8")
+        ep.pop("asked", None)
+        self.ready.write_text(json.dumps(ep, ensure_ascii=False, indent=1), encoding="utf-8")
+        return True
 
     def paint_step(self) -> bool:
         """Painted shows: paint any character face or place this episode needs that does not exist yet."""
@@ -370,7 +386,7 @@ class Runner:
             done()
         if not kept.drawn(self.out):  # a turn that only has the Shorts left to do keeps the video
             with self.stage("pictures") as done:
-                if not self.paint_step() or not self.dress_step():
+                if not self.change_step(info) or not self.paint_step() or not self.dress_step():
                     return 1
                 done()
             with self.stage("drawing") as done:

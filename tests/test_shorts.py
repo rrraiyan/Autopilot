@@ -61,12 +61,14 @@ class LLM:
         return json.dumps({"episode": EP, "shorts": [pick(0, 2), pick(3, 5), pick(6, 9)]})
 
 
-def test_choice_is_asked_once_per_recording(tmp_path):
+def test_choice_is_asked_once_and_again_only_when_the_moments_no_longer_fit(tmp_path):
     llm, show = LLM(), load("series/bangla-comedy")
     shorts.choose(llm, show, lines(), tmp_path)
     shorts.choose(llm, show, lines(), tmp_path)
     assert llm.calls == 1
-    shorts.choose(llm, show, lines(9.0), tmp_path)
+    shorts.choose(llm, show, lines(9.0), tmp_path)  # a line was said again: the same moments are still good
+    assert llm.calls == 1
+    shorts.choose(llm, show, lines(n=13), tmp_path)
     assert llm.calls == 2
 
 

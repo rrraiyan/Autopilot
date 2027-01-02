@@ -261,13 +261,17 @@ class Engine:
         if asked and part:  # Redo one part: it is taken out, here and in the storage, and the run goes on as if it was never made
             from autopilot.sitcom import kept
             try:
-                self.storage.drop(f"shows/out/{run_id}", kept.take_out(out, part))
-            except ValueError:
+                fixes = (self.dash._call(f"/api/episodes/{run_id}") or {}).get("fixes") if part == "scenes" else None
+                cast = json.loads(self._cast.read_text(encoding="utf-8")) if self._cast.exists() else None
+                self.storage.drop(f"shows/out/{run_id}", kept.take_out(out, part, fixes, cast))
+                self.storage.save(out, f"shows/out/{run_id}")  # what was asked is only kept here from now on
+            except (ValueError, KeyError, TypeError):
                 part = ""
         self.dash.report(run_id, status="running", detail="Picked up by the cloud.", rerun_taken=True if e.get("rerun") else None,
                          resume_taken=True if asked else None, log_append="cloud: started" if fresh else "cloud: continuing")
         named, own = Path(e.get("episode_file") or "-"), out / "episode.json"
-        script = named if self._inside(named) else own if own.exists() else None
+        # a part that was made again can have changed the script, and then it is the run's own copy that has the new words
+        script = own if part and own.exists() else named if self._inside(named) else own if own.exists() else None
         runner = lambda path: self._runner(path, out, self.dash, pc.show_dir(e.get("series")), self.clock)  # noqa: E731
         # a script written here that the show cannot put on screen goes back to the writers instead of failing again
         redo = asked and not part and script and (out / "room" / "script.json").exists() and not pc.playable(script, pc.show_dir(e.get("series")))
