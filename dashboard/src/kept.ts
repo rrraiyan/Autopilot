@@ -54,7 +54,7 @@ function states(e: EpisodeRow, p: Kept, silent: boolean, shorts: number): Record
   STAGES.forEach(([k], i) => {
     const t = p.stages?.[k];
     if (i === 5 && at === 6) out[k] = t?.end || shorts ? "done" : t?.start ? "stop" : "none";
-    else out[k] = i < at || (i > at && t?.end) ? "done" : i === at ? here : ["queued", "running", "waiting", "script_ready"].includes(e.status) && !silent ? "wait" : "none";
+    else out[k] = i < at || (i > at && t?.end) ? "done" : i === at ? here : ["queued", "running", "waiting", "paused", "script_ready"].includes(e.status) && !silent ? "wait" : "none";
   });
   return out;
 }
@@ -82,7 +82,7 @@ export function keptPanel(e: EpisodeRow, p: Kept, silent: boolean, extra: { fact
   const now = states(e, p, silent, extra.shorts);
   const rows = STAGES.map(([k, name, does]) => {
     const t = p.stages?.[k], state = now[k], took = t?.start && t.end && state === "done" ? `took ${lasted(Date.parse(t.end) - Date.parse(t.start))}` : "";
-    const inner = shown(k, e, p, extra), label = state === "wait" && k === STAGES[Math.min(5, current(e, p))][0] && e.status === "waiting" ? "Paused" : LABEL[state];
+    const inner = shown(k, e, p, extra), label = state === "wait" && k === STAGES[Math.min(5, current(e, p))][0] && e.status === "paused" ? "Paused here" : LABEL[state];
     const head = `<span class="dot ${DOT[state]}"></span><span class="what"><b>${name}</b><small>${does}</small></span><em class="${DOT[state]}">${label}<small>${took}</small></em>`;
     return live(`stage-${k}`, inner ? `<details data-stage="${k}"${state === "stop" ? " open" : ""}><summary>${head}</summary>${inner}</details>` : `<div class="bare">${head}</div>`, `${label}${took}${inner.length}`);
   }).join("");

@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 from autopilot import ended, parts
+from autopilot.pausing import Pause, PauseAsked
 from autopilot.sitcom import dashboard as pc
 
 S3_KEYS = ("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
@@ -46,6 +47,7 @@ SILENT = 60 * 60  # a run marked running that has said nothing for this long was
 WAITING = "Waiting for a free daily allowance (voices reset at 14:00 Dhaka time). It continues by itself."
 NO_DASHBOARD = "The dashboard stopped answering{why}, so the cloud paused. It continues by itself at the cloud's next check."
 NO_STORAGE = "The cloud's file storage did not answer. Press Continue to go on from where it stopped."
+PAUSED = "Everything finished so far is kept. Press Resume to go on."
 OUT_OF_TIME = "This cloud session's time ran out. The next one continues by itself."
 
 
@@ -58,8 +60,9 @@ class StorageError(Exception):
 
 
 class Clock:
-    def __init__(self, hours: float = HOURS, now=time.monotonic, sleep=time.sleep):
-        self._now, self._sleep = now, sleep
+    def __init__(self, hours: float = HOURS, now=time.monotonic, sleep=None):
+        self.pause = Pause()  # pressed on the dashboard, for the episode being worked on
+        self._now, self._sleep = now, sleep or self.pause.sleep  # a pause ends a wait too
         self.end = now() + hours * 3600
 
     def left(self) -> float:
@@ -160,18 +163,24 @@ def make_runner(episode: Path, out: Path, dash, show: Path, clock: Clock):
             start = self.log_path.stat().st_size if self.log_path.exists() else 0
             with self.log_path.open("a", encoding="utf-8") as f:
                 try:
-                    r = subprocess.run([sys.executable, "-m", *args], stdout=f, stderr=subprocess.STDOUT, timeout=max(1, clock.left()))
+                    r = clock.pause.run([sys.executable, "-m", *args], stdout=f, stderr=subprocess.STDOUT, timeout=max(1, clock.left()))
                 except subprocess.TimeoutExpired:
                     raise Paused(OUT_OF_TIME) from None
             return r.returncode, tail_of(self.log_path, start)
+
+        def log(self, msg):
+            if msg.startswith("paint:"):  # painting is done in this process, one picture after the other
+                clock.pause.check()
+            super().log(msg)
 
     return CloudRunner(episode, out, [], sleep=clock.sleep, dashboard=dash, show=show.as_posix())
 
 
 class Engine:
-    def __init__(self, dash, storage: Storage, clock: Clock, runner=make_runner, run=subprocess.run, claude: bool = True, person: str = ""):
+    def __init__(self, dash, storage: Storage, clock: Clock, runner=make_runner, run=None, claude: bool = True, person: str = ""):
         self.person, self.usage = person, f"shows/usage-{person}" if person else "shows/usage"
-        self.dash, self.storage, self.clock, self._runner, self._run, self.claude = dash, storage, clock, runner, run, claude
+        self.dash, self.storage, self.clock, self._runner, self._run, self.claude = dash, storage, clock, runner, run or subprocess.run, claude
+        self._writers = run or clock.pause.run  # the writers' room can be paused
         self.current: str | None = None  # the run being worked on, saved by the background thread
         self._cast: Path | None = None  # and its show's cast file
         self.seen: set[tuple] = set()  # each piece of work is tried once per job, so one that cannot start never loops
@@ -214,7 +223,10 @@ class Engine:
         last = time.monotonic()
         while True:
             from autopilot import catalog
-            self.dash._call("/api/engine", {"detail": "cloud", "working": self.current or "", "usage": usage.today(), "keys": catalog.keys_present(os.environ)})
+            at = self.current
+            said = self.dash._call("/api/engine", {"detail": "cloud", "working": at or "", "usage": usage.today(), "keys": catalog.keys_present(os.environ)})
+            if at and at == self.current and (said or {}).get("pause"):
+                self.clock.pause.ask()
             self.show_parts()
             if time.monotonic() - last > SAVE_EVERY:
                 last = time.monotonic()
@@ -284,12 +296,13 @@ class Engine:
 
     def _timed(self, *args, **kw):
         try:
-            return self._run(*args, timeout=max(1, self.clock.left()), **kw)
+            return self._writers(*args, timeout=max(1, self.clock.left()), **kw)
         except subprocess.TimeoutExpired:
             raise Paused(OUT_OF_TIME) from None
 
     def _work(self, run_id: str, job) -> None:
         from autopilot.sitcom.run import FOR_OWNER
+        self.clock.pause.clear()
         self.current = run_id
         ended.take("episode", run_id, began=self.began)
         if url := ended.run_url():
@@ -305,6 +318,10 @@ class Engine:
             self.parked.add(run_id)
             self.failed += 1
             self.dash.report(run_id, status="waiting", detail=NO_DASHBOARD.format(why=f" ({e})" if str(e) else ""), log_append=f"cloud: paused, the dashboard did not answer ({e})")
+        except PauseAsked:  # not parked: when Resume comes during this job, this job takes it up again
+            self.seen = {k for k in self.seen if k[:2] != ("episode", run_id)}
+            self.dash.report(run_id, status="paused", detail=PAUSED, log_append="cloud: paused, as asked on the dashboard")
+            print("cloud: an episode is paused, as its owner asked", flush=True)
         except Paused as e:
             self.parked.add(run_id)
             self.dash.report(run_id, status="waiting", detail=str(e), log_append=f"cloud: {e}")
@@ -350,6 +367,7 @@ class Engine:
     # ---- shows ----
 
     def show(self, s: dict) -> None:
+        self.clock.pause.clear()  # one that came too late for the episode before
         slug = s["slug"]
         made = self._show_parts(slug)
         try:

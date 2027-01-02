@@ -1,6 +1,7 @@
 // Whether work that should be moving is still heard from. A run says every minute that it is alive: the shows cloud once per
 // person, an explainer for itself. This only warns; nothing is stopped or started here.
 import type { Env } from "./db";
+import { RESUMED } from "./pause";
 import { when } from "./posts";
 import { runnerName } from "./runners";
 
@@ -41,7 +42,7 @@ export function quiet(w: Work, s: Signals): Quiet | null {
     const own = (typeof w.id === "string" ? s.heard.get(`at:${w.id}`) : undefined) ?? s.heard.get(explainer ? `run:${w.video}` : `${by}|shows`), last = own && own > w.updated_at ? own : w.updated_at;
     return past(last, own || !explainer ? SILENT : JOB) ? { chip: "Gone quiet", text: `Last heard from ${when(last)}, Dhaka time. It may have stopped.` } : null;
   }
-  if (w.status !== "queued" || !past(w.updated_at, s.button ? LATE.button : LATE.timer)) return null;
+  if (!(w.status === "queued" || (w.status === "waiting" && w.detail === RESUMED)) || !past(w.updated_at, s.button ? LATE.button : LATE.timer)) return null;
   const busy = s.heard.get(`${by}|${explainer ? "run" : "shows"}`);
   if (busy && !past(busy, SILENT)) return null; // it does one thing at a time, and this comes next
   const since = `In line since ${when(w.updated_at)}, Dhaka time`;
@@ -50,7 +51,7 @@ export function quiet(w: Work, s: Signals): Quiet | null {
 
 /** SQL for when an explainer (topics t) was last asked to start at once, and by whom; null if it only waits for its day. */
 export const ASKED = `(SELECT CASE WHEN a.status = '' THEN a.created_at || '|' || a.author END FROM activity a WHERE a.ref = 't:' || t.id AND a.kind = 'step'
-  AND (a.status <> '' OR a.text IN ('Explainer started.', 'Asked to make this one now.', 'Asked to continue from where it stopped.', 'Asked to record the voice again.')) ORDER BY a.id DESC LIMIT 1)`;
+  AND (a.status <> '' OR a.text IN ('Explainer started.', 'Asked to make this one now.', 'Asked to continue from where it stopped.', 'Resumed it.', 'Asked to record the voice again.')) ORDER BY a.id DESC LIMIT 1)`;
 
 /** The same for an explainer: `t` is its topic's status, its video while one is being made, and ASKED. */
 export function quietExplainer(t: { status: string; video?: number | null; updated_at?: string | null; asked?: string | null }, s: Signals): Quiet | null {
