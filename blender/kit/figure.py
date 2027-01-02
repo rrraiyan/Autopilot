@@ -94,7 +94,7 @@ class Look:
     def __init__(self, recipe):
         from autopilot.builders import recipes as rc
         self.r = r = rc.figure(recipe)
-        self.skin = mat(rc.SKINS[r["skin"]], rough=.48, sss=.12 if r["skin"] not in ("brown", "dark") else .04)
+        self.skin = mat(rc.SKINS[r["skin"]], rough=.48, sss=.35 if r["skin"] not in ("brown", "dark") else .15)
         self.hair = mat(rc.HAIR_COLOURS["grey" if r["age"] == "old" and r["hair_color"] != "white" else r["hair_color"]], rough=.42)
         self.top = mat(r["top_color"], "cloth")
         self.accent = mat(r["accent"], "cloth")

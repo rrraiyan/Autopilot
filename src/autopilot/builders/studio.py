@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image, ImageFilter, ImageOps
 
-from autopilot.builders import recipes
+from autopilot.builders import ingredients, recipes
 
 KIT = Path(__file__).resolve().parents[3] / "blender" / "kit" / "render.py"
 BPY = "5.3.1"  # the Blender that the drawings were made and checked with, as a Python package
@@ -77,17 +77,19 @@ def stamp(*things) -> str:
 def version() -> str:
     """Changes when the code that draws people does, so old and new pictures are never mixed in one person."""
     kit = KIT.parent
-    return hashlib.sha1(b"".join((kit / f).read_bytes().replace(b"\r\n", b"\n") for f in ("figure.py", "geo.py"))).hexdigest()[:6]
+    return hashlib.sha1(b"".join(f.read_bytes().replace(b"\r\n", b"\n") for f in (kit / "figure.py", kit / "geo.py", Path(ingredients.__file__)))).hexdigest()[:6]
 
 
 class ModelFigure:
     """A person built in 3D, with the same call as the code-drawn rigs: figure(face, talk, left, right, blink) -> picture.
     One picture per face and pose; the mouth and the blink redraw only the square around the face."""
 
-    def __init__(self, show_dir: Path, key: str, recipe: dict, drawn: str = "model", log=print, turn: int = 0):
-        """turn: degrees away from the viewer, for people who only pass by; 0 is the usual stand."""
+    def __init__(self, show_dir: Path, key: str, recipe: dict, drawn: str = "model", log=print, turn: int = 0, made: dict | None = None):
+        """turn: degrees away from the viewer, for people who only pass by; 0 is the usual stand. made: the light and the surface
+        of the show's look recipe (ingredients.built)."""
         self.recipe, self.drawn, self.log, self.turn = recipes.figure(recipe), drawn, log, turn
-        self.folder = Path(show_dir) / "characters" / key / f"{drawn}-{stamp(self.recipe, version(), *([turn] if turn else []))}"
+        self.made = made or {}
+        self.folder = Path(show_dir) / "characters" / key / f"{drawn}-{stamp(self.recipe, version(), *([turn] if turn else []), *([self.made] if self.made else []))}"
         self._seen: dict[tuple, Image.Image] = {}
 
     def _job(self, face, left, right, talk=0, blink=False, step=None) -> dict:
@@ -96,7 +98,7 @@ class ModelFigure:
             left, right, step = "down", "down", None
         name = f"{face}-{talk}{'b' if blink else ''}" if part else f"{face}-{left}-{right}{'' if step is None else f'-walk{step}'}".replace(":", "_")
         return {"kind": "figure", "recipe": self.recipe, "face": face, "left": left, "right": right, "talk": round(talk / 3, 2), "blink": blink,
-                "part": "face" if part else "all", "out": str(self.folder / f"{name}.png"), **LOOKS[self.drawn], **({"turn": self.turn} if self.turn else {}),
+                "part": "face" if part else "all", "out": str(self.folder / f"{name}.png"), **LOOKS[self.drawn], **self.made, **({"turn": self.turn} if self.turn else {}),
                 **({} if step is None else {"walk": round(step / WALK, 3)})}
 
     def jobs(self, states) -> list[dict]:
@@ -134,10 +136,10 @@ def on_feet(im: Image.Image) -> Image.Image:
     return im.crop((0, 0, im.width, round(im.height * (1 - FOOT / (TOP + FOOT)))))
 
 
-def pair_job(show_dir: Path, recipes_: list[dict], faces: list[str], drawn: str) -> dict:
+def pair_job(show_dir: Path, recipes_: list[dict], faces: list[str], drawn: str, made: dict | None = None) -> dict:
     """Two people hugging, the first on the left."""
     people = [recipes.figure(r) for r in recipes_]
-    return {"kind": "pair", "people": people, "faces": faces, "out": str(Path(show_dir) / "characters" / "_pairs" / f"hug-{stamp(people, faces, drawn, version())}.png"), **LOOKS[drawn]}
+    return {"kind": "pair", "people": people, "faces": faces, "out": str(Path(show_dir) / "characters" / "_pairs" / f"hug-{stamp(people, faces, drawn, version(), *([made] if made else []))}.png"), **LOOKS[drawn], **(made or {})}
 
 
 @lru_cache(maxsize=32)

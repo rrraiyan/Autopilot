@@ -26,7 +26,7 @@ import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
 from autopilot import captions
-from autopilot.builders import air, make, recipes, studio
+from autopilot.builders import air, make, mix, recipes, studio
 from autopilot.checks import ffmpeg_exe
 from autopilot.render import Shot, render_window
 from autopilot.sitcom import acts, cards, fluid, limbs, rig, sounds, stage
@@ -220,13 +220,15 @@ class Animator:
         self.staging = ep["staging"]
         self.show_dir = places.parent
         self._figures, self._extras = {}, {}
+        self.mix = make.mix_of(self.show_dir)  # the show's look recipe
+        self.shots = self.mix.get("shots", ())
         self.rooms = {}
         # scenes without an hour, a look or other clothes share their people's pictures
         self.plain = next((n for n, sc in enumerate(ep["scenes"]) if not any(sc.get(k) for k in ("time", "look", "wear"))), 0)
         for n, st in enumerate(self.staging["scenes"]):
             st["room"] = self.dressed(n, st["place"])
             if st.get("call"):
-                self.rooms.setdefault(st["call"]["place"], stage.load_place(places / f"{st['call']['place']}.jpg"))
+                self.rooms.setdefault(st["call"]["place"], self.as_art(stage.load_place(places / f"{st['call']['place']}.jpg")))
 
     def dressed(self, scene: int, place: str) -> str:
         """Loads a scene's place at its hour; returns its name in self.rooms."""
@@ -241,11 +243,17 @@ class Animator:
             im = stage.load_place(file if drawn_so else plain)
             for v in looks:
                 im = air.graded(im, v)
-            self.rooms[name] = im
+            self.rooms[name] = self.as_art(im)
         return name
 
+    def as_art(self, room: Image.Image) -> Image.Image:
+        """A room with the show's drawing style and blur on it."""
+        if "blur" in self.mix.get("camera", ()):
+            room = mix.far_blur(room)
+        return mix.painted(room, self.mix.get("style", ""))
+
     def light(self, im: Image.Image, scene: int) -> Image.Image:
-        """A person in the light of the scene's hour, softer than the room itself so that faces stay clear."""
+        """A person in the light of the scene's hour, softer than the room itself so that faces stay clear, and in the show's drawing style."""
         sc = self.ep["scenes"][scene]
         for v in (sc.get("time", ""), sc.get("look", "")):
             if v in air.GRADES:
@@ -253,7 +261,7 @@ class Animator:
                 lit = Image.blend(im.convert("RGBA"), lit, 1.0 if v in ("flashback", "dream") else .45)
                 lit.putalpha(im.getchannel("A"))
                 im = lit
-        return im
+        return mix.painted(im, self.mix.get("style", ""), person=im.getextrema()[-1][0] == 0)  # a physics shot has no clear parts
 
     @lru_cache(maxsize=None)
     def sprite(self, key: str, expr: str, left: str, right: str, talk: int, blink: bool, scene: int = 0, turned: bool = False,
@@ -282,10 +290,11 @@ class Animator:
         show's characters/. A scene can give someone other clothes ("wear")."""
         c = self.cast["characters"][key]
         wear = (self.ep["scenes"][scene].get("wear") or {}).get(key) if c.get("drawn") else None
-        name = key + (f"-{studio.stamp(wear)}" if wear else "") + (f"-{turn}" if turn else "")
+        made = make.made_with(self.show_dir, self.ep["scenes"][scene]) if c.get("drawn") == "model" else {}
+        name = key + (f"-{studio.stamp(wear)}" if wear else "") + (f"-{turn}" if turn else "") + (f"-{studio.stamp(made)}" if made else "")
         if name not in self._figures:
             if c.get("drawn"):
-                self._figures[name] = self.built(key, {**c, "recipe": c["recipe"] | (wear or {})}, turn)
+                self._figures[name] = self.built(key, {**c, "recipe": c["recipe"] | (wear or {})}, turn, made)
             elif c.get("art"):
                 from autopilot.shows.paint import PaintedFigure
                 self._figures[name] = limbs.Puppet(PaintedFigure(self.show_dir / c["art"], c.get("faces", [])), None)
@@ -293,11 +302,15 @@ class Animator:
                 self._figures[name] = limbs.Puppet(rig.CAST[c["rig"]], rig.LIMBS[c["rig"]])
         return self._figures[name]
 
-    def built(self, key: str, c: dict, turn: int = 0):
+    def built(self, key: str, c: dict, turn: int = 0, made: dict | None = None):
         if c["drawn"] == "flat":
             from autopilot.builders import figure2d
             return limbs.Puppet(figure2d.draw(c["recipe"]), figure2d.limbs(c["recipe"]))
-        return studio.ModelFigure(self.show_dir, key, c["recipe"], c["drawn"], turn=turn)
+        return studio.ModelFigure(self.show_dir, key, c["recipe"], c["drawn"], turn=turn, made=made)
+
+    def made(self, scene: int) -> dict:
+        """The light and the surface that the 3D people of a scene are drawn with."""
+        return make.made_with(self.show_dir, self.ep["scenes"][scene]) if any(c.get("drawn") == "model" for c in self.cast["characters"].values()) else {}
 
     def extras(self, scene: int) -> list[tuple[int, Image.Image, int]]:
         """The people passing behind a scene: (who, picture, height). Only for shows whose people are built."""
@@ -310,7 +323,7 @@ class Animator:
             for i in range(n):
                 recipe = recipes.passer_by(100 + (scene * 3 + i) % 8)  # eight faces in all, so a show draws them once
                 c = studio.cast_entry(recipe, kinds[0])
-                im = self.built(f"_passer-{(scene * 3 + i) % 8}", c, PASSING)("neutral", 0, "down", "down")
+                im = self.built(f"_passer-{(scene * 3 + i) % 8}", c, PASSING, self.made(scene))("neutral", 0, "down", "down")
                 im = self.light(stage.sized(im, round(c["height"] * .74)), scene).filter(ImageFilter.GaussianBlur(5))  # a little out of focus
                 out.append((i, im, im.height))
             self._extras[scene] = out
@@ -380,6 +393,10 @@ class Animator:
         x = spots[ln.who]
         if ln.camera == "cut_zoom":
             return x, floor - h * 0.86, sizes["close"]
+        if "close_ups" in self.shots:
+            return x, floor - h * 0.84, sizes["close"] * 1.08
+        if "wide_shots" in self.shots:
+            return x, floor - h * 0.56, min(sizes["medium"] * 1.3, sizes["wide"])
         return x, floor - h * 0.62, sizes["medium"]
 
     def rest_target(self, ln: Line) -> tuple[float, float, float]:
@@ -415,7 +432,7 @@ class Animator:
     def cuts_in(self, ln: Line) -> bool:
         """A line that starts with a hard cut: a punchline, or the room changed while the camera was elsewhere."""
         before = self.lines[ln.n - 1] if ln.n else None
-        return ln.camera == "cut_zoom" or ln.moves[0] or before is not None and (before.moves[1] or bool(before.show))
+        return ln.camera == "cut_zoom" or "quick_cuts" in self.shots and before is not None and before.who != ln.who or ln.moves[0] or before is not None and (before.moves[1] or bool(before.show))
 
     def camera(self, t: float) -> tuple[float, float, float]:
         ln = self.line_at(t)
@@ -446,11 +463,30 @@ class Animator:
             return 0
         return min(3, int(self.loud[min(f, len(self.loud) - 1)] * 3.2))
 
+    def moved(self, ln: Line, t: float, vh: float) -> tuple[float, float]:
+        """The slow moves of the look recipe: the view's height at t, and how far the camera has slid sideways (in parts of it)."""
+        k = ease((t - ln.start) / max(.1, ln.end + ln.gap - ln.start))
+        calm = math.sin(math.pi * min(1.0, max(0.0, (t - ln.start) / max(.1, ln.end + ln.gap - ln.start))))  # back where it was before the next line starts
+        if "push_in" in self.shots:
+            vh *= 1 - .13 * (k if self.cuts_next(ln) else calm)
+        elif "pull_back" in self.shots:
+            vh *= 1 + .16 * (k if self.cuts_next(ln) else calm)
+        return vh, .07 * calm * (1 if ln.n % 2 else -1) if "drift" in self.shots else 0.0
+
+    def cuts_next(self, ln: Line) -> bool:
+        """Does the next line start with a hard cut, so that this one may end anywhere?"""
+        after = self.lines[ln.n + 1] if ln.n + 1 < len(self.lines) else None
+        return after is None or after.scene != ln.scene or self.cuts_in(after)
+
     def room_frame(self, ln: Line, t: float, f: int) -> Image.Image:
         st = self.staging["scenes"][ln.scene]
         room = self.rooms[st["room"]]
         w, h = self.size
         cx, cy, vh = self.camera(t)
+        dx, dy = mix.sway(f, self.mix.get("camera", ()))
+        vh, slid = self.moved(ln, t, vh)
+        dx += slid
+        cx, cy = cx + dx * vh, cy + dy * vh
         vh = min(vh, room.height, room.width * h / w)  # the wide shot must not be wider than the painted room
         vw = vh * w / h
         mid = room.width / 2
@@ -476,6 +512,9 @@ class Animator:
             wide = self.stands(a.key) * .36 if c.get("stands") else spr.width * .8 if plain else c["height"] * .32
             sd = stage.shadow(wide * (1.7 if a.hugs else 1))
             lay(frame, sd, (a.x - left) * k - sd.width * k / 2, (st["floor"] - 40 - top) * k, k)
+            if c.get("drawn") == "model" and (hour := self.sunny(ln.scene)):
+                long, dx, dy = stage.sun_shadow(spr, studio.METRE, hour, (a.x - self.rooms[st["room"]].width / 2) / studio.METRE)
+                lay(frame, long, (a.x + dx - left) * k, (st["floor"] + dy - top) * k, k * stage.SMALL)
             lay(frame, spr, sx, sy, k)
         if force == "fire":
             frame.alpha_composite(Image.new("RGBA", self.size, (255, 120, 30, round(34 + 9 * math.sin(f * .7) + 6 * math.sin(f * 1.9)))))
@@ -485,9 +524,18 @@ class Animator:
 
     def weather(self, scene: int) -> str:
         """What is in the air of a scene. Fog, dust and smoke that are already drawn into the room as light are not added twice."""
-        what = self.ep["scenes"][scene].get("air", "")
+        what = self.ep["scenes"][scene].get("air", "") or self.mix.get("air", "")
         drawn = "--" in self.staging["scenes"][scene]["room"] and any(c.get("drawn") == "model" for c in self.cast["characters"].values())
-        return "" if drawn and what in ("fog", "smoke") else what
+        return "" if drawn and what in ("fog", "smoke") and self.ep["scenes"][scene].get("air") else what
+
+    @lru_cache(maxsize=None)
+    def sunny(self, scene: int) -> str:
+        """The hour, when a scene is outdoors under a clear sky with the sun up; else nothing."""
+        r = make.scene_recipe(self.show_dir, self.ep["scenes"][scene])
+        hour = r.get("time") or "day"
+        if hour == "day":
+            hour = self.mix.get("light") or "day"
+        return hour if r.get("kind") == "outside" and hour in stage.SUN and (r.get("air") or "clear") == "clear" and self.weather(scene) not in ("rain", "snow", "fog") else ""
 
     def where(self, key: str, scene: int) -> int:
         """The scene, where a person's picture depends on it (an hour, other clothes); else one scene for all that don't."""
@@ -509,7 +557,7 @@ class Animator:
         return self._hug(a.key, a.hugs[0], (a.expr, a.hugs[1]), scene)
 
     def pair(self, a: str, b: str, faces: tuple, scene: int) -> dict:
-        return studio.pair_job(self.show_dir, [self.figure(k, scene).recipe for k in (a, b)], list(faces), self.cast["characters"][a]["drawn"])
+        return studio.pair_job(self.show_dir, [self.figure(k, scene).recipe for k in (a, b)], list(faces), self.cast["characters"][a]["drawn"], self.made(scene))
 
     def people(self, ln: Line, t: float, f: int) -> list[Actor]:
         """Who is in the room at frame f: from left to right, and whoever moves in front."""
@@ -610,7 +658,7 @@ class Animator:
             return
         want: dict[int, tuple] = {}
         pairs: dict[str, dict] = {}
-        for f in range(first, last):
+        for f in sorted({mix.beat(f, self.mix.get("camera", ())) for f in range(first, last)}):
             t = f / FPS
             ln = self.line_at(t)
             view = self.view(ln)
@@ -631,7 +679,7 @@ class Animator:
             for i in range(sc.get("crowd", 0)):
                 seed = (n * 3 + i) % 8
                 jobs += studio.ModelFigure(self.show_dir, f"_passer-{seed}", recipes.passer_by(100 + seed),
-                                           self.cast["characters"][min(kit)]["drawn"], turn=PASSING).jobs([("neutral", "down", "down", 0, False)])
+                                           self.cast["characters"][min(kit)]["drawn"], turn=PASSING, made=self.made(n)).jobs([("neutral", "down", "down", 0, False)])
         if any("news" in self.lines[n].show for n in {self.line_at(f / FPS).n for f in range(first, last)}) and isinstance(self.reader(), studio.ModelFigure):
             jobs += self.reader().jobs([("neutral", "down", "down", k, False) for k in range(4)])
         studio.draw(list({j["out"]: j for j in jobs}.values()), log)
@@ -713,6 +761,15 @@ class Animator:
         return out
 
     def frame(self, f: int) -> Image.Image:
+        """Frame f of the film, with the colour, lens and film of the show's look recipe."""
+        b = mix.beat(f, self.mix.get("camera", ()))
+        im = self.picture(b)
+        ln = self.line_at(b / FPS)
+        if self.view(ln) == "room" and not (ln.show and ln.resting(b / FPS)):  # a letter, a phone or a shared screen stays straight
+            im = mix.leaning(im, self.shots, 1 if ln.scene % 2 else -1)
+        return mix.film(im, self.mix, f)
+
+    def picture(self, f: int) -> Image.Image:
         t = f / FPS
         ln = self.line_at(t)
         if "moment" in ln.show and ln.resting(t):

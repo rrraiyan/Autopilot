@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from autopilot.builders import recipes, studio
+from autopilot.builders import ingredients, recipes, studio
 
 KIT_LEVELS = {"flat": "flat", "toon": "toon", "model": "model"}  # a show's level -> how its people and places are drawn
 MOST = {"characters": 6, "places": 5}  # in one go
@@ -244,6 +244,27 @@ def make(show_dir, wants: dict, llm=None, log=print, painter=None) -> dict:
     return {"characters": list(people), "places": list(places)}
 
 
+def save_mix(show, mix) -> None:
+    """Keeps a show's look recipe with it. Light and surface are left out where the pictures don't come from 3D."""
+    mix = ingredients.tidy(mix)
+    if drawn_as(show) != "model":
+        mix = {k: v for k, v in mix.items() if k not in ("light", "surface")}
+    if mix or (show.dir / "mix.json").exists():
+        _write(show.dir / "mix.json", mix)
+
+
+def mix_of(show_dir: Path) -> dict:
+    return ingredients.tidy(_read(Path(show_dir) / "mix.json", {}))
+
+
+def made_with(show_dir: Path, scene: dict) -> dict:
+    """The light and the surface that Blender draws a scene with. A scene that plays at another hour keeps that hour's light."""
+    mix = ingredients.built(mix_of(show_dir))
+    if (scene.get("time") or _read(Path(show_dir) / "places" / f"{scene.get('place')}.json", {}).get("time") or "day") != "day":
+        mix.pop("light", None)
+    return mix
+
+
 def variant(show_dir: Path, scene: dict) -> Path:
     """The picture of a scene's place at its hour and in its weather; for a place without a recipe, the one picture it has.
     Kept in a folder of its own: every picture directly in places/ is a place the writers may use."""
@@ -252,9 +273,10 @@ def variant(show_dir: Path, scene: dict) -> Path:
     base = _read(recipe, None)
     own = {k: scene[k] for k in ("time", "air") if scene.get(k) and base and scene[k] != base.get(k, recipes.PLACE[k][0])}
     extra = [i for i in scene.get("things") or [] if not recipes.place_problems({"items": [i]}, things_of(show_dir))] if base else []
-    if not own and not extra:
+    mix = made_with(show_dir, scene) if base else {}
+    if not own and not extra and not mix:
         return plain
-    return places / "hours" / f"{scene['place']}--{studio.stamp(base, own, extra)}.jpg"
+    return places / "hours" / f"{scene['place']}--{studio.stamp(base, own, extra, *([mix] if mix else []))}.jpg"
 
 
 def scene_recipe(show_dir: Path, scene: dict) -> dict:
@@ -264,7 +286,7 @@ def scene_recipe(show_dir: Path, scene: dict) -> dict:
 
 def draw_places(show, todo, painter=None, log=print, scenes: list[dict] = ()) -> None:
     """The pictures of places that have a recipe, and of `scenes` at another hour or in other weather."""
-    how, jobs = drawn_as(show), {}
+    how, jobs, made = drawn_as(show), {}, {}
     own = things_of(show.dir)
     for key in todo:
         recipe, out = _read(show.places / f"{key}.json", None), show.places / f"{key}.jpg"
@@ -276,8 +298,8 @@ def draw_places(show, todo, painter=None, log=print, scenes: list[dict] = ()) ->
     for sc in scenes:
         out = variant(show.dir, sc)
         if not out.exists() and out.stem != sc["place"]:
-            jobs[out] = scene_recipe(show.dir, sc)
-    studio.draw([studio.place_job(r, out.with_suffix(".png"), "model" if how == "model" else "toon", own) for out, r in jobs.items()], log)
+            jobs[out], made[out] = scene_recipe(show.dir, sc), made_with(show.dir, sc)
+    studio.draw([studio.place_job(r, out.with_suffix(".png"), "model" if how == "model" else "toon", own) | made.get(out, {}) for out, r in jobs.items()], log)
     for out in jobs:
         _jpeg(out.with_suffix(".png"), out)
 

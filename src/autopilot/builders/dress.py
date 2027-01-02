@@ -209,7 +209,8 @@ def dress(ep: dict, show, llm=None, log=print) -> dict:
 
 
 def moment_dir(show_dir: Path, recipe: dict, drawn: str) -> Path:
-    return Path(show_dir) / "moments" / f"{recipe['kind']}-{recipe['what']}-{studio.stamp(recipe, drawn == "model")}"
+    surface = make.mix_of(show_dir).get("surface")
+    return Path(show_dir) / "moments" / f"{recipe['kind']}-{recipe['what']}-{studio.stamp(recipe, drawn == "model", *([surface] if surface else []))}"
 
 
 def build(ep: dict, show, log=print) -> None:
@@ -223,7 +224,7 @@ def build(ep: dict, show, log=print) -> None:
     for ln in (ln for sc in ep["scenes"] for ln in sc["lines"]):
         m = (ln.get("show") or {}).get("moment")
         if m:
-            jobs.append((ln, [x | {"toon": how != "model"} for x in studio.moment_jobs(m, moment_dir(show.dir, m, how), own)]))
+            jobs.append((ln, [x | {"toon": how != "model", "surface": make.mix_of(show.dir).get("surface", "")} for x in studio.moment_jobs(m, moment_dir(show.dir, m, how), own)]))
     try:
         studio.draw([j for _, js in jobs for j in js], log)
     except studio.StudioError as e:

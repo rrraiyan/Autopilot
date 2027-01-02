@@ -76,11 +76,18 @@ def camera(at, aim, width=None, lens=50, shift=(0, 0)):
     return o
 
 
-def soft_light(size=1.0):
-    """Three soft lights round something `size` times as big as a person."""
-    geo.world((206, 214, 232), .55)
-    for at, aim, power, colour, wide in (((-1.9, -2.6, 2.9), (0, 0, 1), 125, (1, .94, .86), 1.6), ((2.4, -1.8, 1.5), (0, 0, 1), 30, (.8, .88, 1), 2), ((1.4, 2.2, 2.6), (0, 0, 1.2), 90, (1, .96, .9), 1)):
-        geo.lamp("AREA", tuple(v * size for v in at), tuple(v * size for v in aim), power * size ** 2, colour, wide * size)
+def soft_light(size=1.0, name=""):
+    """One warm sun with soft edges, and little else, round something `size` times as big as a person; drawn cartoons keep an even
+    light. name: one of ingredients.LIGHTS, to stand in the same light as the place."""
+    L = geo.ingredients.light(name)
+    lights = [((-2.7, -2.3, 2.3), (0, 0, 1), 165, L["key"], L["soft"]), ((2.4, -1.8, 1.5), (0, 0, 1), 14, L["fill"], 2), ((1.5, 2.2, 2.4), (0, 0, 1.2), 120, L["rim"], 1)]
+    around = .42 * L["ambient"]
+    if geo.TOON and not name:
+        around = .55
+        lights = [((-1.9, -2.6, 2.9), (0, 0, 1), 125, ((1, .94, .86), 1), 1.6), ((2.4, -1.8, 1.5), (0, 0, 1), 30, ((.8, .88, 1), 1), 2), ((1.4, 2.2, 2.6), (0, 0, 1.2), 90, ((1, .96, .9), 1), 1)]
+    geo.world(L["sky"][0] if name else (206, 214, 232), around)
+    for at, aim, power, (colour, strong), wide in lights:
+        geo.lamp("AREA", tuple(v * size for v in at), tuple(v * size for v in aim), power * strong * size ** 2, colour, wide * size)
 
 
 def shoot(path: Path):
@@ -119,7 +126,7 @@ def draw_figure(j):
     sc = bpy.context.scene
     tall = 2.0
     camera((0, -8, tall / 2 - .05 + .25), (0, 0, tall / 2 - .05), width=tall)
-    soft_light()
+    soft_light(1, j.get("light", ""))
     if j.get("part") == "face":  # only the picture's square around the face changes with the mouth and the eyes
         x0, y0, x1, y1 = face_box(size)
         r = sc.render
@@ -143,7 +150,7 @@ def draw_pair(j):
         roots.append(root)
     settings(*j.get("size", FIG), j.get("samples", 24))
     camera((0, -8, 1.2), (0, 0, .95), width=2.0)
-    soft_light()
+    soft_light(1, j.get("light", ""))
     shoot(Path(j["out"]))
 
 
@@ -155,7 +162,7 @@ def stand_camera():
 def draw_place(j):
     w, h = j.get("size", (1920, 1080))
     geo.reset()
-    place.build(j["recipe"], j.get("things"), j.get("rich", True))
+    place.build(j["recipe"], j.get("things"), j.get("rich", True), j.get("light", ""))
     sc = settings(w, h, j.get("samples", 48), clear=False, bounces=3 if geo.TOON else 6)
     sc.cycles.volume_bounces = 0
     sc.cycles.volume_step_rate = 2
@@ -213,7 +220,7 @@ def main(argv):
         out = Path(j["out"])
         if (out / f"DONE{j['half']}" if j["kind"] == "moment" else out).exists():
             continue
-        geo.TOON = bool(j.get("toon"))
+        geo.TOON, geo.SURFACE = bool(j.get("toon")), j.get("surface", "")
         t = time.time()
         KINDS[j["kind"]](j)
         times.append([j["kind"], j["out"], round(time.time() - t, 2)])
