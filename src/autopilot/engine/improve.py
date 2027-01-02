@@ -18,6 +18,7 @@ from autopilot import trace
 from autopilot.engine.api import Api
 from autopilot.engine.make import S3_KEYS, _sub_env
 from autopilot.profile import install
+from autopilot.engine.api import Failed
 
 
 def _s3(env: Mapping[str, str], key: str) -> str:
@@ -62,14 +63,14 @@ def _improve(api: Api, env: Mapping[str, str], video_id: int, run) -> str:
     asks = (job.get("asks") or {}).get("shots") or []
     if not asks:
         api.report_improvement(video_id, "failed", {"note": "nothing was asked"})
-        return f"Video {video_id}: nothing to improve"
+        return Failed(f"Video {video_id}: nothing to improve")
     if not all(env.get(k) for k in S3_KEYS):
         api.report_improvement(video_id, "failed", {"note": "the file store (S3) is not set up, so the video can't be rebuilt"})
-        return f"Video {video_id}: no file store"
+        return Failed(f"Video {video_id}: no file store")
     kit = next((f for f in job.get("files", []) if f.get("role") == "kit" and f.get("key")), None)
     if kit is None:
         api.report_improvement(video_id, "failed", {"note": "this video was made before improvements were possible"})
-        return f"Video {video_id}: no kit"
+        return Failed(f"Video {video_id}: no kit")
     trace.start(f"t:{job['topic_id']}")  # every paid call is logged, with its cost, on this explainer
     api.report_improvement(video_id, "running", {})
     sub, cache_key = _sub_env(env), f"videos/{video_id}/improve-cache.tar"
@@ -83,7 +84,7 @@ def _improve(api: Api, env: Mapping[str, str], video_id: int, run) -> str:
         cache.mkdir()
         if not aws(_s3(env, kit["key"]), str(tmp / "improve.tar")) or run(["tar", "-xf", str(tmp / "improve.tar"), "-C", str(tmp)], check=False).returncode != 0:
             api.report_improvement(video_id, "failed", {"note": "the saved video could not be read back"})
-            return f"Video {video_id}: kit download failed"
+            return Failed(f"Video {video_id}: kit download failed")
         kept = job.get("kept") or []
         # what earlier rounds made: nothing is paid for twice. If the store exists but can't be read, or the page priced
         # parts as already made and there is no store, stop here: going on would pay again for what the page called free,
@@ -93,7 +94,7 @@ def _improve(api: Api, env: Mapping[str, str], video_id: int, run) -> str:
             got = False
         if not got and (kept or _exists(run, env, sub, cache_key)):
             api.report_improvement(video_id, "failed", {"note": "the results of earlier rounds could not be read back, so nothing was made and nothing was paid; try again"})
-            return f"Video {video_id}: earlier results unreadable"
+            return Failed(f"Video {video_id}: earlier results unreadable")
         uploads = {}  # the owner's own pictures and clips, by the key they were uploaded under: only this video's
         for n, key in enumerate(sorted({(a.get("swap") or {}).get("key") or "" for a in asks} - {""})):
             here = tmp / "uploads" / f"{n}{Path(key).suffix.lower()}"
@@ -117,10 +118,10 @@ def _improve(api: Api, env: Mapping[str, str], video_id: int, run) -> str:
             result = json.loads((out / "result.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             api.report_improvement(video_id, "failed", {"note": "the improvement step stopped before it finished", "cache_key": cache_key, "cache_saved": saved})
-            return f"Video {video_id}: improvement failed"
+            return Failed(f"Video {video_id}: improvement failed")
         if result.get("failed"):  # stopped before any paid call
             api.report_improvement(video_id, "failed", {"note": result["failed"], "lost": result.get("lost", []), "cache_key": cache_key, "cache_saved": saved})
-            return f"Video {video_id}: {result['failed']}"
+            return Failed(f"Video {video_id}: {result['failed']}")
         result["cache_key"], result["cache_saved"] = cache_key, saved  # not saved: the page must not call these parts free next time
         if not result.get("video"):
             api.report_improvement(video_id, "done", result)
@@ -128,7 +129,7 @@ def _improve(api: Api, env: Mapping[str, str], video_id: int, run) -> str:
         key = f"videos/{video_id}/improved-{job.get('round', 1)}.mp4"
         if not aws(str(out / result["video"]), _s3(env, key)):
             api.report_improvement(video_id, "failed", {**result, "note": "the new video could not be uploaded"})
-            return f"Video {video_id}: upload failed"
+            return Failed(f"Video {video_id}: upload failed")
         thumbs = {}  # a small picture of every changed scene; one that is missing only means the page shows none
         for i in result.pop("thumbs", None) or []:
             small = f"videos/{video_id}/improve/new/{job.get('round', 1)}-{i}.jpg"

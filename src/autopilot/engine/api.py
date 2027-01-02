@@ -71,6 +71,17 @@ class Api:
         self._call("POST", f"/api/runs/{job}", {"status": status, "detail": detail})
 
 
+class Failed(str):
+    """What a job says when it ran to its end without making what it was for. The reason is on its page already."""
+
+
+def annotate(level: str, text: str) -> None:
+    """A line at the top of the run's page on GitHub (level: error or warning). Nothing outside GitHub."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::{level}::{text}", flush=True)
+
+
 def run_job(job: str, api: Api, fn: Callable[[], str]) -> int:
     api.run(job, "started")
     try:
@@ -78,11 +89,16 @@ def run_job(job: str, api: Api, fn: Callable[[], str]) -> int:
     except Exception as e:
         detail = f"{type(e).__name__}: {e}"
         print(f"{job} failed: {detail}")
+        annotate("error", f"{job} failed: {detail}")
         try:
             api.run(job, "failed", detail)
         except Exception as e2:  # shortcut: if the dashboard is unreachable the failure is only printed
             print(f"Could not report to the dashboard: {e2}")
         return 1
     print(detail)
+    # "ok" also for a Failed one: Home already shows that video with its reason, and "failed" here would add a second card for it
     api.run(job, "ok", detail)
+    if isinstance(detail, Failed):  # red on GitHub, where a green tick used to hide it
+        annotate("error", detail)
+        return 1
     return 0

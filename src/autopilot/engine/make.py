@@ -15,6 +15,7 @@ from autopilot import choices, trace, usage
 from autopilot.engine.api import Api
 from autopilot.package import slugify
 from autopilot.profile import install
+from autopilot.engine.api import Failed, annotate
 
 MAX_ATTEMPTS = 3
 MAX_AI_CALLS = 12
@@ -22,6 +23,9 @@ CALLS_PER_ATTEMPT = 6  # assumed when a run left no metadata.json to count from
 STEP = re.compile(r"== \d\d:\d\d:\d\d \(\+ *[\d.]+ min\) (.+)")  # as printed by calllog.step
 SIGNAL_EVERY = 60  # seconds; the dashboard warns after 15 minutes without one
 S3_KEYS = ("S3_ENDPOINT", "S3_BUCKET", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
+
+# a busy store gets up to about a minute to come back; on its own, aws gives up after 3 tries in a few seconds
+AWS_PATIENCE = {"AWS_RETRY_MODE": "standard", "AWS_MAX_ATTEMPTS": "8"}
 
 
 def choose_topic(state: dict, topic_id: int | None, subject: str = "") -> dict | None:
@@ -135,9 +139,16 @@ def _sub_env(env: Mapping[str, str]) -> dict:
         "AWS_ACCESS_KEY_ID": env["S3_ACCESS_KEY_ID"],
         "AWS_SECRET_ACCESS_KEY": env["S3_SECRET_ACCESS_KEY"],
         "AWS_DEFAULT_REGION": env["S3_REGION"],
+        **AWS_PATIENCE,
         "AWS_REQUEST_CHECKSUM_CALCULATION": "when_required",
         "AWS_RESPONSE_CHECKSUM_VALIDATION": "when_required",
     }
+
+
+def watchable(files: list[dict], env: Mapping[str, str]) -> bool:
+    """Was the long video made and, where there is a file store, did it get there?"""
+    stored = all(env.get(k) for k in S3_KEYS)
+    return any(f.get("role") == "long" and (f.get("key") or not stored) for f in files)
 
 
 def improve_files(package: Path, run=subprocess.run) -> tuple[list[dict], dict | None]:
@@ -241,4 +252,8 @@ def make(api: Api, env: Mapping[str, str], topic_id: int | None, run=subprocess.
     detail = f"Video {video} ({topic['title']}): {status}, {len(issues)} issues, AI calls: {calls}, {minutes:.1f} min"
     if files and not all(env.get(k) for k in S3_KEYS):
         detail += "; S3 settings missing, files stayed on the runner"
+    if not watchable(files, env):
+        return Failed(f"{detail}; there is no video to watch")
+    if issues:  # finished, and someone has to look at it: not a failed run
+        annotate("warning", f"Video {video} is finished, but its checks found something. Its page on the dashboard says what.")
     return detail

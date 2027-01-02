@@ -8,6 +8,7 @@ Log: <out>/run.log. Finished when <out>/DONE exists. Extra arguments after -- go
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -20,6 +21,13 @@ SHOW = "series/bangla-comedy"
 CUT_ERRORS = ("listener", "no pause near", "cut looks wrong", "pauses for", "came out silent", "spoken before", "not in the script")
 FOR_OWNER = 3  # main()'s answer when the script waits for the owner: nothing went wrong
 MAX_RERECORDS = 2  # a recording that keeps cutting badly will not fix itself: stop rather than spend the allowance
+BUSY = re.compile(r"HTTP 5\d\d|imeout|request failed")  # the voice service, or the way to it, is down for a moment
+MAX_UNKNOWN = 3  # failures in a row that are neither a busy service nor a used-up allowance
+
+
+def tail_of(log: Path, start: int) -> str:
+    """The end of what was written to the log after byte `start`: one command's own words, never an earlier one's error."""
+    return log.read_bytes()[start:].decode("utf-8", "replace")[-1500:]
 
 
 class Runner:
@@ -50,9 +58,10 @@ class Runner:
 
     def run(self, args: list[str]) -> tuple[int, str]:
         # the project's own Python, not "uv run": that re-syncs packages and failed overnight on 18 December 2026
+        start = self.log_path.stat().st_size if self.log_path.exists() else 0
         with self.log_path.open("a", encoding="utf-8") as f:
             r = subprocess.run([sys.executable, "-m", *args], stdout=f, stderr=subprocess.STDOUT)
-        return r.returncode, self.log_path.read_text(encoding="utf-8")[-1500:]
+        return r.returncode, tail_of(self.log_path, start)
 
     def prepare_step(self) -> bool:
         for attempt in range(1, 6):
@@ -188,7 +197,7 @@ class Runner:
         return None
 
     def voices_step(self) -> bool:
-        cut_fails = rerecords = 0
+        cut_fails = rerecords = unknown = 0
         failing = None
         for attempt in range(1, 200):
             code, tail = self.run(["autopilot.sitcom.voices", "--batch", "--episode", str(self.ready), "--cast", self.cast_path,
@@ -197,7 +206,10 @@ class Runner:
                 self.log("voices: all lines ready")
                 return True
             error = [ln for ln in tail.splitlines() if "Error" in ln][-1:] or [""]
-            if "HTTP" not in error[0] and any(e in error[0] for e in CUT_ERRORS):  # a busy server is not a bad cut
+            busy, used_up = BUSY.search(error[0]), "HTTP 429" in error[0]
+            bad_cut = "HTTP" not in error[0] and any(e in error[0] for e in CUT_ERRORS)  # a busy server is not a bad cut
+            unknown = 0 if busy or used_up or bad_cut else unknown + 1
+            if bad_cut:
                 whole = self.unfinished_recording()
                 if whole != failing:  # count failures per recording, not across characters
                     failing, cut_fails = whole, 0
@@ -214,10 +226,16 @@ class Runner:
                     cut_fails = 0
                 self._sleep(120)
                 continue
-            wait = 300 if "503" in tail or "imeout" in tail else 1200
-            self.log(f"voices: stopped (attempt {attempt}); waiting {wait // 60} min. "
-                     "Gemini's daily allowance resets at 14:00 Dhaka time")
-            self._sleep(wait)
+            if used_up and not busy:  # the cloud parks the episode at a wait this long
+                self.log(f"voices: stopped (attempt {attempt}); waiting 20 min. Gemini's daily allowance resets at 14:00 Dhaka time")
+                self._sleep(1200)
+                continue
+            if unknown >= MAX_UNKNOWN:  # a refused key or a broken script: waiting for an allowance would never end
+                why = error[0].strip()[:200] or "it ended without a message"
+                self.log(f"voices: failed {unknown} times in a row ({why}); stopping")
+                return False
+            self.log(f"voices: {'the voice service is busy' if busy else 'something went wrong'} (attempt {attempt}); trying again in 5 min")
+            self._sleep(300)
         self.log("voices: gave up after many attempts")
         return False
 

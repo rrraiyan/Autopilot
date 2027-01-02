@@ -82,4 +82,15 @@ def test_the_check_writes_only_plain_values_and_fails_when_the_dashboard_is_sile
     out = tmp_path / "out"
     due.main(["day"], Dash({"make": True, "topic_id": "7\nx=1", "person": "a;b", "subject": "own-food"}), out)
     assert out.read_text().splitlines() == ["make=true", "topic_id=", "person=", "subject=own-food", "improve_video="]
-    assert due.main(["day"], Dash(None), out) == 1
+    waited = []
+    assert due.main(["day"], Dash(None), out, sleep=waited.append) == 1 and waited == list(due.WAITS)
+
+
+def test_a_dashboard_that_is_gone_for_a_moment_does_not_cost_the_days_explainer(tmp_path):
+    class Blinks(Dash):
+        def _call(self, path):
+            self.answer, now = {"make": True, "topic_id": 7}, self.answer
+            return now
+
+    out = tmp_path / "out"
+    assert due.main(["day"], Blinks(None), out, sleep=lambda s: None) == 0 and "make=true" in out.read_text()

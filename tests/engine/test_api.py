@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from autopilot.engine.api import Api, Conflict, run_job
+from autopilot.engine.api import Api, Conflict, Failed, run_job
 from autopilot.engine.__main__ import main
 
 TOKEN = "secret-token-123"
@@ -51,6 +51,19 @@ def test_run_job_reports_failure_and_returns_1(capsys):
     assert "ValueError: bad feed" in capsys.readouterr().out
     assert run_job("trends", make_api(handler), lambda: "done") == 0
     assert posted[-1] == {"status": "ok", "detail": "done"}
+
+
+def test_a_job_that_made_nothing_is_red_on_github(monkeypatch, capsys):
+    posted = []
+
+    def handler(request):
+        posted.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert run_job("make", make_api(handler), lambda: Failed("Video 2: 100% gone\nreally")) == 1
+    assert "::error::Video 2: 100%25 gone%0Areally\n" in capsys.readouterr().out
+    assert posted[-1]["status"] == "ok"  # the video's own page and card on Home have the reason
 
 
 def test_engine_missing_env_exits_2(monkeypatch, capsys):

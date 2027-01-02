@@ -264,6 +264,21 @@ def test_upload_failure_keeps_results_and_flags_media_issue():
     assert fields["ai_calls"] == 3 and "minutes" in fields
 
 
+def test_a_run_without_a_video_counts_as_failed_and_one_with_notes_does_not(monkeypatch, capsys):
+    """GitHub run 53202334151 stopped at the voices and was shown with a green tick."""
+    from autopilot.engine.api import Failed
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    issue = [{"check": "run", "detail": "VoiceError: x"}]
+    assert isinstance(make(FakeApi(state([topic(1)])), S3, None, run=Maker(((1, None, 0),))), Failed)
+    assert "::warning::" not in capsys.readouterr().out
+    assert not isinstance(make(FakeApi(state([topic(1)])), S3, None, run=Maker(((1, issue, 3),))), Failed)
+    assert "::warning::Video 42 is finished" in capsys.readouterr().out
+    assert not isinstance(make(FakeApi(state([topic(1)])), {}, None, run=Maker()), Failed)  # without a file store it stays on the runner
+    lost = Maker()
+    lost.fail_upload = "video.mp4"
+    assert isinstance(make(FakeApi(state([topic(1)])), S3, None, run=lost), Failed)
+
+
 def test_estimate_is_six_calls_when_a_run_left_no_metadata(tmp_path):
     # changed with Step 3: a run now makes up to 6 AI calls (plan, script, retry, edit, facts, policy)
     def maker(cmd, **kw):
