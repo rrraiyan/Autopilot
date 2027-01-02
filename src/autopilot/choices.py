@@ -43,13 +43,15 @@ JOBS = {
     "explainer.music": {"kind": "music", "options": _options("music"), "order": ()},
     "explainer.video": {"kind": "video", "options": _options("video"), "order": ()},
     "explainer.edit": {"kind": "edit", "options": _options("edit"), "order": ()},
+    "learn.rules": {"kind": "text", "options": TEXT, "order": (G38, G36, LITE, GLM)},
 }
 # the writing AIs from the strongest down. When a chosen one fails, the next one below it takes over, so a step never drops
 # straight from a strong AI to the smallest
 STRENGTH = (OPUS, SONNET, HAIKU, HELIUM, HYDROGEN, G38, G36, NEMOTRON, GLM, LITE)
 NAMES = {"show.write": "Write the script", "show.judge": "Judge the script", "show.check": "Check the story", "show.direct": "Direct the lines",
          "show.shorts": "Pick the Shorts", "show.ideas": "Suggest episode ideas", "show.create": "Create the show", "show.season": "Plan the story",
-         "show.voice": "Speak the lines", "show.listen": "Listen to the recordings"}
+         "show.voice": "Speak the lines", "show.listen": "Listen to the recordings",
+         "learn.rules": "Learn from your comments"}
 
 
 def allowed(job: str, ai: str) -> bool:

@@ -104,10 +104,10 @@ describe("the menu", () => {
   const html = async (p: string) => (await worker.fetch(new Request(`http://localhost${p}`), { ...env, DEV_NO_AUTH: "1" } as any)).text();
   const links = (h: string, from: string, to: string) => [...h.split(from)[1].split(to)[0].matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
 
-  it("has nine items, and four under More on a phone", async () => {
+  it("has ten items, and five under More on a phone", async () => {
     const h = await html("/");
-    expect(links(h, '<nav class="side">', "</nav>").slice(1)).toEqual(["/", "/projects", "/new", "/calendar", "/results", "/activity", "/library", "/ais", "/settings"]);
-    expect(links(h, '<div class="sheet">', "</nav>")).toEqual(["/activity", "/library", "/ais", "/settings"]);
+    expect(links(h, '<nav class="side">', "</nav>").slice(1)).toEqual(["/", "/projects", "/new", "/calendar", "/results", "/activity", "/library", "/rules", "/ais", "/settings"]);
+    expect(links(h, '<div class="sheet">', "</nav>")).toEqual(["/activity", "/library", "/rules", "/ais", "/settings"]);
   });
 
   it("keeps every other page one tap from its section, with both marked", async () => {

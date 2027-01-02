@@ -10,6 +10,7 @@ import { choicesPanel } from "./stages";
 import { ART, artOf, engineNote, EngineState, engineWords, EpisodeRow, pcStatus, runCard } from "./episodes";
 import { languageName, languageOf, languageSelect } from "./languages";
 import { BAD_LENGTH, lengthField, lengthOf, lengthWords, reviewField, usualLength } from "./length";
+import { hear } from "./rules";
 import { quiet } from "./signal";
 import { cloudFor, forRunner, requireRunner, runnerName, runnerOf, runnerWords } from "./runners";
 import { nextWords, tale, updatesOf } from "./series";
@@ -288,7 +289,7 @@ async function showPage(env: Env, slug: string, msg: string): Promise<Response> 
   const conversation = !ready || told || said.length ? talk(said, `${base}/comment`, told ? { hint: "Everything that happened to the story, newest last. A note here is for everyone who signs in. To change the story, edit a part or tell the writers." } : { hint: "Notes stay with the show for everyone who signs in. Before the writers start, they are added to its story too." }) : "";
   const cover = (media.results as any[]).find((r) => r.kind === "place");
   return page(s.name, "/projects", `${cover ? `<div class="thumb" style="border-radius:20px;max-height:300px;width:100%"><img src="${base}/art/place/${esc(cover.name)}" alt=""></div>` : ""}
-    <h1 style="margin-top:16px">${esc(s.name)}</h1><p><span class="chip">${esc(genreLabel(s.genre))}</span> <span class="chip">${esc(languageName(s.language))}</span></p>
+    <h1 style="margin-top:16px">${esc(s.name)}</h1><p><span class="chip">${esc(genreLabel(s.genre))}</span> <span class="chip">${esc(languageName(s.language))}</span></p>${ready ? `<p><a href="/rules/${esc(s.slug)}">What the writers have learned from you</a></p>` : ""}
     ${story ? `${ready ? "" : make}${story.html}${ready ? make : ""}<div id="updates">${conversation}</div>${episodes ? `<h2>Beside the story</h2>${live("episodes", `<div class="grid">${episodes}</div>`)}` : ""}` : `<p class="lead pre">${esc(s.premise)}</p>
     <h2>The story</h2>${noStory(slug)}${make}
     ${ready ? "" : conversation}
@@ -306,14 +307,14 @@ async function showComment(request: Request, env: Env, slug: string, who: string
   if (!s) return redirect("/projects", "That show is not here.");
   const text = await commentText(request), author = by(who), t = now();
   if (!text) return redirect(`/projects/${slug}`, "Write something first.");
-  let kept = "Noted, for everyone who signs in.";
+  let kept = "Noted. It is read before the next episode is written, and can become a rule.";
   if (s.status === "queued" && !isQuestion(text)) {
     const r = await env.DB.prepare("UPDATE shows SET premise = substr(premise || ?, 1, 4000) WHERE slug = ? AND status = 'queued'").bind(`\n\nAlso, from ${author}: ${text}`, slug).run();
     if (r.meta.changes) kept = "Added to the show's story, so the writers will see it.";
   }
   const w = showWhere(s, await pcStatus(env)), next = await nextStep(env, slug), status = s.status === "ready" && next ? nextWords(next) : s.status === "ready" ? "The show is ready. You can start an episode at the top of this page." : s.status === "queued" ? `The show is in line and hasn't been started. ${await runnerWords(env, s.run_by ?? "") ?? engineWords(await pcStatus(env)).text}`
     : s.status === "failed" ? `Setting up the show failed. ${s.detail}` : `The show is on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now}`;
-  await env.DB.batch([noteStatement(env, `s:${slug}`, "comment", text, { author, at: t }), noteStatement(env, `s:${slug}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(t) + 1).toISOString() })]);
+  await env.DB.batch([hear(env, slug, `s:${slug}`, who, "comment", text), noteStatement(env, `s:${slug}`, "comment", text, { author, at: t }), noteStatement(env, `s:${slug}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(t) + 1).toISOString() })]);
   return redirect(`/projects/${slug}`, "Comment added.", "#comments");
 }
 
@@ -373,6 +374,7 @@ async function explainersPage(env: Env, s: ShowRow, msg: string): Promise<Respon
   return page(s.name, "/projects", `<p class="lead">Research, script, pictures and voice, with a source for every claim.</p>
     <div class="card facts"><div><small>Videos made</small><br><b>${v.n}</b></div><div><small>To review</small><br><b>${v.waiting ?? 0}</b></div><div><small>Published</small><br><b>${v.live ?? 0}</b></div><div><small>Topics lined up</small><br><b>${t.lined ?? 0}</b></div></div>
     <div class="row"><a class="btn main" href="/new?kind=explainer">New explainer</a><a class="btn" href="/videos">Videos</a><a class="btn" href="/topics">Topics</a><a class="btn" href="/comments">YouTube replies</a><a class="btn" href="/settings">Explainer settings</a></div>
+    <p><a href="/rules/explainers">What the writers have learned from you</a></p>
     <h2>Posting</h2>${projectStrip(s)}`, { msg, back: ["/projects", "Shows"] });
 }
 

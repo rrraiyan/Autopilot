@@ -7,6 +7,7 @@ import { choicesPanel, exact, Issue, issueItems, Parts, partKeys, plainRun, scri
 import { deleteKeys, signedUrl } from "./store";
 import { when } from "./posts";
 import { runnerName, runnerOf } from "./runners";
+import { EXPLAINERS, hear, verdictCard } from "./rules";
 import { ASKED, Quiet, quietExplainer, signals } from "./signal";
 import { DAY_NAMES, listed, lookFor, planOf, planWords, subjects } from "./subjects";
 import { by, cameFrom, count, esc, form as button, live, notFound, page, redirect } from "./ui";
@@ -150,14 +151,14 @@ async function topicComment(request: Request, env: Env, id: number, who: string)
   const going = v && resumes(t, v.id), open = ["approved", "proposed"].includes(t.status) && !going, back = v && !open ? `/videos/${v.id}` : `/topics/${id}`;
   const text = await commentText(request), author = by(who), at = now();
   if (!text) return redirect(back, "Write something first.");
-  let kept = "Noted, for everyone who signs in. It doesn't change this video.";
+  let kept = "Noted. It is read once a day, and can become a rule for the next explainers. It doesn't change this video.";
   if (open && !isQuestion(text)) {
     await env.DB.prepare("UPDATE topics SET note = substr(note || ?, 1, 4000) WHERE id = ?").bind(`${t.note ? "\n" : ""}${text}`, id).run();
     kept = "Added to the notes the writer reads.";
   }
   const w = whereTopic(t.status, jsonOr<any>(v?.metadata ?? "", {}).progress, quietExplainer({ ...t, video: v?.id, updated_at: v?.updated_at }, await signals(env)));
   const status = open ? `It's in line and hasn't been started. ${await topicWait(env, t)}` : t.status === "making" ? `It's on step ${w.at + 1} of ${w.steps.length}, ${w.steps[w.at].name.toLowerCase()}. ${w.now} I can't say exactly when it will be ready.` : going ? `It waits for the cloud to go on with it. ${await topicWait(env, t)}` : v?.status === "needs_attention" ? "It stopped, and a comment doesn't start it again. Use the buttons under \"What happened\" above." : v ? `${statusWords(v.status)}.` : "This topic is closed.";
-  await env.DB.batch([noteStatement(env, `t:${id}`, "comment", text, { author, at }), noteStatement(env, `t:${id}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(at) + 1).toISOString() })]);
+  await env.DB.batch([hear(env, EXPLAINERS, `t:${id}`, who, "comment", text), noteStatement(env, `t:${id}`, "comment", text, { author, at }), noteStatement(env, `t:${id}`, "reply", answer(status, text, kept), { at: new Date(Date.parse(at) + 1).toISOString() })]);
   return redirect(back, "Comment added.", "#comments");
 }
 
@@ -202,7 +203,7 @@ export async function handlePages(request: Request, env: Env, who = ""): Promise
 
 // ---------- For Home ----------
 
-export const JOBS: Record<string, string> = { trends: "Looking for new topics", comments: "Reading and answering YouTube comments", learn: "Learning from your decisions", make: "Making the explainer" };
+export const JOBS: Record<string, string> = { trends: "Looking for new topics", comments: "Reading and answering YouTube comments", learn: "Reading your comments for the rule book", make: "Making the explainer" };
 
 /** The explainer side of Home: what to review, and what needs a hand. `toReview` counts the videos only. */
 export async function attention(env: Env): Promise<{ review: string; problems: string; toReview: number }> {
@@ -301,6 +302,7 @@ async function videoPage(env: Env, id: number, msg: string): Promise<Response> {
 <label>Tags<textarea readonly rows="3">${esc(tags)}</textarea></label>
 <form method="post" action="/videos/${id}/publish"><label>YouTube link<input type="text" name="link" placeholder="https://youtu.be/..."></label><button class="main">Mark as published and delete the stored files</button></form>`;
   }
+  if (!making && playable) body += await verdictCard(env, EXPLAINERS, `t:${v.topic_id}`);
   if (making || rows.length) body += talk(rows, `/topics/${v.topic_id}/comment`, { hint: "Notes stay with this explainer for everyone who signs in." });
   body += await stepsPanel(env, `t:${v.topic_id}`, making && !silent, started);
   if (open && !making) {
@@ -392,6 +394,7 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
     await env.DB.prepare("UPDATE videos SET status = 'rejected', note = ?, updated_at = ? WHERE id = ?").bind(note, stamp, id).run();
     await decide(env, "video", ref, "reject", "", "", note);
     await settled();
+    await hear(env, EXPLAINERS, `t:${v.topic_id}`, who, "rejected", note).run();
     await tell(`Rejected the video. ${note}`);
     const failed = await deleteVideoFiles(env, v);
     return redirect(back, failed ? `Rejected, but ${failed} stored file(s) could not be deleted.` : "Rejected. Stored files deleted.");
@@ -420,6 +423,7 @@ async function videoAction(env: Env, id: number, action: string, f: FormData, wh
       .run();
     if (!saved.meta.changes) return redirect(back, "Not saved: this video changed just now. Try again.");
     for (const k of changed) await decide(env, "video", ref, "edit", before[k], after[k], k);
+    if (changed.includes("title")) await hear(env, EXPLAINERS, `t:${v.topic_id}`, who, "title", `"${before.title}" became "${after.title}"`).run();
     await tell(`Changed the ${changed.join(" and ")}.`);
     return redirect(back, "Saved.");
   }
@@ -491,6 +495,7 @@ async function topicAction(request: Request, env: Env, id: number, action: strin
   if (action === "reject") {
     await env.DB.prepare("UPDATE topics SET status = 'rejected', make_now_by = NULL, note = ? WHERE id = ?").bind(field(f, "note"), id).run();
     await decide(env, "topic", ref, "reject", t.title, "", field(f, "note"));
+    if (field(f, "note").trim()) await hear(env, EXPLAINERS, `t:${id}`, who, "rejected", `The topic, before it was made: ${field(f, "note")}`).run();
     await did(env, `t:${id}`, who, `Rejected the topic. ${field(f, "note")}`.trim()).run();
     return redirect(list, "Topic rejected.");
   }
@@ -612,7 +617,6 @@ async function settingsPage(env: Env, msg: string): Promise<Response> {
 <label>Ask me before a reply is posted?${sel("reply_approval", ask, s.reply_approval)}</label>
 <label>Most replies posted in a day<input type="number" name="reply_daily_cap" min="0" max="1000" value="${esc(s.reply_daily_cap)}"></label>
 <details><summary>Advanced</summary>
-<label>What the writer has learned from your decisions<textarea name="learned_notes" rows="8">${esc(s.learned_notes)}</textarea></label>
 <label>Code version the explainer jobs run <small>a GitHub branch; leave it unless asked</small><input type="text" name="github_ref" value="${esc(s.github_ref)}"></label></details>
 <button class="big">Save settings</button></form>`;
   return page("Settings", "/settings", body, { msg });
@@ -649,7 +653,6 @@ async function settingsSave(env: Env, f: FormData): Promise<Response> {
     if (!/^\d{1,4}$/.test(v)) return bad("daily reply cap must be a whole number");
     updates.push(["reply_daily_cap", String(Number(v))]);
   }
-  if (has("learned_notes")) updates.push(["learned_notes", field(f, "learned_notes")]);
   if (has("github_ref")) {
     const v = field(f, "github_ref").trim();
     if (!/^[\w./-]{1,100}$/.test(v)) return bad("branch name has odd characters");

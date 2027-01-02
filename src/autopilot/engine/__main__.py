@@ -8,14 +8,14 @@ import httpx
 from autopilot.engine.api import Api, run_job
 from autopilot.engine.comments import auth, run_comments
 from autopilot.engine.improve import improve_video
-from autopilot.engine.learn import learn
+from autopilot.engine.learn import learn_books
 from autopilot.engine.make import make
 from autopilot.engine.trends import scan
 from autopilot.sitcom.dashboard import WAITS
 from autopilot.llm import DEFAULT_CHEAP, GeminiLLM, TryEach, _names
 
 JOBS = ("trends", "comments", "make", "improve", "learn", "auth")
-NEEDS_AI = ("trends", "comments", "learn")
+NEEDS_AI = ("trends", "comments")  # learning takes whichever AI is picked on the AIs page
 
 
 def missing(*names: str) -> str | None:
@@ -59,18 +59,23 @@ def main(argv: list[str] | None = None) -> int:
             return run_job(job, api, lambda: improve_video(api, env, video_id))
         if job == "make":  # the video maker is a separate process and reads GEMINI_API_KEY itself
             return run_job(job, api, lambda: make(api, env, topic_id, subject=subject))
+        if job == "learn":  # what people said about the videos becomes rules for the next ones
+            from autopilot import choices
+            from autopilot.engine.api import Conflict
+
+            def call(path: str, body: dict | None):
+                try:
+                    return api._call("GET" if body is None else "POST", path, body)
+                except Conflict:
+                    return None
+            return run_job(job, api, lambda: learn_books(call, lambda: choices.chain("learn.rules")))
         # one busy model must not cost the day's trends and comments: the next one answers instead
         llm = TryEach([GeminiLLM(env["GEMINI_API_KEY"], m) for m in _names(env, "GEMINI_CHEAP_MODELS", DEFAULT_CHEAP, "GEMINI_MODEL")])
         if job == "trends":
             return run_job(job, api, lambda: scan(api, llm, client, env, date.today()))
         if job == "comments":
             return run_job(job, api, lambda: run_comments(api, llm, client, env, datetime.now(timezone.utc)))
-
-        def work() -> str:
-            notes = learn(api.state(), llm)
-            api.set_notes(notes)
-            return f"Learned notes updated ({len(notes.split())} words), AI calls: {llm.calls}"
-        return run_job(job, api, work)
+    return 2
 
 
 if __name__ == "__main__":

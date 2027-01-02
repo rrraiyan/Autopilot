@@ -252,3 +252,15 @@ def test_a_worse_rewrite_does_not_replace_a_better_draft():
     good, bad = wr.Round({"title": "first"}, {"a": verdict(9), "b": verdict(7, "fix")}), wr.Round({"title": "second"}, {"a": verdict(7, "fix"), "b": verdict(7, "fix")})
     assert wr.best([good, bad]) is good and wr.best([bad, good]) is good
     assert wr.report([good, bad], "x").startswith("# first")
+
+
+def test_the_rule_book_reaches_the_writer_and_the_judges_but_not_the_first_time_viewer_or_the_safety_judge():
+    rule = "- Titles are four words at most."
+    writer, judges = FakeLLM([episode(), episode()]), FakeLLM([verdict(7, "fix")] * len(wr.JUDGES) + [verdict(9)] * len(wr.JUDGES))
+    wr.run_room(writer, judges, BIBLE.read_text(encoding="utf-8"), "an idea", profile={**COMEDY, "rules": rule})
+    assert len(writer.prompts) == 2 and all(rule in p and wr.FOR_WRITER in p for p in writer.prompts)  # the draft and the rewrite
+    told = {name for name, p in zip(wr.JUDGES, judges.prompts) if rule in p}
+    assert told == set(wr.JUDGES) - {"viewer", "safety"}
+    writer = FakeLLM([episode()])
+    wr.run_room(writer, FakeLLM([verdict(9)] * len(wr.JUDGES)), BIBLE.read_text(encoding="utf-8"), "an idea", profile=COMEDY)
+    assert "HAVE ASKED FOR" not in writer.prompts[0]

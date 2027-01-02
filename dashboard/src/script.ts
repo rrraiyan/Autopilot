@@ -5,6 +5,7 @@ import { did } from "./activity";
 import { Env, now } from "./db";
 import { engineNote, EpisodeRow } from "./episodes";
 import { usualLength } from "./length";
+import { hear } from "./rules";
 import { queueEpisode } from "./studio";
 import { by, count, esc, form, notFound, page, redirect } from "./ui";
 
@@ -99,6 +100,13 @@ export function changed(s: Script, get: (k: string) => string | null): Script {
   return touched || title !== s.title ? { ...s, title, scenes, rev: (s.rev ?? 0) + 1, edited: true } : s;
 }
 
+/** What a person changed in a script, line by line, for the rule book. */
+export function difference(old: Script, s: Script): string {
+  const kept = new Map(lines(s).filter((l) => l.n !== null).map((l) => [l.n, l])), had = new Set(lines(old).filter((l) => l.n === null).map((l) => l.text));
+  const out = lines(old).filter((l) => l.n !== null).flatMap((l) => { const x = kept.get(l.n); return !x ? [`${l.who}, removed: "${l.text}"`] : x.text !== l.text ? [`${l.who}: "${l.text}" became "${x.text}"`] : []; });
+  return [...(old.title !== s.title ? [`Title: "${old.title}" became "${s.title}"`] : []), ...out, ...lines(s).filter((l) => l.n === null && !had.has(l.text)).map((l) => `${l.who}, added: "${l.text}"`)].join("\n");
+}
+
 export async function saveScript(request: Request, env: Env, id: string, who: string): Promise<Response> {
   const base = `/episodes/${encodeURIComponent(id)}`, here = `${base}/script`;
   const e = await env.DB.prepare("SELECT * FROM episodes WHERE id = ?").bind(id).first<EpisodeRow>(), old = e && scriptOf(e);
@@ -113,9 +121,11 @@ export async function saveScript(request: Request, env: Env, id: string, who: st
   // the WHERE keeps a cloud run that picked it up a moment ago from getting half of it
   const write = (set: string, ...v: unknown[]) => env.DB.prepare(`UPDATE episodes SET script = ?, title = ?, updated_at = ?${set} WHERE id = ? AND status = ? AND script = ?`).bind(text, s.title, t, ...v, id, e.status, e.script).run();
   const what = f.get("do"), tell = (x: string) => did(env, `e:${id}`, who, x, { stage: e.stage, status: "owner", at: t }).run();
+  const learn = async () => { const d = difference(old, s); if (d) await hear(env, e.series, `e:${id}`, who, "edit", d).run(); };
   if (what !== "approve" && what !== "as_is") {
     if (s === old) return redirect(here, "Nothing was changed.");
     if (!(await write("")).meta.changes) return redirect(here, "Not saved: the cloud has just taken this script.");
+    await learn();
     await tell("Changed the script.");
     return redirect(here, approvedWaiting(e) ? "Saved. It's still approved." : "Saved. It isn't voiced until you approve it.");
   }
@@ -123,6 +133,7 @@ export async function saveScript(request: Request, env: Env, id: string, who: st
   const r = await write(", script_ok = ?, resume = 1, status = 'waiting', stage = 'logic', detail = ?", what === "as_is" ? 2 : 1, said);
   if (!r.meta.changes) return redirect(here, "Not saved: the cloud has just taken this script.");
   await env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, 'approve', ?, 'script', ?, ?)").bind(id, e.status, `script approved by ${by(who)}`, t).run();
+  await learn();
   await tell(what === "as_is" ? "Approved the script as it is." : "Approved the script.");
   return redirect(base, `Script approved. ${await engineNote(env, e.run_by || "owner")}`);
 }
@@ -138,6 +149,7 @@ export async function writeAgain(request: Request, env: Env, id: string, who: st
   if (!r.meta.changes) return redirect(here, "The cloud has just taken this script, so it can't be written again now.");
   await env.DB.batch([did(env, `e:${id}`, who, "Asked for a different script.", { stage: e.stage, status: "owner", at: t }),
     env.DB.prepare("INSERT INTO decisions (kind, ref, action, before, after, note, created_at) VALUES ('episode', ?, 'reject', ?, 'rejected', ?, ?)").bind(id, e.status, `new script asked by ${by(who)}${note ? `: ${note}` : ""}`, t)]);
+  if (note) await hear(env, e.series, `e:${id}`, who, "again", note).run();
   const old = `An earlier script for this idea, "${e.title}", was turned down.${note ? ` What should be different: ${note}` : " Tell it in a different way."}`;
   const next = await queueEpisode(env, e.series, `${(e.brief || e.title).slice(0, 2800)}\n\n${old}`, who, { research: Boolean(e.research), length: e.length ?? "", review: Boolean(e.review) });
   return redirect(`/episodes/${next}`, `A new script is asked for. ${await engineNote(env, who)}`);
