@@ -244,6 +244,14 @@ def test_both_cloud_jobs_end_with_the_step_that_says_how_it_ended():
         assert any(s.get("id") == "work" for s in job["steps"]) and job["steps"][0]["uses"].startswith("actions/checkout")
 
 
+def test_a_new_explainer_request_never_pushes_out_one_that_waits():
+    """The dashboard forgets a request once GitHub takes it, so a waiting run that GitHub cancels would be lost without a word."""
+    import yaml
+    from pathlib import Path
+    job = yaml.safe_load((Path(__file__).parents[1] / ".github/workflows/engine-make.yml").read_text(encoding="utf-8"))["jobs"]["make"]
+    assert job["concurrency"]["queue"] == "max" and job["concurrency"]["cancel-in-progress"] is False  # GitHub refuses max with true
+
+
 def test_without_a_dashboard_it_ends_at_once(tmp_path, monkeypatch, capsys):
     from autopilot.sitcom.dashboard import Dashboard
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
