@@ -487,6 +487,8 @@ class Animator:
         vh, slid = self.moved(ln, t, vh)
         dx += slid
         cx, cy = cx + dx * vh, cy + dy * vh
+        if w > h and "bars" in self.mix.get("camera", ()):
+            vh *= 1.2  # room above the heads for the black bars
         vh = min(vh, room.height, room.width * h / w)  # the wide shot must not be wider than the painted room
         vw = vh * w / h
         mid = room.width / 2
