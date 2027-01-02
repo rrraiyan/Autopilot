@@ -57,6 +57,18 @@ export async function dispatchImprove(env: Env, ref: string, videoId: number, wh
   }
 }
 
+/** Starts the cloud job that uploads what is due to YouTube. It makes nothing, so it never waits for a video being made. */
+export async function startPublisher(env: Env): Promise<{ ok: boolean }> {
+  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return { ok: false };
+  try {
+    return { ok: (await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/publish.yml/dispatches`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "youtube-autopilot-dashboard", "content-type": "application/json" },
+      body: JSON.stringify({ ref: "main" }),
+    })).ok };
+  } catch { return { ok: false }; }
+}
+
 /** Starts the cloud engine for shows, which does whatever is waiting here. Null when GitHub is not connected. Never throws. */
 export async function startShowsEngine(env: Env): Promise<DispatchResult | null> {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return null;

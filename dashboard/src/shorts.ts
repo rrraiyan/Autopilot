@@ -4,7 +4,7 @@ import { did } from "./activity";
 import { Env, now } from "./db";
 import { requireRunner } from "./runners";
 import { by as nameOf, esc, picture } from "./ui";
-import { ON_YOUTUBE, schedule, slotNote, unschedule } from "./posts";
+import { afterApproval, ON_YOUTUBE, publishesItself, unschedule } from "./posts";
 
 const ID = /^[A-Za-z0-9._-]{1,80}$/;
 const PREVIEW_MAX = 1_400_000; // bytes; a D1 row holds 2 MB
@@ -41,7 +41,7 @@ export async function handleShortsApi(request: Request, env: Env): Promise<Respo
     await env.DB.batch([
       env.DB.prepare("DELETE FROM shorts WHERE episode = ? AND n > ?").bind(id, b.count),
       env.DB.prepare("DELETE FROM posts WHERE episode = ? AND n > ? AND status IN ('scheduled','failed')").bind(id, b.count),
-      env.DB.prepare("UPDATE episodes SET post_title = ?, post_description = ?, post_tags = ? WHERE id = ? AND post_title = ''")  // keeps the team's edits
+      env.DB.prepare("UPDATE episodes SET post_title = CASE WHEN post_title = '' THEN ? ELSE post_title END, post_description = CASE WHEN post_description = '' THEN ? ELSE post_description END, post_tags = CASE WHEN post_tags = '' THEN ? ELSE post_tags END WHERE id = ?")  // keeps the team's edits
         .bind(String(p.title ?? "").slice(0, 100), String(p.description ?? "").slice(0, 4000), tagText(p.tags), id),
     ]);
     return json({ ok: true });
@@ -83,10 +83,9 @@ export async function handleShortPages(request: Request, env: Env, who = ""): Pr
     const mine = (await env.DB.prepare("SELECT n FROM shorts WHERE episode = ? AND status = 'awaiting_approval' ORDER BY n").bind(id).all<{ n: number }>()).results;
     await env.DB.prepare("UPDATE shorts SET status = 'approved', updated_at = ? WHERE episode = ? AND status = 'awaiting_approval'").bind(t, id).run();
     const show = await seriesOf(env, id);
-    let first: string | null = null;
-    for (const x of mine) { const at = await schedule(env, show, id, x.n); first ??= at; }
+    const then = mine.length ? await afterApproval(env, show, id, mine.map((x) => x.n), await held(request)) : "";
     if (mine.length) await env.DB.batch([record(id, "approve", "awaiting_approval", "approved"), did(env, `e:${id}`, who, `Approved ${mine.length} Short${mine.length === 1 ? "" : "s"}.`)]);
-    return redirect(`/episodes/${encodeURIComponent(id)}`, `${mine.length} Shorts approved.${mine.length ? ` The first:${slotNote(first)}` : ""}`, "#shorts");
+    return redirect(`/episodes/${encodeURIComponent(id)}`, `${mine.length} Shorts approved.${then}`, "#shorts");
   }
   if (!(m = /^\/episodes\/([^/]+)\/shorts\/(\d{1,2})\/(approve|reject|save)$/.exec(path))) return null;
   const [id, n, action] = [decodeURIComponent(m[1]), Number(m[2]), m[3]];
@@ -110,9 +109,11 @@ export async function handleShortPages(request: Request, env: Env, who = ""): Pr
     record(`${id}#${n}`, action === "approve" ? "approve" : "edit", s.status, status),
     did(env, `e:${id}`, who, action === "approve" ? `Approved Short ${n}.` : `Changed the texts of Short ${n}.`),
   ]);
-  return redirect(base, action === "approve" ? `Short ${n} approved.${slotNote(await schedule(env, await seriesOf(env, id), id, n))}` : "Saved.", hash);
+  return redirect(base, action === "approve" ? `Short ${n} approved.${await afterApproval(env, await seriesOf(env, id), id, [n], f.has("hold"))}` : "Saved.", hash);
 }
 
+/** Was "Approve, don't publish" the button? */
+const held = async (request: Request): Promise<boolean> => { try { return (await request.formData()).has("hold"); } catch { return false; } };
 const seriesOf = async (env: Env, id: string) => (await env.DB.prepare("SELECT series FROM episodes WHERE id = ?").bind(id).first<{ series: string }>())?.series ?? "";
 
 async function previewFile(request: Request, env: Env, id: string, n: number): Promise<Response> {
@@ -136,11 +137,13 @@ export async function shortsHtml(env: Env, id: string): Promise<string> {
   if (!rows.length) return "";
   const waiting = rows.filter((s) => s.status === "awaiting_approval").length;
   const base = `/episodes/${encodeURIComponent(id)}/shorts`;
+  const auto = waiting > 0 && (await publishesItself(env, await seriesOf(env, id)));
   const cards = rows.map((s) => {
     const poster = s.cover ? ` poster="${base}/${s.n}/cover"` : "";
     const media = s.has_preview ? `<video controls playsinline preload="none"${poster} src="${base}/${s.n}/preview.mp4"></video>` : s.cover ? `<img src="${base}/${s.n}/cover" alt="" loading="lazy">` : "";
     const acts = [`<button formaction="${base}/${s.n}/save">Save texts</button>`];
     if (s.status !== "rejected") acts.push(`<button class="no" formaction="${base}/${s.n}/reject" formnovalidate>Reject</button>`);
+    if (s.status !== "approved" && auto) acts.unshift(`<button name="hold" value="1" formaction="${base}/${s.n}/approve">Approve, don't publish</button>`);
     if (s.status !== "approved") acts.unshift(`<button class="go" formaction="${base}/${s.n}/approve">Approve</button>`);
     return `<div class="card short" id="short-${s.n}"><div>${media}</div><form method="post" action="${base}/${s.n}/save">
       <p><b>Short ${s.n}</b> · ${Math.round(s.seconds)} s <span class="chip ${esc(s.status)}">${esc(STATUS[s.status] ?? s.status)}</span></p>
@@ -150,6 +153,6 @@ export async function shortsHtml(env: Env, id: string): Promise<string> {
       <label>Hashtags<input type="text" name="tags" maxlength="300" value="${esc(s.tags)}"></label></details>
       <div class="row">${acts.join("")}</div></form></div>`;
   }).join("");
-  const all = waiting > 1 ? `<form method="post" action="${base}/approve-all" class="row" style="margin-bottom:14px"><button class="go">Approve all ${waiting}</button></form>` : "";
+  const all = waiting > 1 ? `<form method="post" action="${base}/approve-all" class="row" style="margin-bottom:14px"><button class="go">Approve all ${waiting}</button>${auto ? `<button name="hold" value="1">Approve all, don't publish</button>` : ""}</form>` : "";
   return `<h2 id="shorts">Shorts</h2>${all}${cards}<p class="muted center">These are small previews. YouTube gets the full quality.</p>`;
 }

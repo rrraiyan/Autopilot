@@ -1,4 +1,4 @@
-# Series bible: Bangla daily-life comedy (working title, no name yet)
+# Series bible: Bangla daily-life comedy (কী একটা অবস্থা)
 
 ## Format
 - A 60 to 90 second episode: ONE situation, in one room, told in full. Up to three people carry it, plus at most one who can walk in. 1 to 3 vertical Shorts are cut from it.

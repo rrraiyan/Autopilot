@@ -73,6 +73,25 @@ def test_uploads_private_with_its_go_live_time(pc):
     assert next(b for m, u, h, b in seen if m == "PUT") == b"0123456789"
 
 
+def test_publish_now_is_public_at_once_and_an_explainer_keeps_its_credits_and_label(pc):
+    film = pc / "out" / "explainer-4" / "video.mp4"
+    film.parent.mkdir()
+    film.write_bytes(b"film")
+    post = POST | {"episode": "explainer-4", "n": 0, "genre": "explainer", "language": "english", "tags": "", "tag_list": ["roman concrete", "history"],
+                   "description": "ক" * 3000, "file_key": "videos/4/video.mp4", "go_now": True, "synthetic": True}
+    assert youtube.video_file(post).read_bytes() == b"film"
+    meta = youtube.details(post)
+    assert meta["status"] == {"privacyStatus": "public", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True}
+    assert meta["snippet"]["tags"] == ["roman concrete", "history"] and meta["snippet"]["categoryId"] == "27"
+    assert len(meta["snippet"]["description"].encode()) <= 5000 and "#" not in meta["snippet"]["description"]
+
+
+def test_a_video_is_claimed_at_the_time_it_was_given(pc):
+    d = Dash({"due": [POST]})
+    youtube.run(d, google([OK]), sleep=lambda s: None)
+    assert d.said[0] == ("/api/posts/7", {"status": "uploading", "slot_at": POST["slot_at"]})
+
+
 def test_a_dropped_connection_sends_only_the_rest(pc):
     d, seen = Dash({"due": [POST]}), []
     youtube.run(d, google([httpx.ConnectError("x"), httpx.Response(308, headers={"range": "bytes=0-3"}), OK], seen=seen), sleep=lambda s: None)

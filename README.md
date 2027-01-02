@@ -18,7 +18,7 @@ Status on 26 December 2026: the [dashboard (#7)](https://github.com/rrraiyan/you
 2. A small program on the PC, the **watcher**, checks the dashboard every minute and picks the idea up.
 3. The PC writes, checks, voices and draws the episode, then cuts 3 to 5 Shorts from it.
 4. The episode and its Shorts appear on the dashboard. You approve or reject each one.
-5. An approved video takes the show's next free posting time. If a YouTube channel is connected, the PC uploads it as private with a go-live time, and YouTube makes it public then.
+5. An approved video joins its show's publishing queue, or waits until someone adds it, as set for the show. The cloud uploads it as private with a go-live time, and YouTube makes it public then. Any approved video can also go out at once or at a chosen time.
 
 If the PC is off, the dashboard still opens and says so. Work waits until the PC is back.
 
@@ -48,7 +48,7 @@ The dashboard's web address, password and invite links are **not written here**,
 | Projects | `/projects` | Open a show: cast, places, episodes, ideas and settings |
 | New show | `/projects/new` | A short chat that becomes a show. It tells you the time, the worth and the catches before anything starts |
 | A series and its story | `/projects/<show>` | The story is the series: the stories already told, the one being made, and what comes after. Say yes to a story, rewrite any episode that is not made yet, or tell the writers what to change. When every episode of a story is approved, the writers suggest the next one of about 8 |
-| Calendar | `/calendar` | See or change posting times |
+| Schedule | `/calendar` | Choose what goes on YouTube, in which order and when |
 | Results | `/results` | See views and watch time |
 | Library | `/library` | Everything made so far |
 | Episodes | `/episodes` | Every show episode and its progress |
